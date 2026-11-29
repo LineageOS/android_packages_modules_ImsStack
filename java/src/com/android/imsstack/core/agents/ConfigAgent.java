@@ -15,6 +15,7 @@
  */
 package com.android.imsstack.core.agents;
 
+import android.Manifest;
 import android.annotation.XmlRes;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -794,7 +795,10 @@ public class ConfigAgent implements ConfigInterface {
             filter.addAction(ACTION_TEST_CARRIER_CONFIG_PUT);
             filter.addAction(ACTION_TEST_CARRIER_CONFIG_APPLY);
 
-            AppContext.getInstance().getBroadcastReceiverProxy().registerReceiver(this, filter);
+            // These commands read and change the test and carrier config. Only senders that
+            // hold DUMP may send them: adb shell and some system apps, not ordinary apps.
+            AppContext.getInstance().getBroadcastReceiverProxy()
+                    .registerReceiverWithPermission(this, filter, Manifest.permission.DUMP);
         }
 
         public void unregister() {

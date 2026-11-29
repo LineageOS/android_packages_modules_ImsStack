@@ -54,6 +54,13 @@ public class BroadcastReceiverProxyImpl implements BroadcastReceiverProxy {
     }
 
     @Override
+    public Intent registerReceiverWithPermission(BroadcastReceiver receiver, IntentFilter filter,
+            @NonNull String broadcastPermission) {
+        // sendIntent() dispatches in this process, so the permission isn't checked here.
+        return registerReceiver(receiver, filter, mScheduler);
+    }
+
+    @Override
     public void unregisterReceiver(BroadcastReceiver receiver) {
         final ArraySet<ReceiverRecord> recordsToRemove = new ArraySet<>();
         mReceiverRecords.forEach((r) -> {
