@@ -72,6 +72,13 @@ public class BroadcastReceiverProxyImpl implements BroadcastReceiverProxy {
         recordsToRemove.forEach(mReceiverRecords::remove);
     }
 
+    @Override
+    public Intent registerReceiverNotExported(BroadcastReceiver receiver, IntentFilter filter,
+            @NonNull Handler scheduler) {
+        // sendIntent() dispatches in this process, so the sender isn't checked here.
+        return registerReceiver(receiver, filter, scheduler);
+    }
+
     /**
      * Sends the specified broadcast intent.
      */

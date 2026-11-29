@@ -365,6 +365,13 @@ public class TimerAgent implements TimerInterface {
         // Remove the timer from the id management pool
         int requestCode = removeActiveTimer(tid);
 
+        // A native timer is in the pool from startNativeTimer() until it is stopped or expires.
+        // An expiry for a tid that isn't there is late or stale, so native gets nothing.
+        if (requestCode == MapIntLong.INVALID_KEY) {
+            logi(this, "expiredNative - not active; tid=" + tid);
+            return;
+        }
+
         stopImsAlarm(tid, requestCode, true);
 
         boolean isLongTimer = checkAndRemoveLongTimer(tid);
@@ -416,6 +423,9 @@ public class TimerAgent implements TimerInterface {
     protected static Intent createIntent(long tid, boolean isNativeTimer, boolean isCancel) {
         Intent intent = new Intent(isNativeTimer
                 ? ACTION_ALARM_NATIVE_TIMER : ACTION_ALARM_TIMER);
+        // Only this app gets the alarm, so other apps can't learn the timer ids. The package
+        // is the one that registers the receiver, and set and cancel build the same intent.
+        intent.setPackage(AppContext.getInstance().getPackageName());
         intent.putExtra(EXTRA_PARAM_TID, tid);
         if (!isCancel) {
             intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
@@ -451,8 +461,10 @@ public class TimerAgent implements TimerInterface {
             filter.addAction(ACTION_ALARM_NATIVE_TIMER);
             filter.addAction(ACTION_ALARM_TIMER);
 
+            // The alarms come from this app's own PendingIntents, so no other app may send
+            // these actions.
             AppContext.getInstance().getBroadcastReceiverProxy()
-                    .registerReceiver(this, filter, mTimerHandler);
+                    .registerReceiverNotExported(this, filter, mTimerHandler);
         }
 
         public void unregister() {

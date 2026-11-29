@@ -18,18 +18,22 @@ package com.android.imsstack.core.agents;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Handler;
 import android.testing.AndroidTestingRunner;
@@ -38,6 +42,7 @@ import android.testing.TestableLooper;
 import androidx.test.filters.SmallTest;
 
 import com.android.imsstack.ContextFixture;
+import com.android.imsstack.base.BroadcastReceiverProxy;
 import com.android.imsstack.base.TestAppContext;
 import com.android.imsstack.system.SystemInterface;
 
@@ -52,10 +57,14 @@ import org.mockito.MockitoAnnotations;
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class TimerAgentTest {
+    private static final String ACTION_ALARM_NATIVE_TIMER =
+            "com.android.imsstack.action.ALARM_NATIVE_TIMER";
+    private static final String ACTION_ALARM_TIMER =
+            "com.android.imsstack.action.ALARM_TIMER";
     private static final int MAX_TIMER_ID = 3;
     private static final long NATIVE_TIMER_ID = 100L;
     private static final long SHORT_DURATION = 1000L; // 1 second
-    private static final long LONG_DURATION = 10000L; // 1 second
+    private static final long LONG_DURATION = 10000L; // 10 seconds
 
     @Mock private SystemInterface mSystemInterface;
     @Mock private WakeLockInterface mWakeLock;
@@ -88,8 +97,8 @@ public class TimerAgentTest {
         mTimerLooper = new TestableLooper(mTimerAgent.getTimerLooper());
 
         ArgumentCaptor<BroadcastReceiver> captor = ArgumentCaptor.forClass(BroadcastReceiver.class);
-        verify(mTestAppContext.getBroadcastReceiverProxy())
-                .registerReceiver(captor.capture(), any(IntentFilter.class), any(Handler.class));
+        verify(mTestAppContext.getBroadcastReceiverProxy()).registerReceiverNotExported(
+                captor.capture(), any(IntentFilter.class), any(Handler.class));
         mTimerBroadcastReceiver = captor.getValue();
     }
 
@@ -300,6 +309,170 @@ public class TimerAgentTest {
         assertTrue(result);
         verify(mWakeLock).acquire(anyInt());
         verify(mSystemInterface).notifyTimerExpired(eq(NATIVE_TIMER_ID));
+    }
+
+    @Test
+    @SmallTest
+    public void testReceiverIsNotExported() {
+        BroadcastReceiverProxy proxy = mTestAppContext.getBroadcastReceiverProxy();
+        ArgumentCaptor<IntentFilter> filterCaptor = ArgumentCaptor.forClass(IntentFilter.class);
+        ArgumentCaptor<Handler> handlerCaptor = ArgumentCaptor.forClass(Handler.class);
+
+        verify(proxy).registerReceiverNotExported(eq(mTimerBroadcastReceiver),
+                filterCaptor.capture(), handlerCaptor.capture());
+        IntentFilter filter = filterCaptor.getValue();
+        assertEquals(2, filter.countActions());
+        assertTrue(filter.hasAction(ACTION_ALARM_NATIVE_TIMER));
+        assertTrue(filter.hasAction(ACTION_ALARM_TIMER));
+        assertEquals(mTimerAgent.getTimerLooper(), handlerCaptor.getValue().getLooper());
+
+        verify(proxy, never()).registerReceiver(any(), any());
+        verify(proxy, never()).registerReceiver(any(), any(), any());
+    }
+
+    @Test
+    @SmallTest
+    public void testCreateIntentSetsPackage() {
+        String packageName = mTestAppContext.getContext().getPackageName();
+        assertNotNull(packageName);
+
+        for (boolean isNativeTimer : new boolean[] {true, false}) {
+            for (boolean isCancel : new boolean[] {true, false}) {
+                Intent intent = TimerAgent.createIntent(NATIVE_TIMER_ID, isNativeTimer, isCancel);
+
+                assertEquals(isNativeTimer ? ACTION_ALARM_NATIVE_TIMER : ACTION_ALARM_TIMER,
+                        intent.getAction());
+                assertEquals(packageName, intent.getPackage());
+                assertNull(intent.getComponent());
+                assertEquals(NATIVE_TIMER_ID,
+                        intent.getLongExtra("tid", TimerInterface.INVALID_TID));
+            }
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testSetAndCancelIntentsMatch() {
+        for (boolean isNativeTimer : new boolean[] {true, false}) {
+            Intent set = TimerAgent.createIntent(NATIVE_TIMER_ID, isNativeTimer, false);
+            Intent cancel = TimerAgent.createIntent(NATIVE_TIMER_ID, isNativeTimer, true);
+
+            assertTrue(set.filterEquals(cancel));
+        }
+
+        assertFalse(TimerAgent.createIntent(NATIVE_TIMER_ID, true, false)
+                .filterEquals(TimerAgent.createIntent(NATIVE_TIMER_ID, false, false)));
+    }
+
+    @Test
+    @SmallTest
+    public void testStopTimerCancelsTheAlarmThatWasSet() {
+        long tid = mTimerAgent.startTimer(LONG_DURATION, mTimerListener);
+
+        assertNotEquals(TimerInterface.INVALID_TID, tid);
+
+        mTimerAgent.stopTimer(tid);
+
+        verifyCancelledAlarmIsTheOneSet();
+    }
+
+    @Test
+    @SmallTest
+    public void testStopNativeTimerCancelsTheAlarmThatWasSet() {
+        assertTrue(mTimerAgent.startNativeTimer(NATIVE_TIMER_ID, LONG_DURATION));
+
+        mTimerAgent.stopNativeTimer(NATIVE_TIMER_ID);
+
+        verifyCancelledAlarmIsTheOneSet();
+    }
+
+    @Test
+    @SmallTest
+    public void testTimerExpiredWithInactiveTidIsIgnored() {
+        mTimerBroadcastReceiver.onReceive(mTestAppContext.getContext(),
+                TimerAgent.createIntent(1L, false, false));
+        processAllMessages();
+
+        verify(mWakeLock, never()).acquire(anyInt());
+        verify(mTimerListener, never()).onTimerExpired(anyLong());
+    }
+
+    @Test
+    @SmallTest
+    public void testNativeTimerExpiredWithInactiveTidIsIgnored() {
+        mTimerBroadcastReceiver.onReceive(mTestAppContext.getContext(),
+                TimerAgent.createIntent(NATIVE_TIMER_ID, true, false));
+
+        verify(mWakeLock, never()).acquire(anyInt());
+        verify(mSystemInterface, never()).notifyTimerExpired(anyLong());
+    }
+
+    @Test
+    @SmallTest
+    public void testNativeTimerExpiredAfterStopIsIgnored() {
+        assertTrue(mTimerAgent.startNativeTimer(NATIVE_TIMER_ID, LONG_DURATION));
+        mTimerAgent.stopNativeTimer(NATIVE_TIMER_ID);
+
+        mTimerBroadcastReceiver.onReceive(mTestAppContext.getContext(),
+                TimerAgent.createIntent(NATIVE_TIMER_ID, true, false));
+
+        verify(mWakeLock, never()).acquire(anyInt());
+        verify(mSystemInterface, never()).notifyTimerExpired(anyLong());
+    }
+
+    @Test
+    @SmallTest
+    public void testNativeTimerStoppedBeforeShortExpiryIsNotNotified() {
+        assertTrue(mTimerAgent.startNativeTimer(NATIVE_TIMER_ID, SHORT_DURATION));
+        mTimerAgent.stopNativeTimer(NATIVE_TIMER_ID);
+        processAllMessagesForTimerLooper(SHORT_DURATION + 10);
+
+        verify(mWakeLock, never()).acquire(anyInt());
+        verify(mSystemInterface, never()).notifyTimerExpired(anyLong());
+    }
+
+    @Test
+    @SmallTest
+    public void testNativeTimerExpiresOnlyOnce() {
+        assertTrue(mTimerAgent.startNativeTimer(NATIVE_TIMER_ID, LONG_DURATION));
+        Intent intent = TimerAgent.createIntent(NATIVE_TIMER_ID, true, false);
+
+        mTimerBroadcastReceiver.onReceive(mTestAppContext.getContext(), intent);
+        mTimerBroadcastReceiver.onReceive(mTestAppContext.getContext(), intent);
+
+        verify(mWakeLock, times(1)).acquire(anyInt());
+        verify(mSystemInterface, times(1)).notifyTimerExpired(eq(NATIVE_TIMER_ID));
+    }
+
+    @Test
+    @SmallTest
+    public void testNativeTimerStartedAgainWithSameTidExpires() {
+        Intent intent = TimerAgent.createIntent(NATIVE_TIMER_ID, true, false);
+
+        // Started again after a stop
+        assertTrue(mTimerAgent.startNativeTimer(NATIVE_TIMER_ID, LONG_DURATION));
+        mTimerAgent.stopNativeTimer(NATIVE_TIMER_ID);
+        assertTrue(mTimerAgent.startNativeTimer(NATIVE_TIMER_ID, LONG_DURATION));
+        mTimerBroadcastReceiver.onReceive(mTestAppContext.getContext(), intent);
+
+        verify(mSystemInterface, times(1)).notifyTimerExpired(eq(NATIVE_TIMER_ID));
+
+        // Started again after an expiry
+        assertTrue(mTimerAgent.startNativeTimer(NATIVE_TIMER_ID, LONG_DURATION));
+        mTimerBroadcastReceiver.onReceive(mTestAppContext.getContext(), intent);
+
+        verify(mWakeLock, times(2)).acquire(anyInt());
+        verify(mSystemInterface, times(2)).notifyTimerExpired(eq(NATIVE_TIMER_ID));
+    }
+
+    private void verifyCancelledAlarmIsTheOneSet() {
+        ArgumentCaptor<PendingIntent> set = ArgumentCaptor.forClass(PendingIntent.class);
+        ArgumentCaptor<PendingIntent> cancel = ArgumentCaptor.forClass(PendingIntent.class);
+
+        verify(mAlarmManager).setExactAndAllowWhileIdle(
+                eq(AlarmManager.ELAPSED_REALTIME_WAKEUP), anyLong(), set.capture());
+        verify(mAlarmManager).cancel(cancel.capture());
+        assertEquals(set.getValue(), cancel.getValue());
     }
 
     private void processAllMessages() {
