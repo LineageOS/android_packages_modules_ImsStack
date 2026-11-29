@@ -15,6 +15,7 @@
  */
 package com.android.imsstack.test;
 
+import android.Manifest;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -98,7 +99,10 @@ public final class ImsTestHelper {
             filter.addAction(INTENT_MTC_TEST);
             filter.addAction(INTENT_QOS_TEST);
 
-            AppContext.getInstance().getBroadcastReceiverProxy().registerReceiver(this, filter);
+            // These commands can open calls and change the IMS state. Only senders that hold
+            // DUMP may send them: adb shell and some system apps, not ordinary apps.
+            AppContext.getInstance().getBroadcastReceiverProxy()
+                    .registerReceiverWithPermission(this, filter, Manifest.permission.DUMP);
         }
 
         public void unregister() {
