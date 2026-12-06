@@ -16,6 +16,92 @@
       "message": "This conflicts with https://android.googlesource.com/platform/packages/modules/ImsStack/+/5e4522c8f1 from 17 QPR2. Might make sense to pick that first in the chain and adapt this commit after the upstream commit is in place.",
       "revId": "5ce6347ec15e17dbf578b4bc263d7a29204ca35f",
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "2842958c_32810deb",
+        "filename": "java/src/com/android/imsstack/core/agents/TimerAgent.java",
+        "patchSetId": 1
+      },
+      "lineNbr": 427,
+      "author": {
+        "id": 4550
+      },
+      "writtenOn": "2026-12-06T18:20:02Z",
+      "side": 1,
+      "message": "Comment is not necessary",
+      "range": {
+        "startLine": 426,
+        "startChar": 0,
+        "endLine": 427,
+        "endChar": 92
+      },
+      "revId": "5ce6347ec15e17dbf578b4bc263d7a29204ca35f",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "38ba48d9_117f86ea",
+        "filename": "java/src/com/android/imsstack/core/agents/TimerAgent.java",
+        "patchSetId": 1
+      },
+      "lineNbr": 465,
+      "author": {
+        "id": 4550
+      },
+      "writtenOn": "2026-12-06T18:20:02Z",
+      "side": 1,
+      "message": "Comment is not necessary",
+      "range": {
+        "startLine": 464,
+        "startChar": 0,
+        "endLine": 465,
+        "endChar": 29
+      },
+      "revId": "5ce6347ec15e17dbf578b4bc263d7a29204ca35f",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "eaf47c43_f507dccd",
+        "filename": "tests/ImsStackTest/java/src/com/android/imsstack/its/base/BroadcastReceiverProxyImpl.java",
+        "patchSetId": 1
+      },
+      "lineNbr": 78,
+      "author": {
+        "id": 4550
+      },
+      "writtenOn": "2026-12-06T18:20:02Z",
+      "side": 1,
+      "message": "Comment is not necessary",
+      "range": {
+        "startLine": 78,
+        "startChar": 0,
+        "endLine": 78,
+        "endChar": 85
+      },
+      "revId": "5ce6347ec15e17dbf578b4bc263d7a29204ca35f",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "025d1208_620003eb",
+        "filename": "tests/java/src/com/android/imsstack/core/agents/TimerAgentTest.java",
+        "patchSetId": 1
+      },
+      "lineNbr": 67,
+      "author": {
+        "id": 4550
+      },
+      "writtenOn": "2026-12-06T18:20:02Z",
+      "side": 1,
+      "message": "Unrelated change",
+      "revId": "5ce6347ec15e17dbf578b4bc263d7a29204ca35f",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     }
   ]
 }
