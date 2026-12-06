@@ -1,0 +1,44 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "6e545d19_050caaee",
+        "filename": "java/src/com/android/imsstack/core/agents/ConfigAgent.java",
+        "patchSetId": 1
+      },
+      "lineNbr": 799,
+      "author": {
+        "id": 4550
+      },
+      "writtenOn": "2026-12-06T18:15:50Z",
+      "side": 1,
+      "message": "Comment is not necessary",
+      "range": {
+        "startLine": 798,
+        "startChar": 0,
+        "endLine": 799,
+        "endChar": 90
+      },
+      "revId": "d66e4b4d5dd4204f530f9d050a691456dc347961",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "18424690_72866348",
+        "filename": "tests/ImsStackTest/java/src/com/android/imsstack/its/base/BroadcastReceiverProxyImpl.java",
+        "patchSetId": 1
+      },
+      "lineNbr": 59,
+      "author": {
+        "id": 4550
+      },
+      "writtenOn": "2026-12-06T18:15:50Z",
+      "side": 1,
+      "message": "Comment is not necessary",
+      "revId": "d66e4b4d5dd4204f530f9d050a691456dc347961",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    }
+  ]
+}
