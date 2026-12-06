@@ -1,0 +1,27 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "bd552ae7_4daa404f",
+        "filename": "java/src/com/android/imsstack/test/ImsTestHelper.java",
+        "patchSetId": 1
+      },
+      "lineNbr": 103,
+      "author": {
+        "id": 4550
+      },
+      "writtenOn": "2026-12-06T18:16:13Z",
+      "side": 1,
+      "message": "Comment is not necessary",
+      "range": {
+        "startLine": 102,
+        "startChar": 0,
+        "endLine": 103,
+        "endChar": 85
+      },
+      "revId": "ae6b2af83000bb6e3bdd13d3c0eca4b46cf1642d",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    }
+  ]
+}
