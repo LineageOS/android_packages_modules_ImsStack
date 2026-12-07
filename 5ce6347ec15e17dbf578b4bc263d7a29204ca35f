@@ -18,6 +18,24 @@
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "0214fbb0_5a14a9d2",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 38829
+      },
+      "writtenOn": "2026-12-07T15:05:23Z",
+      "side": 1,
+      "message": "Done in patch set 2. 5e4522c8f1 is first in the chain now (518467) and this change sits on it: the setPackage line and my tests for it are gone from here, upstream\u0027s test stays. I placed the remaining new tests so that the file merges without conflicts with android-17.0.0_r2 and android17-qpr2-release (git merge-tree of the chain against both: 0 conflicts).\n\nOne thing for the QPR2 merge: upstream\u0027s 00350439e (Idd4b0867, \"Matched the shared UID with the phone process\") declares both timer actions as protected broadcasts, together with the move to the phone uid. lineage-24.0 has neither yet, so this change is what closes the receiver here; after QPR2 it is a second layer.\n\nImsStackJavaTests built from this chain: 3402 passed, 0 failed, on x1s.",
+      "parentUuid": "f660e4c6_08bb329d",
+      "revId": "5ce6347ec15e17dbf578b4bc263d7a29204ca35f",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "2842958c_32810deb",
@@ -37,6 +55,24 @@
         "endLine": 427,
         "endChar": 92
       },
+      "revId": "5ce6347ec15e17dbf578b4bc263d7a29204ca35f",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "f52eedd6_3116d19c",
+        "filename": "java/src/com/android/imsstack/core/agents/TimerAgent.java",
+        "patchSetId": 1
+      },
+      "lineNbr": 427,
+      "author": {
+        "id": 38829
+      },
+      "writtenOn": "2026-12-07T15:05:23Z",
+      "side": 1,
+      "message": "Done. The line comes from the upstream commit now.",
+      "parentUuid": "2842958c_32810deb",
       "revId": "5ce6347ec15e17dbf578b4bc263d7a29204ca35f",
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     },
@@ -64,6 +100,24 @@
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "98484c09_25653d44",
+        "filename": "java/src/com/android/imsstack/core/agents/TimerAgent.java",
+        "patchSetId": 1
+      },
+      "lineNbr": 465,
+      "author": {
+        "id": 38829
+      },
+      "writtenOn": "2026-12-07T15:05:23Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "38ba48d9_117f86ea",
+      "revId": "5ce6347ec15e17dbf578b4bc263d7a29204ca35f",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "eaf47c43_f507dccd",
@@ -87,6 +141,24 @@
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "b7770560_1b4e32ea",
+        "filename": "tests/ImsStackTest/java/src/com/android/imsstack/its/base/BroadcastReceiverProxyImpl.java",
+        "patchSetId": 1
+      },
+      "lineNbr": 78,
+      "author": {
+        "id": 38829
+      },
+      "writtenOn": "2026-12-07T15:05:23Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "eaf47c43_f507dccd",
+      "revId": "5ce6347ec15e17dbf578b4bc263d7a29204ca35f",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "025d1208_620003eb",
@@ -100,6 +172,24 @@
       "writtenOn": "2026-12-06T18:20:02Z",
       "side": 1,
       "message": "Unrelated change",
+      "revId": "5ce6347ec15e17dbf578b4bc263d7a29204ca35f",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "18b08b29_37949f18",
+        "filename": "tests/java/src/com/android/imsstack/core/agents/TimerAgentTest.java",
+        "patchSetId": 1
+      },
+      "lineNbr": 67,
+      "author": {
+        "id": 38829
+      },
+      "writtenOn": "2026-12-07T15:05:23Z",
+      "side": 1,
+      "message": "Done, reverted.",
+      "parentUuid": "025d1208_620003eb",
       "revId": "5ce6347ec15e17dbf578b4bc263d7a29204ca35f",
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     }
