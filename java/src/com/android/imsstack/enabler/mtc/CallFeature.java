@@ -138,6 +138,8 @@ public final class CallFeature {
                 .getBoolean(CarrierConfig.ImsVt.KEY_REQUIRE_SIP_SIGNALING_ON_MULTITASKING_BOOL);
     }
 
+
+
     /**
      * Returns the configuration interface.
      *

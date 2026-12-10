@@ -164,6 +164,85 @@ public class SscXmlGovTest {
     }
 
     @Test
+    public void hasRule_ruleIdIsNull_returnsFalse() throws Exception {
+        // Set Rule ID null.
+        SscXmlFormat.setRuleId(SLOT_0, SscXmlFormat.MEDIA_TYPE_AUDIO, SscXmlFormat.ICB,
+                SscConstant.CONDITION_BAIC, null);
+
+        CbServiceUpdateData data = new CbServiceUpdateData(SLOT_0, ESsType.ICB,
+                SscConstant.EVENT_SSC_UPDATE_CB, 1, SscConstant.STATUS_ENABLE,
+                SscConstant.CONDITION_BAIC, null, SscServiceClassUtil.SERVICE_CLASS_VOICE, null);
+
+        assertFalse(mSscXmlGov.hasRule(data));
+    }
+
+    @Test
+    public void hasRule_docIsNull_returnsFalse() throws Exception {
+        mSscXmlGov.mSimservDoc = null;
+        // Set Rule ID fo BAIC.
+        SscXmlFormat.setRuleId(SLOT_0, SscXmlFormat.MEDIA_TYPE_AUDIO, SscXmlFormat.ICB,
+                SscConstant.CONDITION_BAIC, "call-barring-all-incoming");
+
+        CbServiceUpdateData data = new CbServiceUpdateData(SLOT_0, ESsType.ICB,
+                SscConstant.EVENT_SSC_UPDATE_CB, 1, SscConstant.STATUS_ENABLE,
+                SscConstant.CONDITION_BAIC, null, SscServiceClassUtil.SERVICE_CLASS_VOICE, null);
+
+        assertFalse(mSscXmlGov.hasRule(data));
+    }
+
+    @Test
+    public void hasRule_ruleIdIsNotNullButRuleDoesNotExist_returnsFalse() throws Exception {
+        // Setup XML WITHOUT the ICB rule
+        String xml = "<ss:simservs xmlns:ss=\"http://uri.etsi.org/ngn/params/xml/simservs/xcap\" "
+                + "xmlns:cp=\"urn:ietf:params:xml:ns:common-policy\">"
+                + "  <ss:incoming-communication-barring active=\"true\">"
+                + "    <cp:ruleset>"
+                + "      <!-- No rules -->"
+                + "    </cp:ruleset>"
+                + "  </ss:incoming-communication-barring>"
+                + "</ss:simservs>";
+        // Set Rule ID fo BAIC.
+        SscXmlFormat.setRuleId(SLOT_0, SscXmlFormat.MEDIA_TYPE_AUDIO, SscXmlFormat.ICB,
+                SscConstant.CONDITION_BAIC, "call-barring-all-incoming");
+
+        mSscXmlGov.mSimservDoc = createDocumentFromString(xml);
+        assertNotNull(mSscXmlGov.mSimservDoc);
+
+        CbServiceUpdateData data = new CbServiceUpdateData(SLOT_0, ESsType.ICB,
+                SscConstant.EVENT_SSC_UPDATE_CB, 1, SscConstant.STATUS_ENABLE,
+                SscConstant.CONDITION_BAIC, null, SscServiceClassUtil.SERVICE_CLASS_VOICE, null);
+
+        assertFalse(mSscXmlGov.hasRule(data));
+    }
+
+    @Test
+    public void hasRule_ruleIsNotNullAndRuleExists_returnsTrue() throws Exception {
+        // Setup XML containing the ICB rule for BAIC.
+        String xml = "<ss:simservs xmlns:ss=\"http://uri.etsi.org/ngn/params/xml/simservs/xcap\" "
+                + "xmlns:cp=\"urn:ietf:params:xml:ns:common-policy\">"
+                + "  <ss:incoming-communication-barring active=\"true\">"
+                + "    <cp:ruleset>"
+                + "      <cp:rule id=\"call-barring-all-incoming\">"
+                + "        <cp:conditions/>"
+                + "        <cp:actions><ss:allow>false</ss:allow></cp:actions>"
+                + "      </cp:rule>"
+                + "    </cp:ruleset>"
+                + "  </ss:incoming-communication-barring>"
+                + "</ss:simservs>";
+        mSscXmlGov.mSimservDoc = createDocumentFromString(xml);
+        assertNotNull(mSscXmlGov.mSimservDoc);
+        // Set Rule ID fo BAIC.
+        SscXmlFormat.setRuleId(SLOT_0, SscXmlFormat.MEDIA_TYPE_AUDIO, SscXmlFormat.ICB,
+                SscConstant.CONDITION_BAIC, "call-barring-all-incoming");
+
+        CbServiceUpdateData data = new CbServiceUpdateData(SLOT_0, ESsType.ICB,
+                SscConstant.EVENT_SSC_UPDATE_CB, 1, SscConstant.STATUS_ENABLE,
+                SscConstant.CONDITION_BAIC, null, SscServiceClassUtil.SERVICE_CLASS_VOICE, null);
+
+        assertTrue(mSscXmlGov.hasRule(data));
+    }
+
+    @Test
     public void parserXmlStream_documentQueryDataOmittingNsOfRootElement() {
         Document xmlDoc = createEntireXmlDoc();
         SscServiceQueryData queryData = createDocumentQueryData();
@@ -311,6 +390,50 @@ public class SscXmlGovTest {
         verify(mMockXmlCreator).createXml(any(), eq(updateData));
     }
 
+    @Test
+    public void createXmlStream_withRemoveNamespaceDeclarationsInXml_removesNamespaces()
+            throws Exception {
+        SscServiceData updateData = createUpdateData(ESsType.CF, 0, SscConstant.ACTION_ACTIVATION,
+                SscConstant.CONDITION_CFNR, null, SscServiceClassUtil.SERVICE_CLASS_NONE, 0);
+
+        // Mock XML creator to return an element with namespace declarations.
+        String elementXml = "<ss:communication-waiting "
+                + "xmlns:ss=\"http://uri.etsi.org/ngn/params/xml/simservs/xcap\" "
+                + "xmlns:cp=\"urn:ietf:params:xml:ns:common-policy\" active=\"false\"/>";
+        Document elementDoc = createDocumentFromString(elementXml);
+        assertNotNull(elementDoc);
+
+        replaceInstance(SscXmlGov.class, "mSscXmlCreator", mSscXmlGov, mMockXmlCreator);
+        when(mMockXmlCreator.createXml(any(), any())).thenReturn(elementDoc.getDocumentElement());
+
+        mSscXmlGov.mSimservDoc = createEntireXmlDoc();
+
+        // When config is enabled.
+        when(mMockCarrierConfig.getBoolean(
+                        CarrierConfig.ImsSs.KEY_UT_REMOVE_NAMESPACE_DECLARATIONS_IN_XML_BOOL))
+                .thenReturn(true);
+
+        String xml = mSscXmlGov.createXmlStream(updateData);
+
+        assertNotNull(xml);
+        // Verify that the namespace declarations are removed!
+        assertFalse(xml.contains("xmlns:ss="));
+        assertFalse(xml.contains("xmlns:cp="));
+        assertTrue(xml.contains("<ss:communication-waiting active=\"false\"/>"));
+
+        // When config is disabled.
+        when(mMockCarrierConfig.getBoolean(
+                        CarrierConfig.ImsSs.KEY_UT_REMOVE_NAMESPACE_DECLARATIONS_IN_XML_BOOL))
+                .thenReturn(false);
+
+        String xmlWithNs = mSscXmlGov.createXmlStream(updateData);
+
+        assertNotNull(xmlWithNs);
+        // Verify that the namespace declarations are remained.
+        assertTrue(xmlWithNs.contains("xmlns:ss="));
+        assertTrue(xmlWithNs.contains("xmlns:cp="));
+    }
+
     protected static SscServiceQueryData createDocumentQueryData() {
         return new SscServiceQueryData(SLOT_0, ESsType.NONE, SscConstant.EVENT_SSC_QUERY_DOCUMENT,
                 0, 0);
@@ -321,7 +444,7 @@ public class SscXmlGovTest {
         if (ssType == ESsType.CF) {
             return new CfServiceQueryData(SLOT_0, ssType, SscConstant.EVENT_SSC_QUERY_CF,
                     transactionId, condition, "", serviceClass);
-        } else if (ssType == ESsType.ICB || ssType == ESsType.OCB) {
+        } else if (ssType == ESsType.ICB || ssType == ESsType.OCB || ssType == ESsType.CB) {
             return new CbServiceQueryData(SLOT_0, ssType, SscConstant.EVENT_SSC_QUERY_CB,
                     transactionId, condition, serviceClass);
         } else if (ssType == ESsType.CW) {

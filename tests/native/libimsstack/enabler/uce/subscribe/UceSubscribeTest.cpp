@@ -47,6 +47,26 @@ using ::testing::ReturnRef;
 
 __IMS_TRACE_TAG_UCE__;
 
+class MockUceNonCapabilityUser : public UceNonCapabilityUser
+{
+public:
+    MockUceNonCapabilityUser(const AString& strId, const AString& strReason, IMS_BOOL* destroyed) :
+            UceNonCapabilityUser(strId, strReason),
+            m_destroyed(destroyed)
+    {
+    }
+    virtual ~MockUceNonCapabilityUser() override
+    {
+        if (m_destroyed != IMS_NULL)
+        {
+            *m_destroyed = IMS_TRUE;
+        }
+    }
+
+private:
+    IMS_BOOL* m_destroyed;
+};
+
 class TestUceSubscribe : public UceSubscribe
 {
 public:
@@ -84,6 +104,7 @@ public:
     void UpdateStateInternal(IMS_UINT32 state) { UpdateState(state); }
     void SetConectedService(IMS_UINT32 service) { m_nConnectedServices = service; }
     void SetWaitNotifyMsgTimer(ITimer* piTimer) { m_pWaitNotifyMsgTimer = piTimer; }
+    ITimer* GetWaitNotifyMsgTimer() const { return m_pWaitNotifyMsgTimer; }
     void SetRetryAfterTimer(ITimer* piTimer) { m_pRetryAfterTimer = piTimer; }
     void SetISubscription(ISubscription* pSubscription) { m_piSubscription = pSubscription; }
     void SetQueryType(IMS_UINT32 type) { m_eQueryType = type; }
@@ -92,6 +113,7 @@ public:
     {
         m_bSubscriptionTerminated = bTerminated;
     }
+    IMS_BOOL GetSubscriptionTerminated() const { return m_bSubscriptionTerminated; }
 
     IMS_RESULT MessageMediatorAdjustMessage(ISipMessage* piSIPMsg)
     {
@@ -412,6 +434,7 @@ TEST_F(UceSubscribeTest, SubscriptionForkedNotify)
     IMS_TRACE_D("SubscriptionForkedNotify", 0, 0, 0);
     IMS_UINT32 key = 10;
     pUceSubscribe->SetKey(key);
+    EXPECT_CALL(objMockISubscription, Destroy()).Times(1);
     pUceSubscribe->ForkedNotify(&objMockISubscription, &objMockISubscription);
     EXPECT_EQ(pUceSubscribe->GetKey(), key);
 }
@@ -547,6 +570,35 @@ TEST_F(UceSubscribeTest, StateON_SingleSubscribeRequestedWithoutRemoteUri)
     pUceSubscribe->onSingleSubscribeRequested(objMsg);
 
     EXPECT_EQ(pUceSubscribe->GetKey(), 0);
+}
+
+TEST_F(UceSubscribeTest, StateON_SingleSubscribeRequested_CaseInsensitive)
+{
+    const IMS_UINT32 nKey = 10;
+
+    // Test with "Sip:"
+    const AString strRemoteUriSip("Sip:+123456789");
+    pUceSubscribe->SetKey(nKey);
+    pUceSubscribe->SetRemoteUser(strRemoteUriSip);
+
+    ON_CALL(objMockICoreService, CreateSubscription(_, _, _))
+            .WillByDefault(Return(&objMockISubscription));
+    ON_CALL(objMockISubscription, GetNextRequest()).WillByDefault(ReturnNull());
+    EXPECT_CALL(objMockIUceJniThread, SubscribeErrorInd(_, _)).Times(1);
+
+    IMSMSG objMsg(TestUceSubscribe::SINGLE_REQUESTED, 0, 0);
+    pUceSubscribe->onSingleSubscribeRequested(objMsg);
+
+    EXPECT_EQ(strRemoteUriSip, pUceSubscribe->GetRemoteUser());
+
+    // Test with "TEL:"
+    const AString strRemoteUriTel("TEL:+123456789");
+    pUceSubscribe->SetKey(nKey);
+    pUceSubscribe->SetRemoteUser(strRemoteUriTel);
+    EXPECT_CALL(objMockIUceJniThread, SubscribeErrorInd(_, _)).Times(1);
+    pUceSubscribe->onSingleSubscribeRequested(objMsg);
+
+    EXPECT_EQ(strRemoteUriTel, pUceSubscribe->GetRemoteUser());
 }
 
 TEST_F(UceSubscribeTest, StateON_ListSubscribeRequested)
@@ -858,9 +910,159 @@ TEST_F(UceSubscribeTest, StateSUBSCRIBED_NotifyReceivedWithNotifyBody)
     pUceSubscribe->subscribedNotifyReceived(objMsg);
 }
 
+TEST_F(UceSubscribeTest, StateSUBSCRIBED_NotifyReceived_UnsupportedContentType)
+{
+    IMS_TRACE_D("StateSUBSCRIBED_NotifyReceived_UnsupportedContentType", 0, 0, 0);
+    IMS_UINT32 key = 10;
+    pUceSubscribe->SetKey(key);
+    pUceSubscribe->SetThreadRunningCompleted(0);
+
+    MockIMessage objMockIMessage;
+    MockISipMessage objMockISipMessage;
+    MockISipMessageBodyPart objISipMessageBodyPart;
+    ImsList<ISipMessageBodyPart*> objBodyParts;
+    objBodyParts.Append(&objISipMessageBodyPart);
+    ByteArray objContent("test");
+
+    ON_CALL(objMockIMessage, GetMessage).WillByDefault(Return(&objMockISipMessage));
+    ON_CALL(objMockISipMessage, GetBodyParts).WillByDefault(Return(objBodyParts));
+    ON_CALL(objMockISipMessage, GetHeader).WillByDefault(Return("application/unsupported"));
+    ON_CALL(objISipMessageBodyPart, GetContent).WillByDefault(ReturnRef(objContent));
+
+    IMSMSG objMsg(
+            TestUceSubscribe::RECEIVE_NOTIFIED, reinterpret_cast<IMS_UINTP>(&objMockIMessage), 0);
+    EXPECT_TRUE(pUceSubscribe->subscribedNotifyReceived(objMsg));
+}
+
 TEST_F(UceSubscribeTest, UpdateState)
 {
     IMS_TRACE_D("UpdateState", 0, 0, 0);
     pUceSubscribe->UpdateStateInternal(UceSubscribe::ON);
     EXPECT_EQ(pUceSubscribe->GetStateInternal(), UceSubscribe::ON);
+}
+
+TEST_F(UceSubscribeTest, StateSUBSCRIBING_WaitingNotifyTimerExpiredWhenParserThreadRunning)
+{
+    IMS_TRACE_D("StateSUBSCRIBING_WaitingNotifyTimerExpiredWhenParserThreadRunning", 0, 0, 0);
+
+    EXPECT_CALL(objTimer, KillTimer).Times(1);
+
+    EXPECT_CALL(objMockIUceJniThread, SubscribeResponseInd(_, 200, _, _, _)).Times(1);
+    EXPECT_CALL(objMockIUceJniThread, SubscribeTerminatedInd(_, _, _)).Times(0);
+
+    pUceSubscribe->SetKey(1);
+    pUceSubscribe->UpdateStateInternal(UceSubscribe::SUBSCRIBING);
+    pUceSubscribe->SetWaitNotifyMsgTimer(&objTimer);
+    pUceSubscribe->SetThreadRunningCompleted(1);
+    pUceSubscribe->SetSubscriptionTerminated(IMS_FALSE);
+
+    pUceSubscribe->TimerExpired(&objTimer);
+
+    EXPECT_EQ(pUceSubscribe->GetKey(), 1);
+    EXPECT_EQ(pUceSubscribe->GetStateInternal(), UceSubscribe::SUBSCRIBING);
+    EXPECT_TRUE(pUceSubscribe->GetSubscriptionTerminated());
+
+    EXPECT_CALL(objMockIUceJniThread, SubscribeTerminatedInd(_, _, _));
+
+    IMSMSG objMsg(IUUceService::UCE_XML_PARSE_COMPLETED_IND, 0, 0);
+    EXPECT_TRUE(pUceSubscribe->sendMsg(objMsg));
+
+    EXPECT_EQ(pUceSubscribe->GetKey(), 0);
+    EXPECT_EQ(pUceSubscribe->GetStateInternal(), UceSubscribe::ON);
+}
+
+TEST_F(UceSubscribeTest, StateSUBSCRIBED_WaitingNotifyTimerExpiredWhenParserThreadRunning)
+{
+    IMS_TRACE_D("StateSUBSCRIBED_WaitingNotifyTimerExpiredWhenParserThreadRunning", 0, 0, 0);
+
+    EXPECT_CALL(objTimer, KillTimer).Times(1);
+
+    EXPECT_CALL(objMockIUceJniThread, SubscribeResponseInd(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(objMockIUceJniThread, SubscribeTerminatedInd(_, _, _)).Times(0);
+
+    pUceSubscribe->SetKey(1);
+    pUceSubscribe->UpdateStateInternal(UceSubscribe::SUBSCRIBED);
+    pUceSubscribe->SetWaitNotifyMsgTimer(&objTimer);
+    pUceSubscribe->SetThreadRunningCompleted(1);
+    pUceSubscribe->SetSubscriptionTerminated(IMS_FALSE);
+
+    pUceSubscribe->TimerExpired(&objTimer);
+
+    EXPECT_EQ(pUceSubscribe->GetKey(), 1);
+    EXPECT_EQ(pUceSubscribe->GetStateInternal(), UceSubscribe::SUBSCRIBED);
+    EXPECT_TRUE(pUceSubscribe->GetSubscriptionTerminated());
+
+    EXPECT_CALL(objMockIUceJniThread, SubscribeTerminatedInd(_, _, _)).Times(1);
+
+    IMSMSG objMsg(IUUceService::UCE_XML_PARSE_COMPLETED_IND, 0, 0);
+    EXPECT_TRUE(pUceSubscribe->sendMsg(objMsg));
+
+    EXPECT_EQ(pUceSubscribe->GetKey(), 0);
+    EXPECT_EQ(pUceSubscribe->GetStateInternal(), UceSubscribe::ON);
+}
+
+TEST_F(UceSubscribeTest, StateSUBSCRIBED_NotifyReceivedForSingleQueryStopsWaitingNotifyTimer)
+{
+    IMS_TRACE_D("StateSUBSCRIBED_NotifyReceivedForSingleQueryStopsWaitingNotifyTimer", 0, 0, 0);
+
+    // We expect KillTimer to be called for single query only
+    EXPECT_CALL(objTimer, KillTimer).Times(1);
+
+    // Single Query - timer must be stopped
+    pUceSubscribe->SetQueryType(TestUceSubscribe::QUERY_CAPABILITY_TYPE_SINGLE);
+    pUceSubscribe->SetWaitNotifyMsgTimer(&objTimer);
+    IMSMSG objMsgSingle(TestUceSubscribe::RECEIVE_NOTIFIED, 0, 0);
+    EXPECT_TRUE(pUceSubscribe->subscribedNotifyReceived(objMsgSingle));
+    EXPECT_EQ(pUceSubscribe->GetWaitNotifyMsgTimer(), IMS_NULL);
+
+    // Reset timer pointer to null to avoid leak in TearDown
+    pUceSubscribe->SetWaitNotifyMsgTimer(IMS_NULL);
+}
+
+TEST_F(UceSubscribeTest, StateSUBSCRIBED_NotifyReceivedForListQueryDoesntStopWaitingNotifyTimer)
+{
+    IMS_TRACE_D("StateSUBSCRIBED_NotifyReceivedForListQueryDoesntStopWaitingNotifyTimer", 0, 0, 0);
+
+    // We expect KillTimer to be called ONLY ONCE (for single query only)
+    EXPECT_CALL(objTimer, KillTimer).Times(0);
+
+    // List Query - timer must NOT be stopped and remains active for subsequent NOTIFYs
+    pUceSubscribe->SetQueryType(TestUceSubscribe::QUERY_CAPABILITY_TYPE_LIST);
+    pUceSubscribe->SetWaitNotifyMsgTimer(&objTimer);
+    IMSMSG objMsgList(TestUceSubscribe::RECEIVE_NOTIFIED, 0, 0);
+    EXPECT_TRUE(pUceSubscribe->subscribedNotifyReceived(objMsgList));
+    EXPECT_EQ(pUceSubscribe->GetWaitNotifyMsgTimer(), &objTimer);
+
+    // Reset timer pointer to null to avoid leak in TearDown
+    pUceSubscribe->SetWaitNotifyMsgTimer(IMS_NULL);
+}
+
+TEST_F(UceSubscribeTest, SendSubscribeResourceTerminatedInd_DeletesPassedContainers)
+{
+    IMS_TRACE_D("SendSubscribeResourceTerminatedInd_DeletesPassedContainers", 0, 0, 0);
+
+    EXPECT_CALL(objMockIUceJniThread, SubscribeResourceTerminatedInd(_, _, _)).Times(1);
+
+    IMS_UINT32 key = 10;
+    pUceSubscribe->SetKey(key);
+    pUceSubscribe->SetThreadRunningCompleted(1);
+    pUceSubscribe->SetSubscriptionTerminated(IMS_TRUE);
+
+    IMS_BOOL userDestroyed = IMS_FALSE;
+    UceNonCapabilityUser* pUceNonCapabilityUser =
+            new MockUceNonCapabilityUser("id", "reason", &userDestroyed);
+    UceNonCapabilityUsers* pUceNonCapabilityUsers = new UceNonCapabilityUsers();
+    pUceNonCapabilityUsers->SetNonCapabilityUser(pUceNonCapabilityUser);
+
+    UcePidfXmls* pUcePidfXmls = new UcePidfXmls();
+
+    IMSMSG objSecondMsg(IUUceService::UCE_XML_PARSE_COMPLETED_IND,
+            reinterpret_cast<IMS_UINTP>(pUceNonCapabilityUsers),
+            reinterpret_cast<IMS_UINTP>(pUcePidfXmls));
+
+    EXPECT_TRUE(pUceSubscribe->sendMsg(objSecondMsg));
+
+    // Verify that the user WAS destroyed during OnMessage/SendSubscribeResourceTerminatedInd
+    // because ownership of UceNonCapabilityUsers was transferred and it was deleted.
+    EXPECT_TRUE(userDestroyed);
 }

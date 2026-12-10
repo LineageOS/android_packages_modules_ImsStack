@@ -32,6 +32,7 @@
 #include "SipAddress.h"
 #include "SipHeaderName.h"
 #include "SipStatusCode.h"
+#include "TextParser.h"
 #include "call/EpsFallbackTrigger.h"
 #include "call/IMtcCallContext.h"
 #include "call/IMtcSession.h"
@@ -69,20 +70,30 @@
 #include "ussi/UssiController.h"
 #include "utility/CallTypeUtil.h"
 #include "utility/IMessageUtils.h"
+#include "utility/SuppServiceUtils.h"
 #include <memory>
 
 __IMS_TRACE_TAG_COM_MTC__;
+
+LOCAL const IMS_CHAR STR_VERSTAT[] = "verstat";
 
 PUBLIC
 IdleState::IdleState(IN IMtcCallContext& objContext) :
         MtcCallState(CallStateName::IDLE, objContext),
         m_pBlockChecker(nullptr),
         m_objOperationAfterBlockCheck(nullptr),
+        m_pPendingStartParams(nullptr),
         m_pConfUsers(ImsList<std::shared_ptr<ConfUser>>())
 {
 }
 
-PUBLIC VIRTUAL IdleState::~IdleState() {}
+PUBLIC VIRTUAL IdleState::~IdleState()
+{
+    if (m_pPendingStartParams)
+    {
+        SuppServiceUtils::DeleteServices(m_pPendingStartParams->lstSuppServices);
+    }
+}
 
 PUBLIC VIRTUAL void IdleState::OnEnter()
 {
@@ -100,6 +111,12 @@ PUBLIC VIRTUAL CallStateName IdleState::Start(IN CallType eCallType, IN const AS
         IN MediaInfo& objMediaInfo, IN const ImsList<SuppService*>& objSuppServices)
 {
     IMS_TRACE_D("Start [%s]", strTarget.GetStr(), 0, 0);
+
+    if (DeferStartIfServiceIsSuspended(eCallType, strTarget, objMediaInfo, objSuppServices))
+    {
+        return GetStateName();
+    }
+
     m_objContext.GetSupplementaryService().UpdateServices(objSuppServices);
     MediaInfo objMediaInfoToStart;
     if (IsCallPull())
@@ -202,6 +219,10 @@ PUBLIC VIRTUAL CallStateName IdleState::HandleIncoming(IN ISession* piSession)
     }
 
     IMessage* piMessage = piSession->GetPreviousRequest(IMessage::SESSION_START);
+
+    m_objContext.GetCallInfo().strAdditionalSipInviteFields =
+            ExtractAdditionalSipInviteFields(piMessage);
+
     pSession->HandleRequest(RequestType::START, *piMessage);
     m_objContext.GetParticipantInfo().HandleRequest(RequestType::START, *piMessage);
     m_objContext.GetSupplementaryService().UpdateServices(piMessage);
@@ -269,7 +290,7 @@ PUBLIC VIRTUAL CallStateName IdleState::OnBlockChecked(IN IMtcBlockChecker::Resu
             if (EpsFallbackTrigger::ShouldTriggerByReasonInfo(m_objContext, objResult.objReason))
             {
                 m_objContext.GetEpsFallbackTrigger().TriggerEpsFallback(
-                        EpsFallbackReason::RADIO_CHECK_BLOCK);
+                        EpsFallbackReason::RADIO_CHECK_BLOCK, objResult.objReason);
                 return GetStateName();
             }
 
@@ -299,6 +320,10 @@ PUBLIC VIRTUAL CallStateName IdleState::OnAttached()
 {
     IMtcSession& objSession = *m_objContext.GetSession();
     ISession& objISession = objSession.GetISession();
+    if (IsWaitingForSessionTerminated(objISession))
+    {
+        return GetStateName();
+    }
     IMessage* piMessage = objISession.GetPreviousRequest(IMessage::SESSION_START);
 
     InitMediaSession(MediaInfo(DIRECTION_SEND_RECEIVE, DIRECTION_INVALID, DIRECTION_INVALID,
@@ -348,6 +373,15 @@ PUBLIC VIRTUAL CallStateName IdleState::OnTimerExpired(IN IMS_SINT32 nType)
 {
     switch (nType)
     {
+        case TIMER_SERVICE_SUSPENDED_WAIT:
+        {
+            if (!m_pPendingStartParams)
+            {
+                break;
+            }
+            IMS_TRACE_E(0, "Service is still not active", 0, 0, 0);
+            return Terminate(CallReasonInfo(CODE_LOCAL_NETWORK_NO_SERVICE));
+        }
         case TIMER_MO_CALL_SETUP_WATCHDOG:
         {
             IMS_TRACE_E(0, "call setup watchdog timer expired.", 0, 0, 0);
@@ -367,10 +401,44 @@ PUBLIC VIRTUAL CallStateName IdleState::OnTimerExpired(IN IMS_SINT32 nType)
     return GetStateName();
 }
 
+PUBLIC VIRTUAL CallStateName IdleState::OnRatChanged(
+        IN IMS_SINT32 eOldRatType, IN IMS_SINT32 eRatType)
+{
+    if (MtcCallState::OnRatChanged(eOldRatType, eRatType) == CallStateName::TERMINATING)
+    {
+        return CallStateName::TERMINATING;
+    }
+
+    if (eRatType == INetworkWatcher::RADIOTECH_TYPE_LTE ||
+            eRatType == INetworkWatcher::RADIOTECH_TYPE_LTE_CA)
+    {
+        if (m_objContext.GetEpsFallbackTrigger().IsWaitingEpsFallback())
+        {
+            m_objContext.GetEpsFallbackTrigger().OnEpsFallbackCompleted();
+
+            m_pBlockChecker = std::unique_ptr<IMtcBlockChecker>(
+                    m_objContext.CreateBlockChecker(GetBlockRulesAfterEpsFallback()));
+            return OnBlockChecked(m_pBlockChecker->Check());
+        }
+    }
+
+    return GetStateName();
+}
+
 PROTECTED VIRTUAL CallStateName IdleState::HandleAosConnected()
 {
+    if (m_pPendingStartParams)
+    {
+        // Can occur before block check
+        StopTimer(TIMER_SERVICE_SUSPENDED_WAIT);
+        std::unique_ptr<PendingStartParams> pParams = std::move(m_pPendingStartParams);
+        return Start(pParams->eCallType, pParams->strTarget, pParams->objMediaInfo,
+                pParams->lstSuppServices);
+    }
+
     if (m_objContext.GetEpsFallbackTrigger().IsWaitingRegistration())
     {
+        // Can occur after block check
         m_objContext.GetEpsFallbackTrigger().OnEpsFallbackCompleted();
 
         m_pBlockChecker = std::unique_ptr<IMtcBlockChecker>(
@@ -399,6 +467,9 @@ PUBLIC VIRTUAL CallStateName IdleState::HandleIncomingUssi(IN ISession* piSessio
     m_objContext.CreateSession(piSession);
 
     const IMessage* piMessage = piSession->GetPreviousRequest(IMessage::SESSION_START);
+
+    m_objContext.GetCallInfo().strAdditionalSipInviteFields =
+            ExtractAdditionalSipInviteFields(piMessage);
 
     if (m_objContext.GetConfigurationProxy().GetBoolean(
                 ConfigVoice::KEY_REJECT_OFFERLESS_INVITE_BOOL) &&
@@ -737,6 +808,24 @@ void IdleState::PerformPreRadioCheckForMo()
 }
 
 PRIVATE
+IMS_BOOL IdleState::DeferStartIfServiceIsSuspended(IN CallType eCallType,
+        IN const AString& strTarget, IN MediaInfo& objMediaInfo,
+        IN const ImsList<SuppService*>& objSuppServices)
+{
+    if (m_pPendingStartParams != IMS_NULL ||
+            m_objContext.GetService().GetStatus() != ServiceStatus::SERVICE_SUSPENDED)
+    {
+        return IMS_FALSE;
+    }
+
+    IMS_TRACE_D("Service is suspended, waiting", 0, 0, 0);
+    m_pPendingStartParams = std::make_unique<PendingStartParams>(
+            PendingStartParams{eCallType, strTarget, objMediaInfo, objSuppServices});
+    StartTimer(TIMER_SERVICE_SUSPENDED_WAIT);
+    return IMS_TRUE;
+}
+
+PRIVATE
 IMS_BOOL IdleState::MaybeStopEmergencyRegistration()
 {
     if (!m_objContext.GetService().IsEmergency())
@@ -757,4 +846,62 @@ IMS_BOOL IdleState::MaybeStopEmergencyRegistration()
     // will be invoked, prompting a new emergency registration attempt on the currently selected
     // RAT by Telephony.
     return pAosConnector->Control(ImsAosControl::REGISTER_STOP);
+}
+
+PRIVATE
+AString IdleState::ExtractAdditionalSipInviteFields(IN const IMessage* piMessage) const
+{
+    if (piMessage == IMS_NULL)
+    {
+        return AString::ConstEmpty();
+    }
+
+    AString strAdditionalSipInviteFields;
+
+    const ISipMessage* pSipMessage = piMessage->GetMessage();
+    if (pSipMessage != IMS_NULL)
+    {
+        ImsList<AString> lstSessionId = pSipMessage->GetHeaders(ISipHeader::SESSION_ID);
+        if (lstSessionId.GetSize() > 0)
+        {
+            strAdditionalSipInviteFields.Append(SipHeaderName::SESSION_ID);
+            strAdditionalSipInviteFields.Append(TextParser::STR_COLON);
+            strAdditionalSipInviteFields.Append(TextParser::STR_SP);
+            strAdditionalSipInviteFields.Append(lstSessionId.GetAt(0));
+            strAdditionalSipInviteFields.Append(TextParser::STR_CRLF);
+        }
+        ImsList<AString> lstPai = pSipMessage->GetHeaders(ISipHeader::P_ASSERTED_IDENTITY);
+        IMS_SINT32 nVerstatIndex = -1;
+        for (IMS_UINT32 i = 0; i < lstPai.GetSize(); i++)
+        {
+            if (lstPai.GetAt(i).Contains(STR_VERSTAT))
+            {
+                nVerstatIndex = i;
+                break;
+            }
+        }
+
+        if (nVerstatIndex != -1)
+        {
+            strAdditionalSipInviteFields.Append(SipHeaderName::P_ASSERTED_IDENTITY);
+            strAdditionalSipInviteFields.Append(TextParser::STR_COLON);
+            strAdditionalSipInviteFields.Append(TextParser::STR_SP);
+            strAdditionalSipInviteFields.Append(lstPai.GetAt(nVerstatIndex));
+            strAdditionalSipInviteFields.Append(TextParser::STR_CRLF);
+        }
+
+        for (IMS_UINT32 i = 0; i < lstPai.GetSize(); i++)
+        {
+            if (i == nVerstatIndex)
+            {
+                continue;
+            }
+            strAdditionalSipInviteFields.Append(SipHeaderName::P_ASSERTED_IDENTITY);
+            strAdditionalSipInviteFields.Append(TextParser::STR_COLON);
+            strAdditionalSipInviteFields.Append(TextParser::STR_SP);
+            strAdditionalSipInviteFields.Append(lstPai.GetAt(i));
+            strAdditionalSipInviteFields.Append(TextParser::STR_CRLF);
+        }
+    }
+    return strAdditionalSipInviteFields;
 }

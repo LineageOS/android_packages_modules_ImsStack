@@ -18,10 +18,11 @@ package com.android.imsstack.enabler.ssc;
 
 import android.text.TextUtils;
 
+import androidx.annotation.VisibleForTesting;
+
 import com.android.imsstack.enabler.ssc.data.CfServiceUpdateData;
 import com.android.imsstack.enabler.ssc.data.SscServiceData;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import org.w3c.dom.Attr;
 import org.w3c.dom.Document;
@@ -104,7 +105,9 @@ public class SscXmlCreator {
 
         if (state == SscConstant.STATUS_ENABLE && ruleDeactivatedElement != null) {
             removeEmptyTextNode(conditionElement);
-            conditionElement.removeChild(ruleDeactivatedElement);
+            if (conditionElement.isSameNode(ruleDeactivatedElement.getParentNode())) {
+                conditionElement.removeChild(ruleDeactivatedElement);
+            }
         } else if (state == SscConstant.STATUS_DISABLE && ruleDeactivatedElement == null) {
             ruleDeactivatedElement = doc.createElement(
                     SscXmlFormat.getSsElement(slotId, SscXmlFormat.RULE_DEACTIVATED));
@@ -572,6 +575,23 @@ public class SscXmlCreator {
             Element cbRuleElement = updateRuleElement(doc, slotId, ruleId, data.getState());
             if (cbRuleElement == null) {
                 return null;
+            }
+
+            if (SscConfig.shouldOmitUnrecognizedElementsInCbAction(slotId)) {
+                Element actionsElement = SscUtils.getElementByName(cbRuleElement,
+                        SscXmlFormat.ACTIONS);
+                if (actionsElement != null) {
+                    ImsLog.d(slotId, "Filtering actions node to only allow element");
+                    NodeList children = actionsElement.getChildNodes();
+                    for (int i = children.getLength() - 1; i >= 0; i--) {
+                        Node child = children.item(i);
+                        if (child.getNodeType() == Node.ELEMENT_NODE
+                                && !SscXmlFormat.ALLOW.equals(child.getNodeName())) {
+                            removeEmptyTextNode(actionsElement);
+                            actionsElement.removeChild(child);
+                        }
+                    }
+                }
             }
 
             Element allowElement = SscUtils.getElementByName(cbRuleElement, SscXmlFormat.ALLOW);

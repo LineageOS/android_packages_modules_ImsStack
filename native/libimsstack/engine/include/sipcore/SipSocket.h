@@ -60,6 +60,8 @@ public:
         return ISocket::RESULT_ERROR;
     }
     virtual void NotifyForceClosed();
+    inline virtual void LogDebugInfo() const {}
+    inline virtual IMS_BOOL IsReusable() const { return !IsClosedOrBeingClosed(); }
 
     void GetPeerName(OUT IpAddress& objIp, OUT IMS_UINT32& nPort);
     IMS_SINT32 RemoveListener(IN const ISipSocketListener* piListener);
@@ -77,11 +79,12 @@ public:
     }
     inline IMS_SINT32 GetState() const { return m_nState; }
     inline IMS_SINT32 GetType() const { return m_objSockAddr.GetType(); }
-    inline IMS_BOOL IsSocketForcinlyClosed() const { return m_bForcinglyClosed; }
+    inline IMS_BOOL IsSocketForciblyClosed() const { return m_bForciblyClosed; }
     IMS_BOOL IsClosedOrBeingClosed() const
     {
         return m_piSocket != IMS_NULL ? m_piSocket->IsClosedOrBeingClosed() : IMS_TRUE;
     }
+    void RemoveIpSec();
 
 protected:
     // ISocketListener interface
@@ -96,7 +99,7 @@ protected:
             IN const SocketAddress* pRemote = IMS_NULL, IN SipSocket* pAcceptedSocket = IMS_NULL);
     void CloseSocket();
     void NotifyPongReceived();
-    inline void SetForcinglyClosed(IN IMS_BOOL bClosed) { m_bForcinglyClosed = bClosed; }
+    inline void SetForciblyClosed(IN IMS_BOOL bClosed) { m_bForciblyClosed = bClosed; }
     void SetSocketOptionForTcpMaxSeg(
             IN const INetworkConnection* piConnection, IN const IpAddress& objLocalIp);
     void SetSocketOptions(IN const IpAddress& objLocalIp, IN IMS_UINT32 nLocalPort);
@@ -152,7 +155,7 @@ protected:
 
 private:
     IMS_SINT32 m_nState;
-    IMS_BOOL m_bForcinglyClosed;
+    IMS_BOOL m_bForciblyClosed;
 };
 
 #endif

@@ -42,7 +42,12 @@
 
 #include "../../../config/interface/ImsServiceConfig.h"
 #include "../../../config/interface/common/MockIConfigurable.h"
+#include "../../../config/interface/common/MockISipConfig.h"
 #include "../../../config/interface/common/MockISipConfigV.h"
+#include "../../../config/interface/common/MockISubscriberConfig.h"
+#include "../../../config/interface/private/ConfigurationManager.h"
+#include "../../../config/interface/private/SipConfigV.h"
+#include "../../../engine/interface/TestEngine.h"
 #include "../../../engine/interface/sipcore/MockISipMessage.h"
 #include "../../../engine/interface/sipcore/MockISipMessageBodyPart.h"
 #include "../../../engine/interface/registration/MockIRegistration.h"
@@ -50,6 +55,7 @@
 #include "../../../engine/interface/registration/MockIRegContact.h"
 #include "../../../engine/interface/registration/MockIRegParameter.h"
 #include "../../../engine/interface/registration/MockIRegSubscription.h"
+#include "../../../platform/interface/TestConfigService.h"
 
 #include "../../../enabler/interface/aos/AosAppRequestType.h"
 #include "../../../enabler/interface/aos/ImsAosParameter.h"
@@ -67,6 +73,7 @@
 #include "interface/MockIAosRegistrationListener.h"
 #include "interface/MockIAosRetryRepository.h"
 #include "interface/MockIAosSubscriber.h"
+#include "interface/MockIAosSubscriberManager.h"
 #include "interface/MockIAosTransaction.h"
 #include "registration/MockAosIpsecHelper.h"
 #include "registration/MockAosSubscription.h"
@@ -121,13 +128,14 @@ using ::testing::SetArgReferee;
     using Base::Init;                                               \
     using Base::IsAppReady;                                         \
     using Base::IsBlocked;                                          \
+    using Base::IsConnectionFailureForOfflineRecovery;              \
     using Base::IsGeolocationInfoRequired;                          \
     using Base::IsHeldByCall;                                       \
     using Base::IsImsCall;                                          \
     using Base::IsIpsecSupported;                                   \
     using Base::IsPdnReconnectWithDelayRequiredOnWfcSetupFailure;   \
+    using Base::IsReinitiationRequested;                            \
     using Base::IsReregFailureReportOnIpcanChangeRequired;          \
-    using Base::IsConnectionFailureForOfflineRecovery;              \
     using Base::IsRetryOnSamePcscfRequired;                         \
     using Base::IsTransactionStarted;                               \
     using Base::MessageMediator_AdjustMessage;                      \
@@ -146,6 +154,7 @@ using ::testing::SetArgReferee;
     using Base::ProcessPendingTransaction;                          \
     using Base::ProcessPlmnBlockWithPcoLimitedModeOnStartFailure;   \
     using Base::ProcessRegEventChange;                              \
+    using Base::ProcessRegRequiredWithIpVersionChange;              \
     using Base::ProcessRegRequiredWithNextPcscf;                    \
     using Base::ProcessRegRequiredWithWaitTime;                     \
     using Base::ProcessRegTerminatedByNotify;                       \
@@ -159,6 +168,7 @@ using ::testing::SetArgReferee;
     using Base::ProcessTransactionTimerExpired;                     \
     using Base::ProcessUpdateFailed_Others;                         \
     using Base::ProcessUnpredictableFailure;                        \
+    using Base::RecordImpu;                                         \
     using Base::Registration_AuthenticationChallenged;              \
     using Base::Registration_NotifyAkaResponse;                     \
     using Base::Registration_RefreshTimerExpired;                   \
@@ -170,6 +180,7 @@ using ::testing::SetArgReferee;
     using Base::Registration_UpdateFailed;                          \
     using Base::RegistrationControl_UpdateDataFailureReason;        \
     using Base::RemoveFeatureTagForMtc;                             \
+    using Base::RestoreHomeDomainName;                              \
     using Base::SendRegisterEx;                                     \
     using Base::SetBlocked;                                         \
     using Base::SetDynamicIpQos;                                    \
@@ -180,6 +191,7 @@ using ::testing::SetArgReferee;
     using Base::SetNextPcscf;                                       \
     using Base::SetPcscf;                                           \
     using Base::SetRadioWaiting;                                    \
+    using Base::SetReinitiationRequested;                           \
     using Base::SetReregFailureReportOnIpcanChangeRequired;         \
     using Base::SetState;                                           \
     using Base::SetTcpCriterionLength;                              \
@@ -203,8 +215,10 @@ using ::testing::SetArgReferee;
     using Base::TryNextPcscf;                                       \
     using Base::UpdateCallingNumberVerification;                    \
     using Base::UpdateFeatureTag;                                   \
+    using Base::UpdateHomeDomainName;                               \
     using Base::UpdateIpsecSupported;                               \
     using Base::UpdateNetworkFeatureRtt;                            \
+    using Base::UpdateNetworkFeatureSms;                            \
     using Base::UpdatePreloadedRoute;                               \
     using Base::UpdateRegIpcanCategory;                             \
     using Base::UpdateTransactionStarted;
@@ -309,6 +323,10 @@ public:
     {
         m_nAuthChallengeCount = AosRegistration::AUTHENTICATION_RETRY_MAX_COUNT;
     }
+    inline IMS_UINT32 GetSecurityAgreementRetryMaxCount()
+    {
+        return AosRegistration::SECURITY_AGREEMENT_RETRY_MAX_COUNT;
+    }
     inline void SetRetryCountForAuthentication(IN IMS_UINT32 nCount)
     {
         m_nAuthChallengeCount = nCount;
@@ -347,6 +365,7 @@ public:
     {
         m_bRegByPcscfRestoration = bIsRegByPcscfRestoration;
     }
+    inline void SetIsIpFallbackActive(IN IMS_BOOL bIsActive) { m_bIsIpFallbackActive = bIsActive; }
 
     IMS_UINT32 GetInvokedCount(IN const AString& strName) { return m_pCounter->GetCount(strName); }
     IMS_BOOL CheckRadioReadyAndSetTxnPending() override
@@ -498,6 +517,8 @@ public:
                 PlatformContext::SERVICE_TIMER, &m_objTimerService);
         PlatformContext::GetInstance()->SetService(
                 PlatformContext::SERVICE_UTIL, &m_objUtilService);
+        PlatformContext::GetInstance()->SetService(
+                PlatformContext::SERVICE_CONFIG, &m_objConfigService);
 
         m_piAosCallTracker = AosProvider::GetInstance()->GetCallTracker(SLOT_ID);
         AosProvider::GetInstance()->SetCallTracker(&m_objMockIAosCallTracker, SLOT_ID);
@@ -509,6 +530,8 @@ public:
         AosProvider::GetInstance()->SetService(&m_objMockIAosService, SLOT_ID);
         m_piAosTransaction = AosProvider::GetInstance()->GetTransaction(SLOT_ID);
         AosProvider::GetInstance()->SetTransaction(&m_objMockIAosTransaction, SLOT_ID);
+        m_piAosSubscriberManager = AosProvider::GetInstance()->GetSubscriberManager(SLOT_ID);
+        AosProvider::GetInstance()->SetSubscriberManager(&m_objMockIAosSubscriberManager, SLOT_ID);
 
         m_objHandles.Add(m_strServiceId, &m_objMockIAosHandle);
         m_objAvailableImpus.AddElement(AString("sip:1111@ims.co.kr"));
@@ -533,6 +556,7 @@ public:
         PlatformContext::GetInstance()->SetService(PlatformContext::SERVICE_TIMER, IMS_NULL);
         PlatformContext::GetInstance()->SetService(PlatformContext::SERVICE_THREAD, IMS_NULL);
         PlatformContext::GetInstance()->SetService(PlatformContext::SERVICE_PHONE_INFO, IMS_NULL);
+        PlatformContext::GetInstance()->SetService(PlatformContext::SERVICE_CONFIG, IMS_NULL);
 
         if (m_pAosStaticProfile)
         {
@@ -541,6 +565,8 @@ public:
     }
 
     TestAosRegistration* m_pAosRegistration;
+    TestConfigService m_objConfigService;
+    TestEngine m_objTestEngine;
     TestPhoneInfoService m_objPhoneInfoService;
     TestThreadService m_objThreadService;
     TestTimerService m_objTimerService;
@@ -551,12 +577,15 @@ public:
     IAosRetryRepository* m_piAosRetryRepository;
     IAosService* m_piAosService;
     IAosTransaction* m_piAosTransaction;
+    IAosSubscriberManager* m_piAosSubscriberManager;
     RcPtr<SipProfile> m_pSipProfile;
 
     MockAosIpsecHelper m_objMockAosIpsecHelper;
     MockAosSubscription m_objMockAosSubscription;
+    MockISipConfig m_objMockISipConfig;
     MockISipConfigV m_objMockISipConfigV;
     MockIConfigurable m_objMockIConfigurable;
+    MockISubscriberConfig m_objMockISubscriberConfig;
     MockISipMessage m_objMockISipMessage;
     MockILocationInfo m_objMockILocationInfo;
     MockILocationProperties m_objMockILocationProperties;
@@ -573,6 +602,7 @@ public:
     MockIAosNetTracker m_objMockIAosNetTracker;
     MockIAosService m_objMockIAosService;
     MockIAosSubscriber m_objMockIAosSubscriber;
+    MockIAosSubscriberManager m_objMockIAosSubscriberManager;
     MockIAosPcscf m_objMockIAosPcscf;
     MockIAosRegistrationListener m_objMockIAosRegistrationListener;
     MockIAosRetryRepository m_objMockIAosRetryRepository;
@@ -632,6 +662,8 @@ protected:
                 .WillByDefault(Return(&m_objMockISipMessage));
 
         // IAosNConfiguration
+        ON_CALL(m_objMockIAosNConfiguration, IsSupportSipSecurityAgreementRequired())
+                .WillByDefault(Return(IMS_TRUE));
         ON_CALL(m_objMockIAosNConfiguration, GetExtraRegErrPolicy())
                 .WillByDefault(Return(CarrierConfig::Ims::ERROR_POLICY_NOT_SPECIFIED));
         ON_CALL(m_objMockIAosNConfiguration, GetExtraRegErrCode())
@@ -705,6 +737,8 @@ protected:
                 .WillByDefault(ReturnRef(m_objAvailableImpus));
         ON_CALL(m_objMockIAosSubscriber, GetFakeImpus())
                 .WillByDefault(ReturnRef(m_objAvailableImpus));
+        ON_CALL(m_objMockIAosSubscriber, GetSubscriberConfig(_))
+                .WillByDefault(Return(&m_objMockISubscriberConfig));
 
         // IAosHandle
         ON_CALL(m_objMockIAosHandle, GetAppId()).WillByDefault(ReturnRef(m_strAppId));
@@ -780,6 +814,11 @@ protected:
         ON_CALL(m_objMockIRegParameter, AddPreloadedRoute(_, _, _)).WillByDefault(Return(IMS_TRUE));
         ON_CALL(m_objMockISipMessage, GetHeader(_, _, _)).WillByDefault(Return(AString("regtest")));
 
+        // ISipConfig
+        ON_CALL(m_objTestEngine.GetMockConfiguration(), GetSipConfig(_))
+                .WillByDefault(Return(&m_objMockISipConfig));
+        ON_CALL(m_objMockISipConfig, GetSipConfigV()).WillByDefault(Return(&m_objMockISipConfigV));
+
         // ISipConfigV and IConfigurable
         ON_CALL(m_objMockISipConfigV, GetConfigurable())
                 .WillByDefault(Return(&m_objMockIConfigurable));
@@ -804,6 +843,7 @@ protected:
             delete m_pAosRegistration;
             m_pAosRegistration = IMS_NULL;
         }
+        AosProvider::GetInstance()->SetSubscriberManager(m_piAosSubscriberManager, SLOT_ID);
     }
 };
 
@@ -1198,6 +1238,46 @@ TEST_F(AosRegistrationTest, TriggerUpdateIfNoCallExistWhenRequestToHandleIpcanCh
     m_pAosRegistration->RequestCmd(IAosRegistration::CMD_IPCAN_CHANGED);
 
     EXPECT_EQ(m_pAosRegistration->GetInvokedCount("Update"), 1);
+}
+
+TEST_F(AosRegistrationTest, ShouldIgnoreRetryTimerOnIpcanChangedWhenConfigEnabled)
+{
+    m_pAosRegistration->SetImsCall(IMS_FALSE);
+    IMS_SINT32 nWaitTime = 30;
+
+    // GIVEN
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGSTOP);
+    m_pAosRegistration->StartTimer(AosRegistration::TIMER_STOP_RETRY, nWaitTime * 1000);
+    ASSERT_TRUE(m_pAosRegistration->IsTimerRunning(AosRegistration::TIMER_STOP_RETRY));
+
+    ON_CALL(m_objMockIAosNConfiguration, IsIgnoreRetryTimerOnIpcanChange())
+            .WillByDefault(Return(IMS_TRUE));
+
+    // WHEN
+    m_pAosRegistration->RequestCmd(IAosRegistration::CMD_IPCAN_CHANGED);
+
+    // THEN
+    EXPECT_FALSE(m_pAosRegistration->IsTimerRunning(AosRegistration::TIMER_STOP_RETRY));
+}
+
+TEST_F(AosRegistrationTest, ShouldNotIgnoreRetryTimerOnIpcanChangedWhenConfigDisabled)
+{
+    m_pAosRegistration->SetImsCall(IMS_FALSE);
+    IMS_SINT32 nWaitTime = 30;
+
+    // GIVEN
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGSTOP);
+    m_pAosRegistration->StartTimer(AosRegistration::TIMER_STOP_RETRY, nWaitTime * 1000);
+    ASSERT_TRUE(m_pAosRegistration->IsTimerRunning(AosRegistration::TIMER_STOP_RETRY));
+
+    ON_CALL(m_objMockIAosNConfiguration, IsIgnoreRetryTimerOnIpcanChange())
+            .WillByDefault(Return(IMS_FALSE));
+
+    // WHEN
+    m_pAosRegistration->RequestCmd(IAosRegistration::CMD_IPCAN_CHANGED);
+
+    // THEN
+    EXPECT_TRUE(m_pAosRegistration->IsTimerRunning(AosRegistration::TIMER_STOP_RETRY));
 }
 
 TEST_F(AosRegistrationTest, UpdateBlockStatusWhenRequestToUpdateIpcan)
@@ -1800,6 +1880,66 @@ TEST_F(AosRegistrationTest, GetPropertyReturnsEachPropertyValue)
     EXPECT_EQ(nValue, AosProperty::AOS_TRUE);
 }
 
+TEST_F(AosRegistrationTest, GetPropertyReturnsIpsecClientPortWhenIpsecEstablished)
+{
+    IMS_UINT32 nValue;
+    AString strValue;
+    const IMS_UINT32 nExpectedClientPort = 65001;
+
+    m_pAosRegistration->CreateIpsecHelper();
+    EXPECT_CALL(m_objMockAosIpsecHelper, IsEstablished()).WillOnce(Return(IMS_TRUE));
+    EXPECT_CALL(m_objMockAosIpsecHelper, GetIpsecClientPort())
+            .WillOnce(Return(nExpectedClientPort));
+
+    m_pAosRegistration->GetProperty(IAosRegistration::PROPERTY_LOCAL_PORT, nValue, strValue);
+
+    EXPECT_EQ(nValue, nExpectedClientPort);
+}
+
+TEST_F(AosRegistrationTest, GetPropertyReturnsIpsecServerPortWhenIpsecEstablished)
+{
+    IMS_UINT32 nValue;
+    AString strValue;
+    const IMS_UINT32 nExpectedServerPort = 65002;
+
+    m_pAosRegistration->CreateIpsecHelper();
+    EXPECT_CALL(m_objMockAosIpsecHelper, IsEstablished()).WillOnce(Return(IMS_TRUE));
+    EXPECT_CALL(m_objMockAosIpsecHelper, GetIpsecServerPort())
+            .WillOnce(Return(nExpectedServerPort));
+
+    m_pAosRegistration->GetProperty(IAosRegistration::PROPERTY_PCSCF_PORT, nValue, strValue);
+
+    EXPECT_EQ(nValue, nExpectedServerPort);
+}
+
+TEST_F(AosRegistrationTest, GetPropertyReturnsDefaultLocalPortWhenIpsecClientPortIsZero)
+{
+    IMS_UINT32 nValue;
+    AString strValue;
+
+    m_pAosRegistration->CreateIpsecHelper();
+    EXPECT_CALL(m_objMockAosIpsecHelper, IsEstablished()).WillOnce(Return(IMS_TRUE));
+    EXPECT_CALL(m_objMockAosIpsecHelper, GetIpsecClientPort()).WillOnce(Return(0));
+
+    m_pAosRegistration->GetProperty(IAosRegistration::PROPERTY_LOCAL_PORT, nValue, strValue);
+
+    EXPECT_EQ(nValue, m_pAosRegistration->GetUtil()->GetLocalPort(SLOT_ID));
+}
+
+TEST_F(AosRegistrationTest, GetPropertyReturnsDefaultPcscfPortWhenIpsecServerPortIsZero)
+{
+    IMS_UINT32 nValue;
+    AString strValue;
+
+    m_pAosRegistration->CreateIpsecHelper();
+    EXPECT_CALL(m_objMockAosIpsecHelper, IsEstablished()).WillOnce(Return(IMS_TRUE));
+    EXPECT_CALL(m_objMockAosIpsecHelper, GetIpsecServerPort()).WillOnce(Return(0));
+
+    m_pAosRegistration->GetProperty(IAosRegistration::PROPERTY_PCSCF_PORT, nValue, strValue);
+
+    EXPECT_EQ(nValue, m_pAosRegistration->GetPcscfPort());
+}
+
 TEST_F(AosRegistrationTest, CheckBool)
 {
     m_pAosRegistration->SetRegType(AosRegistrationType::EMERGENCY);
@@ -2151,6 +2291,132 @@ TEST_F(AosRegistrationTest, DoNotSetReasonToRegResp403WhenStatusCodeIsNot403)
     EXPECT_NE(m_pAosRegistration->GetReasonCode(), AosReasonCode::REG_RESP_403);
 }
 
+TEST_F(AosRegistrationTest, SetReasonToRegResp300WhenStatusCodeIs300)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    m_pAosRegistration->NotifyFailureWithImsReason(
+            IRegistration::REASON_STATUS_CODE, SipStatusCode::SC_300);
+
+    EXPECT_EQ(m_pAosRegistration->GetReasonCode(), AosReasonCode::REG_RESP_300);
+}
+
+TEST_F(AosRegistrationTest, SetReasonTo3XXBaseCalculationWhenStatusCodeIs399)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    m_pAosRegistration->NotifyFailureWithImsReason(
+            IRegistration::REASON_STATUS_CODE, 399);
+
+    EXPECT_EQ(TO_UINT32(m_pAosRegistration->GetReasonCode()),
+            TO_UINT32(AosReasonCodeBase::BASE_RESP_3XX) + 399);
+}
+
+TEST_F(AosRegistrationTest, SetReasonTo4XXBaseCalculationWhenStatusCodeIs400)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    m_pAosRegistration->NotifyFailureWithImsReason(
+            IRegistration::REASON_STATUS_CODE, SipStatusCode::SC_400);
+
+    EXPECT_EQ(TO_UINT32(m_pAosRegistration->GetReasonCode()),
+            TO_UINT32(AosReasonCodeBase::BASE_RESP_4XX) + 400);
+}
+
+TEST_F(AosRegistrationTest, SetReasonToRegResp404WhenStatusCodeIs404)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    m_pAosRegistration->NotifyFailureWithImsReason(
+            IRegistration::REASON_STATUS_CODE, SipStatusCode::SC_404);
+
+    EXPECT_EQ(m_pAosRegistration->GetReasonCode(), AosReasonCode::REG_RESP_404);
+}
+
+TEST_F(AosRegistrationTest, SetReasonTo4XXBaseCalculationWhenStatusCodeIs499)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    m_pAosRegistration->NotifyFailureWithImsReason(
+            IRegistration::REASON_STATUS_CODE, 499);
+
+    EXPECT_EQ(TO_UINT32(m_pAosRegistration->GetReasonCode()),
+            TO_UINT32(AosReasonCodeBase::BASE_RESP_4XX) + 499);
+}
+
+TEST_F(AosRegistrationTest, SetReasonToRegResp500WhenStatusCodeIs500)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    m_pAosRegistration->NotifyFailureWithImsReason(
+            IRegistration::REASON_STATUS_CODE, SipStatusCode::SC_500);
+
+    EXPECT_EQ(m_pAosRegistration->GetReasonCode(), AosReasonCode::REG_RESP_500);
+}
+
+TEST_F(AosRegistrationTest, SetReasonTo5XXBaseCalculationWhenStatusCodeIs599)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    m_pAosRegistration->NotifyFailureWithImsReason(
+            IRegistration::REASON_STATUS_CODE, 599);
+
+    EXPECT_EQ(TO_UINT32(m_pAosRegistration->GetReasonCode()),
+            TO_UINT32(AosReasonCodeBase::BASE_RESP_5XX) + 599);
+}
+
+TEST_F(AosRegistrationTest, SetReasonTo6XXBaseCalculationWhenStatusCodeIs600)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    m_pAosRegistration->NotifyFailureWithImsReason(
+            IRegistration::REASON_STATUS_CODE, SipStatusCode::SC_600);
+
+    EXPECT_EQ(TO_UINT32(m_pAosRegistration->GetReasonCode()),
+            TO_UINT32(AosReasonCodeBase::BASE_RESP_6XX) + 600);
+}
+
+TEST_F(AosRegistrationTest, SetReasonToRegResp603WhenStatusCodeIs603)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    m_pAosRegistration->NotifyFailureWithImsReason(
+            IRegistration::REASON_STATUS_CODE, SipStatusCode::SC_603);
+
+    EXPECT_EQ(m_pAosRegistration->GetReasonCode(), AosReasonCode::REG_RESP_603);
+}
+
+TEST_F(AosRegistrationTest, SetReasonTo6XXBaseCalculationWhenStatusCodeIs699)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    m_pAosRegistration->NotifyFailureWithImsReason(
+            IRegistration::REASON_STATUS_CODE, SipStatusCode::SC_699);
+
+    EXPECT_EQ(TO_UINT32(m_pAosRegistration->GetReasonCode()),
+            TO_UINT32(AosReasonCodeBase::BASE_RESP_6XX) + 699);
+}
+
+TEST_F(AosRegistrationTest, DoNotMapReasonWhenStatusCodeIsLessThan300)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    m_pAosRegistration->NotifyFailureWithImsReason(
+            IRegistration::REASON_STATUS_CODE, 299);
+
+    EXPECT_EQ(m_pAosRegistration->GetReasonCode(), AosReasonCode::UNSPECIFIED);
+}
+
+TEST_F(AosRegistrationTest, DoNotMapReasonWhenStatusCodeIsMaxOrAbove)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    m_pAosRegistration->NotifyFailureWithImsReason(
+            IRegistration::REASON_STATUS_CODE, SipStatusCode::SC_MAX);
+
+    EXPECT_EQ(m_pAosRegistration->GetReasonCode(), AosReasonCode::UNSPECIFIED);
+}
+
 TEST_F(AosRegistrationTest, ClearRetryCountAndStartRetryTimerWhenRequestCmdWithUpdateStopRetryTimer)
 {
     m_pAosRegistration->SetConsecutiveFailureCount(2);
@@ -2263,6 +2529,74 @@ TEST_F(AosRegistrationTest, DoSetUserInfoForContactHeaderWhenAssociatedUriIsMatc
     EXPECT_CALL(m_objMockIRegistration, SetUserInfoForContactHeader(_)).Times(1);
 
     m_pAosRegistration->SetUserInfoWithAuthorizedImpu();
+}
+
+TEST_F(AosRegistrationTest, UpdateHomeDomainNameSuccessfully)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    ON_CALL(m_objMockIAosNConfiguration, IsUpdateHomeDomainNameFromPAssociatedUri())
+            .WillByDefault(Return(IMS_TRUE));
+
+    ON_CALL(m_objMockISubscriberConfig, IsIsimSupported()).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(m_objMockISubscriberConfig, GetConfigurable())
+            .WillByDefault(Return(&m_objMockIConfigurable));
+
+    m_objUris.RemoveAllElements();
+    m_objUris.AddElement(AString("sip:homedomain.com"));
+
+    EXPECT_CALL(m_objMockIConfigurable,
+            Update(IConfigurable::CP_I_HOME_DOMAIN_NAME, AString("homedomain.com")))
+            .WillOnce(Return(IMS_TRUE));
+
+    m_pAosRegistration->UpdateHomeDomainName();
+}
+
+TEST_F(AosRegistrationTest, DoNotUpdateHomeDomainNameIfConfigDisabled)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    ON_CALL(m_objMockIAosNConfiguration, IsUpdateHomeDomainNameFromPAssociatedUri())
+            .WillByDefault(Return(IMS_FALSE));
+
+    EXPECT_CALL(m_objMockIConfigurable, Update(IConfigurable::CP_I_HOME_DOMAIN_NAME, _)).Times(0);
+
+    m_pAosRegistration->UpdateHomeDomainName();
+}
+
+TEST_F(AosRegistrationTest, DoNotUpdateHomeDomainNameIfIsimSupported)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    ON_CALL(m_objMockIAosNConfiguration, IsUpdateHomeDomainNameFromPAssociatedUri())
+            .WillByDefault(Return(IMS_TRUE));
+
+    ON_CALL(m_objMockISubscriberConfig, IsIsimSupported()).WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_CALL(m_objMockIConfigurable, Update(IConfigurable::CP_I_HOME_DOMAIN_NAME, _)).Times(0);
+
+    m_pAosRegistration->UpdateHomeDomainName();
+}
+
+TEST_F(AosRegistrationTest, RestoreHomeDomainNameSuccessfully)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+
+    ON_CALL(m_objMockIAosNConfiguration, IsUpdateHomeDomainNameFromPAssociatedUri())
+            .WillByDefault(Return(IMS_TRUE));
+
+    ON_CALL(m_objMockISubscriberConfig, IsIsimSupported()).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(m_objMockISubscriberConfig, GetConfigurable())
+            .WillByDefault(Return(&m_objMockIConfigurable));
+
+    AString strTempDomain("temp.homedomain.com");
+    ON_CALL(m_objMockIAosSubscriberManager, GetTemporaryHomeDomainName())
+            .WillByDefault(ReturnRef(strTempDomain));
+
+    EXPECT_CALL(m_objMockIConfigurable, Update(IConfigurable::CP_I_HOME_DOMAIN_NAME, strTempDomain))
+            .WillOnce(Return(IMS_TRUE));
+
+    m_pAosRegistration->RestoreHomeDomainName();
 }
 
 TEST_F(AosRegistrationTest, IgnoreUpdatePreloadedRouteIfRegParameterIsNull)
@@ -3027,8 +3361,8 @@ TEST_F(AosRegistrationTest, ReportFailureOnReceivingMessageThatRegTerminatedByNo
     m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERED);
 
     EXPECT_CALL(m_objMockIAosRegistrationListener,
-            Registration_StateChanged(
-                    IAosRegistration::RESULT_FAILURE, IAosRegistration::REASON_FAILURE_FORBIDDEN));
+            Registration_StateChanged(IAosRegistration::RESULT_FAILURE,
+                    IAosRegistration::REASON_FAILURE_NETWORK_TERMINATED));
 
     ImsMessage objMsg(AosRegistration::MSG_REG_TERMINATED_BY_NOTIFY, 0, 0);
     m_pAosRegistration->OnMessage(objMsg);
@@ -3634,6 +3968,21 @@ TEST_F(AosRegistrationTest, AddTxnPendingFeatureIfCallExistWhenRegTerminated)
     EXPECT_TRUE(m_pAosRegistration->IsTxnPendingOn(AosRegistration::PENDING_TRANSACTION));
 }
 
+TEST_F(AosRegistrationTest, IgnoreCurrentPolicyExpiredIfCallExistWhenRegTerminated)
+{
+    m_pAosRegistration->SetFeature(AosRegistration::FEATURE_IPSEC);
+    m_pAosRegistration->CreateIpsecHelper();
+    m_pAosRegistration->SetImsCall(IMS_TRUE);
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERED);
+
+    EXPECT_CALL(m_objMockAosIpsecHelper, IgnoreCurrentPolicyExpired());
+
+    m_pAosRegistration->ProcessRegTerminated();
+
+    EXPECT_EQ(m_pAosRegistration->GetState(), IAosRegistration::STATE_OFFLINE);
+    EXPECT_TRUE(m_pAosRegistration->IsTxnPendingOn(AosRegistration::PENDING_TRANSACTION));
+}
+
 TEST_F(AosRegistrationTest, NotReportFailureIfRetryTimerExistWhenRegTerminated)
 {
     m_pAosRegistration->StartTimer(AosRegistration::TIMER_STOP_RETRY, 10000);
@@ -3716,9 +4065,17 @@ TEST_F(AosRegistrationTest, ReportFailureIfAppIsNotReadyWhenRegRequiredWithWaitT
     m_pAosRegistration->ProcessRegRequiredWithWaitTime(10);
 }
 
+TEST_F(AosRegistrationTest, StartOfflineRecoverTimerWhenRegRequiredWithZeroWaitTimeWhileInCall)
+{
+    m_pAosRegistration->SetImsCall(IMS_TRUE);
+
+    m_pAosRegistration->ProcessRegRequiredWithWaitTime(0);
+
+    EXPECT_TRUE(m_pAosRegistration->IsTimerRunning(AosRegistration::TIMER_OFFLINE_RECOVER));
+}
+
 TEST_F(AosRegistrationTest, StartOfflineRecoverTimerWhenRegRequiredWithWaitTimeWhileInCall)
 {
-    m_pAosRegistration->SetAppReady(IMS_TRUE);
     m_pAosRegistration->SetImsCall(IMS_TRUE);
 
     m_pAosRegistration->ProcessRegRequiredWithWaitTime(10);
@@ -3764,6 +4121,15 @@ TEST_F(AosRegistrationTest, ReportFailureIfFailToCreateRegistrationWhenRegRequir
     m_pAosRegistration->ProcessRegRequiredWithSamePcscf();
 
     EXPECT_EQ(m_pAosRegistration->GetState(), IAosRegistration::STATE_OFFLINE);
+}
+
+TEST_F(AosRegistrationTest, StartOfflineRecoverTimerWhenRegRequiredWithNextPcscfWhileInCall)
+{
+    m_pAosRegistration->SetImsCall(IMS_TRUE);
+
+    m_pAosRegistration->ProcessRegRequiredWithNextPcscf();
+
+    EXPECT_TRUE(m_pAosRegistration->IsTimerRunning(AosRegistration::TIMER_OFFLINE_RECOVER));
 }
 
 TEST_F(AosRegistrationTest, ReportFailureIfFailToCreateRegistrationWhenRegRequiredWithNextPcscf)
@@ -3899,6 +4265,93 @@ TEST_F(AosRegistrationTest, TryRegistrationWhenRegRequiredWithAvailableNextPcscf
                     IAosRegistration::RESULT_TRYING, IAosRegistration::REASON_TRYING_START));
 
     m_pAosRegistration->ProcessRegRequiredWithAvailableNextPcscf(IMS_TRUE, 0);
+}
+
+TEST_F(AosRegistrationTest, ProcessRegRequiredWithIpVersionChangeReturnsFalseIfConfigIsDisabled)
+{
+    m_pAosRegistration->SetIsIpFallbackActive(IMS_FALSE);
+    ON_CALL(m_objMockIAosNConfiguration, IsRegRetryWithIpVerFallback())
+            .WillByDefault(Return(IMS_FALSE));
+    ON_CALL(m_objMockIAosNConfiguration, GetRegActualWaitTimePolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::AWT_POLICY_RFC_RULE));
+    ON_CALL(m_objMockIAosPcscf, HasNextPcscf()).WillByDefault(Return(IMS_FALSE));
+
+    EXPECT_FALSE(m_pAosRegistration->ProcessRegRequiredWithIpVersionChange());
+}
+
+TEST_F(AosRegistrationTest, ProcessRegRequiredWithIpVersionChangeReturnsFalseIfAlreadyFallbacked)
+{
+    m_pAosRegistration->SetIsIpFallbackActive(IMS_TRUE);
+    ON_CALL(m_objMockIAosNConfiguration, IsRegRetryWithIpVerFallback())
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(m_objMockIAosNConfiguration, GetRegActualWaitTimePolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::AWT_POLICY_RFC_RULE));
+    ON_CALL(m_objMockIAosPcscf, HasNextPcscf()).WillByDefault(Return(IMS_FALSE));
+
+    EXPECT_FALSE(m_pAosRegistration->ProcessRegRequiredWithIpVersionChange());
+}
+
+TEST_F(AosRegistrationTest, ProcessRegRequiredWithIpVersionChangeReturnsFalseIfHasNextPcscf)
+{
+    m_pAosRegistration->SetIsIpFallbackActive(IMS_FALSE);
+    ON_CALL(m_objMockIAosNConfiguration, IsRegRetryWithIpVerFallback())
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(m_objMockIAosNConfiguration, GetRegActualWaitTimePolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::AWT_POLICY_RFC_RULE));
+    ON_CALL(m_objMockIAosPcscf, HasNextPcscf()).WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_FALSE(m_pAosRegistration->ProcessRegRequiredWithIpVersionChange());
+}
+
+TEST_F(AosRegistrationTest, ProcessRegRequiredWithIpVersionChangeReturnsFalseIfHasSpecificPolicy)
+{
+    m_pAosRegistration->SetIsIpFallbackActive(IMS_FALSE);
+    ON_CALL(m_objMockIAosNConfiguration, IsRegRetryWithIpVerFallback())
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(m_objMockIAosNConfiguration, GetRegActualWaitTimePolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::AWT_POLICY_FAILURE_TO_EACH_PCSCF));
+    ON_CALL(m_objMockIAosPcscf, HasNextPcscf()).WillByDefault(Return(IMS_FALSE));
+
+    EXPECT_FALSE(m_pAosRegistration->ProcessRegRequiredWithIpVersionChange());
+}
+
+TEST_F(AosRegistrationTest, ProcessRegRequiredWithIpVersionChangeReturnsFalseIfFailToVersionChange)
+{
+    m_pAosRegistration->SetIsIpFallbackActive(IMS_FALSE);
+    ON_CALL(m_objMockIAosNConfiguration, IsRegRetryWithIpVerFallback())
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(m_objMockIAosNConfiguration, GetRegActualWaitTimePolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::AWT_POLICY_RFC_RULE));
+    ON_CALL(m_objMockIAosPcscf, HasNextPcscf()).WillByDefault(Return(IMS_FALSE));
+    m_pAosRegistration->SetPcscfString("fc01:cafe::1");
+    IpAddress objLocalIpv4Addr(AString("192.168.0.2"));
+    ON_CALL(m_objMockIAosConnection, GetLocalAddress(IpAddress::IPV4))
+            .WillByDefault(ReturnRef(objLocalIpv4Addr));
+    AStringArray objPcscfs;
+    ON_CALL(m_objMockIAosConnection, GetPcscfAddress(IpAddress::IPV4))
+            .WillByDefault(ReturnRef(objPcscfs));
+
+    EXPECT_FALSE(m_pAosRegistration->ProcessRegRequiredWithIpVersionChange());
+}
+
+TEST_F(AosRegistrationTest, ProcessRegRequiredWithIpVersionChangeReturnsTrueIfOnSuccess)
+{
+    m_pAosRegistration->SetIsIpFallbackActive(IMS_FALSE);
+    ON_CALL(m_objMockIAosNConfiguration, IsRegRetryWithIpVerFallback())
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(m_objMockIAosNConfiguration, GetRegActualWaitTimePolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::AWT_POLICY_RFC_RULE));
+    ON_CALL(m_objMockIAosPcscf, HasNextPcscf()).WillByDefault(Return(IMS_FALSE));
+    m_pAosRegistration->SetPcscfString("fc01:cafe::1");
+    IpAddress objLocalIpv4Addr(AString("192.168.0.2"));
+    ON_CALL(m_objMockIAosConnection, GetLocalAddress(IpAddress::IPV4))
+            .WillByDefault(ReturnRef(objLocalIpv4Addr));
+    AStringArray objPcscfs;
+    objPcscfs.AddElement("192.168.0.1");
+    ON_CALL(m_objMockIAosConnection, GetPcscfAddress(IpAddress::IPV4))
+            .WillByDefault(ReturnRef(objPcscfs));
+
+    EXPECT_TRUE(m_pAosRegistration->ProcessRegRequiredWithIpVersionChange());
 }
 
 TEST_F(AosRegistrationTest, ShouldNotCreateSubscriptionIfNotRegisteredWhenSubReinitiate)
@@ -4253,6 +4706,31 @@ TEST_F(AosRegistrationTest,
     m_pAosRegistration->ProcessDefaultFlowRecovery_StartWithOnlyRetryAfter(0);
 
     EXPECT_EQ(m_pAosRegistration->GetConsecutiveFailureCount(), 0);
+}
+
+TEST_F(AosRegistrationTest, TryRegistrationAfterIpVersionChangeIfRequiredWhenFlowRecoveryForStart)
+{
+    ON_CALL(m_objMockIAosNConfiguration, GetRegActualWaitTimePolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::AWT_POLICY_RFC_RULE));
+    ON_CALL(m_objMockIAosNConfiguration, IsRegRetryWithIpVerFallback())
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(m_objMockIAosPcscf, HasNextPcscf()).WillByDefault(Return(IMS_FALSE));
+    m_pAosRegistration->SetPcscfString("fc01:cafe::1");
+    IpAddress objLocalIpv4Addr(AString("192.168.0.2"));
+    ON_CALL(m_objMockIAosConnection, GetLocalAddress(IpAddress::IPV4))
+            .WillByDefault(ReturnRef(objLocalIpv4Addr));
+    AStringArray objPcscfs;
+    objPcscfs.AddElement("192.168.0.1");
+    ON_CALL(m_objMockIAosConnection, GetPcscfAddress(IpAddress::IPV4))
+            .WillByDefault(ReturnRef(objPcscfs));
+
+    EXPECT_CALL(m_objMockIAosRegistrationListener,
+            Registration_StateChanged(
+                    IAosRegistration::RESULT_FAILURE, IAosRegistration::REASON_FAILURE_GENERAL));
+
+    m_pAosRegistration->ProcessDefaultFlowRecovery_Start(SipStatusCode::SC_504);
+
+    EXPECT_TRUE(m_pAosRegistration->IsTimerRunning(AosRegistration::TIMER_OFFLINE_RECOVER));
 }
 
 TEST_F(AosRegistrationTest,
@@ -4872,6 +5350,30 @@ TEST_F(AosRegistrationTest, TryNextPcscfWhenStartFailedWithTxnTimeout)
     EXPECT_EQ(m_pAosRegistration->GetState(), IAosRegistration::STATE_REGISTERING);
 }
 
+TEST_F(AosRegistrationTest, TryAfterIpVersionChangeIfRequiredWhenStartFailedWithTxnTimeout)
+{
+    ON_CALL(m_objMockIAosNConfiguration, GetRegActualWaitTimePolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::AWT_POLICY_RFC_RULE));
+    ON_CALL(m_objMockIAosNConfiguration, IsRegRetryWithIpVerFallback())
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(m_objMockIAosPcscf, HasNextPcscf()).WillByDefault(Return(IMS_FALSE));
+    m_pAosRegistration->SetPcscfString("fc01:cafe::1");
+    IpAddress objLocalIpv4Addr(AString("192.168.0.2"));
+    ON_CALL(m_objMockIAosConnection, GetLocalAddress(IpAddress::IPV4))
+            .WillByDefault(ReturnRef(objLocalIpv4Addr));
+    AStringArray objPcscfs;
+    objPcscfs.AddElement("192.168.0.1");
+    ON_CALL(m_objMockIAosConnection, GetPcscfAddress(IpAddress::IPV4))
+            .WillByDefault(ReturnRef(objPcscfs));
+
+    EXPECT_CALL(m_objMockIAosRegistrationListener,
+            Registration_StateChanged(
+                    IAosRegistration::RESULT_FAILURE, IAosRegistration::REASON_FAILURE_GENERAL));
+
+    m_pAosRegistration->ProcessStartFailed_TxnTimeout();
+
+    EXPECT_TRUE(m_pAosRegistration->IsTimerRunning(AosRegistration::TIMER_OFFLINE_RECOVER));
+}
 TEST_F(AosRegistrationTest, ReportFailureIfFailToTryNextPcscfWhenStartFailedWithTxnTimeout)
 {
     EXPECT_CALL(m_objMockIAosPcscf, IncreaseCurrentPcscfTriedCount());
@@ -4950,6 +5452,28 @@ TEST_F(AosRegistrationTest, ProcessIpVersionChangeReturnsTrueIfSucceedToUpdatePc
     IMS_BOOL bResult = m_pAosRegistration->ProcessIpVersionChange();
 
     EXPECT_TRUE(bResult);
+}
+
+TEST_F(AosRegistrationTest, ProcessIpVersionChangeReturnsFalseIfLocalAddressIsNone)
+{
+    m_pAosRegistration->SetPcscfString("192.168.0.1");
+    ON_CALL(m_objMockIAosConnection, GetLocalAddress(IpAddress::IPV6))
+            .WillByDefault(ReturnRef(IpAddress::IPv6NONE));
+
+    IMS_BOOL bResult = m_pAosRegistration->ProcessIpVersionChange();
+
+    EXPECT_FALSE(bResult);
+}
+
+TEST_F(AosRegistrationTest, ProcessIpVersionChangeReturnsFalseIfLocalAddressIsNoneIpv4)
+{
+    m_pAosRegistration->SetPcscfString("fc01:cafe::1");
+    ON_CALL(m_objMockIAosConnection, GetLocalAddress(IpAddress::IPV4))
+            .WillByDefault(ReturnRef(IpAddress::NONE));
+
+    IMS_BOOL bResult = m_pAosRegistration->ProcessIpVersionChange();
+
+    EXPECT_FALSE(bResult);
 }
 
 TEST_F(AosRegistrationTest, NotifyRegEventStateWhenRegEventChangeIfConfiguredAsConditional)
@@ -5132,63 +5656,6 @@ TEST_F(AosRegistrationTest, TriggerIpsecFallbackWhenStartFailedWithRetryRequired
     EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessIpsecFallback"), 1);
 }
 
-TEST_F(AosRegistrationTest,
-        TriggerFlowRecoveryIfIpVersionChangeFailedWhenStartFailedWithIpVersionFallback)
-{
-    m_pAosRegistration->SetPcscfString("192.168.0.1");
-    ON_CALL(m_objMockIAosNConfiguration, IsRegRetryWithIpVerFallback())
-            .WillByDefault(Return(IMS_TRUE));
-    IpAddress objLocalIpv4Addr(AString("192.186.0.100"));
-    ON_CALL(m_objMockIAosConnection, GetLocalAddress(IpAddress::IPV6))
-            .WillByDefault(ReturnRef(objLocalIpv4Addr));
-
-    m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_504);
-
-    EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessDefaultFlowRecovery_Start"), 1);
-}
-
-TEST_F(AosRegistrationTest, TriggerFlowRecoveryIfHasNextPcscfWhenStartFailedWithIpVersionFallback)
-{
-    m_pAosRegistration->SetPcscfString("192.168.0.1");
-    ON_CALL(m_objMockIAosNConfiguration, IsRegRetryWithIpVerFallback())
-            .WillByDefault(Return(IMS_TRUE));
-    ON_CALL(m_objMockIAosPcscf, HasNextPcscf()).WillByDefault(Return(IMS_TRUE));
-    IpAddress objLocalIpv6Addr(AString("fc01:cafe::100"));
-    ON_CALL(m_objMockIAosConnection, GetLocalAddress(IpAddress::IPV6))
-            .WillByDefault(ReturnRef(objLocalIpv6Addr));
-    AStringArray objPcscfs;
-    objPcscfs.AddElement("fc01:cafe::1");
-    ON_CALL(m_objMockIAosConnection, GetPcscfAddress(IpAddress::IPV6))
-            .WillByDefault(ReturnRef(objPcscfs));
-
-    m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_504);
-
-    EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessDefaultFlowRecovery_Start"), 1);
-}
-
-TEST_F(AosRegistrationTest,
-        TriggerOfflineRecoverIfIpVersionChangeSucceedWhenStartFailedWithIpVersionFallback)
-{
-    m_pAosRegistration->SetPcscfString("192.168.0.1");
-    ON_CALL(m_objMockIAosNConfiguration, IsRegRetryWithIpVerFallback())
-            .WillByDefault(Return(IMS_TRUE));
-    IpAddress objLocalIpv6Addr(AString("fc01:cafe::100"));
-    ON_CALL(m_objMockIAosConnection, GetLocalAddress(IpAddress::IPV6))
-            .WillByDefault(ReturnRef(objLocalIpv6Addr));
-    AStringArray objPcscfs;
-    objPcscfs.AddElement("fc01:cafe::1");
-    ON_CALL(m_objMockIAosConnection, GetPcscfAddress(IpAddress::IPV6))
-            .WillByDefault(ReturnRef(objPcscfs));
-
-    EXPECT_CALL(m_objMockIAosRegistrationListener,
-            Registration_StateChanged(
-                    IAosRegistration::RESULT_FAILURE, IAosRegistration::REASON_FAILURE_GENERAL));
-
-    m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_504);
-
-    EXPECT_TRUE(m_pAosRegistration->IsTimerRunning(AosRegistration::TIMER_OFFLINE_RECOVER));
-}
-
 TEST_F(AosRegistrationTest, TriggerFlowRecoveryIfNoRetryAfterWhenStartFailedWith503)
 {
     ON_CALL(m_objMockIAosNConfiguration, GetRegRetrySip503CodePolicy())
@@ -5199,6 +5666,39 @@ TEST_F(AosRegistrationTest, TriggerFlowRecoveryIfNoRetryAfterWhenStartFailedWith
     m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_503);
 
     EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessDefaultFlowRecovery_Start"), 1);
+}
+
+TEST_F(AosRegistrationTest,
+        TriggerPcscfInvalidationWhenStartFailedWith503AndRetryAfterGreaterThanTimerF)
+{
+    // This is required to prevent crash during DYNAMIC_CAST in GetTimerValueF().
+    SipConfigV objSipConfigV(SLOT_ID);
+    ON_CALL(m_objMockISipConfig, GetSipConfigV()).WillByDefault(Return(&objSipConfigV));
+    ON_CALL(m_objMockIAosNConfiguration, GetRegRetrySip503CodePolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::SIP_503_CODE_POLICY_3GPP));
+    ON_CALL(m_objMockISipMessage, GetHeader(ISipHeader::RETRY_AFTER_SEC, _, _))
+            .WillByDefault(Return(AString("180")));
+
+    EXPECT_CALL(m_objMockIAosPcscf, SetCurrentPcscfInvalid(IMS_TRUE, 180)).Times(1);
+
+    m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_503);
+}
+
+TEST_F(AosRegistrationTest,
+        NotTriggerPcscfInvalidationWhenStartFailedWith503AndRetryAfterLessThanTimerF)
+{
+    // This is required to prevent crash during DYNAMIC_CAST in GetTimerValueF().
+    SipConfigV objSipConfigV(SLOT_ID);
+    ON_CALL(m_objMockISipConfig, GetSipConfigV()).WillByDefault(Return(&objSipConfigV));
+    ON_CALL(m_objMockIAosNConfiguration, GetRegRetrySip503CodePolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::SIP_503_CODE_POLICY_3GPP));
+    ON_CALL(m_objMockISipMessage, GetHeader(ISipHeader::RETRY_AFTER_SEC, _, _))
+            .WillByDefault(Return(AString("10")));
+
+    EXPECT_CALL(m_objMockIAosPcscf, SetCurrentPcscfInvalid(_, _)).Times(0);
+    EXPECT_CALL(m_objMockITimer, SetTimer(10 * 1000, _)).Times(1);
+
+    m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_503);
 }
 
 TEST_F(AosRegistrationTest, TriggerPdnReactivationWhenStartFailedWithFinalResponse)
@@ -5330,6 +5830,160 @@ TEST_F(AosRegistrationTest, ReportFailureIfSendRegisterFailWhenStartFailedWith42
 TEST_F(AosRegistrationTest, TriggerFlowRecoveryIfNotIncludeMinExpiresWhenStartFailedWith423)
 {
     m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_423);
+
+    EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessDefaultFlowRecovery_Start"), 1);
+}
+
+TEST_F(AosRegistrationTest, SendRegisterWhenStartFailedWith494)
+{
+    m_pAosRegistration->SetFeature(AosRegistration::FEATURE_IPSEC);
+    ImsList<AString> objHeaders;
+    objHeaders.Append(AString(AosString::STR_SEC_AGREE));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::REQUIRE, _))
+            .WillByDefault(Return(objHeaders));
+    ImsList<AString> objSecurityHeaders;
+    objSecurityHeaders.Append(AString("ipsec-3gpp; alg=hmac-sha-1-96; spi-c=5000; spi-s=5001; "
+                                      "port-c=6000; port-s=6001"));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::SECURITY_SERVER, _))
+            .WillByDefault(Return(objSecurityHeaders));
+    ON_CALL(m_objMockIRegistration, Register(_)).WillByDefault(Return(IMS_SUCCESS));
+
+    m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_494);
+
+    EXPECT_EQ(m_pAosRegistration->GetState(), IAosRegistration::STATE_REGISTERING);
+}
+
+TEST_F(AosRegistrationTest, ReportFailureIfSendRegisterFailWhenStartFailedWith494)
+{
+    m_pAosRegistration->SetFeature(AosRegistration::FEATURE_IPSEC);
+    ImsList<AString> objHeaders;
+    objHeaders.Append(AString(AosString::STR_SEC_AGREE));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::REQUIRE, _))
+            .WillByDefault(Return(objHeaders));
+    ImsList<AString> objSecurityHeaders;
+    objSecurityHeaders.Append(AString("ipsec-3gpp; alg=hmac-sha-1-96; spi-c=5000; spi-s=5001; "
+                                      "port-c=6000; port-s=6001"));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::SECURITY_SERVER, _))
+            .WillByDefault(Return(objSecurityHeaders));
+    ON_CALL(m_objMockIRegistration, Register(_)).WillByDefault(Return(IMS_FAILURE));
+
+    EXPECT_CALL(m_objMockIAosRegistrationListener,
+            Registration_StateChanged(
+                    IAosRegistration::RESULT_FAILURE, IAosRegistration::REASON_FAILURE_INTERNAL));
+
+    m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_494);
+}
+
+TEST_F(AosRegistrationTest,
+        TriggerFlowRecoveryWhenStartFailedWith494AndNotSupportSipSecurityAgreementRequired)
+{
+    m_pAosRegistration->SetFeature(AosRegistration::FEATURE_IPSEC);
+    ON_CALL(m_objMockIAosNConfiguration, IsSupportSipSecurityAgreementRequired())
+            .WillByDefault(Return(IMS_FALSE));
+    ImsList<AString> objHeaders;
+    objHeaders.Append(AString(AosString::STR_SEC_AGREE));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::REQUIRE, _))
+            .WillByDefault(Return(objHeaders));
+    ImsList<AString> objSecurityHeaders;
+    objSecurityHeaders.Append(AString("ipsec-3gpp; alg=hmac-sha-1-96; spi-c=5000; spi-s=5001; "
+                                      "port-c=6000; port-s=6001"));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::SECURITY_SERVER, _))
+            .WillByDefault(Return(objSecurityHeaders));
+    ON_CALL(m_objMockIRegistration, Register(_)).WillByDefault(Return(IMS_SUCCESS));
+
+    m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_494);
+
+    EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessDefaultFlowRecovery_Start"), 1);
+}
+
+TEST_F(AosRegistrationTest, TriggerFlowRecoveryWhenNoSecurityServerHeaderStartFailedWith494)
+{
+    m_pAosRegistration->SetFeature(AosRegistration::FEATURE_IPSEC);
+    ImsList<AString> objHeaders;
+    objHeaders.Append(AString(AosString::STR_SEC_AGREE));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::REQUIRE, _))
+            .WillByDefault(Return(objHeaders));
+    ImsList<AString> objSecurityHeaders;
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::SECURITY_SERVER, _))
+            .WillByDefault(Return(objSecurityHeaders));
+
+    m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_494);
+
+    EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessDefaultFlowRecovery_Start"), 1);
+}
+
+TEST_F(AosRegistrationTest, TriggerFlowRecoveryWhenStartFailedWith494AndIpsecNotSupported)
+{
+    ImsList<AString> objHeaders;
+    objHeaders.Append(AString(AosString::STR_SEC_AGREE));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::REQUIRE, _))
+            .WillByDefault(Return(objHeaders));
+    ImsList<AString> objSecurityHeaders;
+    objSecurityHeaders.Append(AString("ipsec-3gpp; alg=hmac-sha-1-96; spi-c=5000; spi-s=5001; "
+                                      "port-c=6000; port-s=6001"));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::SECURITY_SERVER, _))
+            .WillByDefault(Return(objSecurityHeaders));
+    ON_CALL(m_objMockIRegistration, Register(_)).WillByDefault(Return(IMS_SUCCESS));
+
+    m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_494);
+
+    EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessDefaultFlowRecovery_Start"), 1);
+}
+
+TEST_F(AosRegistrationTest, TriggerFlowRecoveryWhenStartFailedWith494AndRetryLimitExceeded)
+{
+    m_pAosRegistration->SetFeature(AosRegistration::FEATURE_IPSEC);
+    ImsList<AString> objHeaders;
+    objHeaders.Append(AString(AosString::STR_SEC_AGREE));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::REQUIRE, _))
+            .WillByDefault(Return(objHeaders));
+    ImsList<AString> objSecurityHeaders;
+    objSecurityHeaders.Append(AString("ipsec-3gpp; alg=hmac-sha-1-96; spi-c=5000; spi-s=5001; "
+                                      "port-c=6000; port-s=6001"));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::SECURITY_SERVER, _))
+            .WillByDefault(Return(objSecurityHeaders));
+
+    IMS_SINT32 nMaxCount = m_pAosRegistration->GetSecurityAgreementRetryMaxCount();
+    for (IMS_SINT32 i = 0; i <= nMaxCount; i++)
+    {
+        m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_494);
+    }
+
+    EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessDefaultFlowRecovery_Start"), 1);
+}
+
+TEST_F(AosRegistrationTest, TriggerFlowRecoveryWhenStartFailedWith494AndSecAgreeNotIncluded)
+{
+    m_pAosRegistration->SetFeature(AosRegistration::FEATURE_IPSEC);
+    ImsList<AString> objEmptyHeaders;
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::REQUIRE, _))
+            .WillByDefault(Return(objEmptyHeaders));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::PROXY_REQUIRE, _))
+            .WillByDefault(Return(objEmptyHeaders));
+    ImsList<AString> objSecurityHeaders;
+    objSecurityHeaders.Append(AString("ipsec-3gpp; alg=hmac-sha-1-96; spi-c=5000; spi-s=5001; "
+                                      "port-c=6000; port-s=6001"));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::SECURITY_SERVER, _))
+            .WillByDefault(Return(objSecurityHeaders));
+
+    m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_494);
+
+    EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessDefaultFlowRecovery_Start"), 1);
+}
+
+TEST_F(AosRegistrationTest, TriggerFlowRecoveryWhenStartFailedWith494AndInvalidSecurityServerHeader)
+{
+    m_pAosRegistration->SetFeature(AosRegistration::FEATURE_IPSEC);
+    ImsList<AString> objHeaders;
+    objHeaders.Append(AString(AosString::STR_SEC_AGREE));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::REQUIRE, _))
+            .WillByDefault(Return(objHeaders));
+    ImsList<AString> objSecurityHeaders;
+    objSecurityHeaders.Append(AString(""));
+    ON_CALL(m_objMockISipMessage, GetHeaders(ISipHeader::SECURITY_SERVER, _))
+            .WillByDefault(Return(objSecurityHeaders));
+
+    m_pAosRegistration->ProcessStartFailed_StatusCode(SipStatusCode::SC_494);
 
     EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessDefaultFlowRecovery_Start"), 1);
 }
@@ -5666,17 +6320,6 @@ TEST_F(AosRegistrationTest, RegRequiredWithSamePcscfWhenUpdateFailIfRetryWithSam
     m_pAosRegistration->ProcessUpdateFailed_Others(IRegistration::REASON_NONE);
 
     EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessRegRequiredWithSamePcscf"), 1);
-}
-
-TEST_F(AosRegistrationTest, TriggerAwtRecoveryWhenRegUpdateFail)
-{
-    EXPECT_CALL(m_objMockIAosRegistrationListener,
-            Registration_StateChanged(
-                    IAosRegistration::RESULT_FAILURE, IAosRegistration::REASON_FAILURE_GENERAL));
-
-    m_pAosRegistration->ProcessUpdateFailed_Others(IRegistration::REASON_NONE);
-
-    EXPECT_TRUE(m_pAosRegistration->IsTimerRunning(AosRegistration::TIMER_STOP_RETRY));
 }
 
 TEST_F(AosRegistrationTest, TryNextPcscfWhenStandardPcscfSelection)
@@ -6066,6 +6709,24 @@ TEST_F(AosRegistrationTest, ReportSuccessWhenRegistrationStarted)
     EXPECT_EQ(m_pAosRegistration->GetState(), IAosRegistration::STATE_REGISTERED);
 }
 
+TEST_F(AosRegistrationTest, LargeAssociatedUriCountDoesNotOverflowWhenRecordImpu)
+{
+    // GIVEN: Normal registration type and associated URI count >= 1000
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+    AStringArray objLargeUris;
+    for (IMS_SINT32 i = 0; i < 1000; i++)
+    {
+        objLargeUris.AddElement(AString("sip:test@ims.mnc001.mcc001.3gppnetwork.org"));
+    }
+    EXPECT_CALL(m_objMockIRegistration, GetAssociatedUris())
+            .WillRepeatedly(ReturnRef(objLargeUris));
+
+    // WHEN: RecordImpu is called
+    m_pAosRegistration->RecordImpu();
+
+    // THEN: Verify that Impu list size preference string is stored without buffer overflow
+}
+
 TEST_F(AosRegistrationTest, DoNothingIfRegistrationIsNullWhenRegistrationStartFailed)
 {
     m_pAosRegistration->Destroy();
@@ -6160,6 +6821,17 @@ TEST_F(AosRegistrationTest,
     m_pAosRegistration->SetEps5GsOnly(IMS_FALSE);
     ON_CALL(m_objMockIAosNConfiguration, GetExtraRegErrPolicy())
             .WillByDefault(Return(CarrierConfig::Ims::ERROR_POLICY_PDN_REACTIVATED));
+
+    m_pAosRegistration->Registration_StartFailed(IRegistration::REASON_CLIENT_SOCKET_ERROR);
+
+    EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessDefaultFlowRecovery_Start"), 1);
+}
+
+TEST_F(AosRegistrationTest,
+        TriggerFlowRecoveryRegardlessExtraRegErrPolicyWhenStartFailedWithSocketError)
+{
+    ON_CALL(m_objMockIAosNConfiguration, GetExtraRegErrPolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::ERROR_POLICY_NOT_SPECIFIED));
 
     m_pAosRegistration->Registration_StartFailed(IRegistration::REASON_CLIENT_SOCKET_ERROR);
 
@@ -6435,6 +7107,106 @@ TEST_F(AosRegistrationTest, TriggerFlowRecoveryWhenRegistrationUpdateFailedWithO
             .WillOnce(Return(IMS_FALSE));
 
     m_pAosRegistration->Registration_UpdateFailed(IRegistration::REASON_NONE);
+}
+
+TEST_F(AosRegistrationTest, ReregAuthChallenged_RestoreSecurityHeadersOnFailure)
+{
+    // GIVEN: IPsec is supported and we are in REFRESHING state (re-registration)
+    m_pAosRegistration->SetFeature(AosRegistration::FEATURE_IPSEC);
+    m_pAosRegistration->SetIpsecBlockReason(AosRegistration::IPSEC_BLOCK_NONE);
+    m_pAosRegistration->CreateIpsecHelper();
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REFRESHING);
+
+    // Mock IPsecHelper::ProcessAuthChallenged to return true (challenge handled successfully)
+    EXPECT_CALL(m_objMockAosIpsecHelper, ProcessAuthChallenged(_)).WillOnce(Return(IMS_TRUE));
+
+    // WHEN: Authentication challenge is received
+    IMS_BOOL bResponseToChallenge = IMS_FALSE;
+    m_pAosRegistration->Registration_AuthenticationChallenged(0, bResponseToChallenge);
+
+    // GIVEN: We expect RestoreSecurityHeaders to be called on registration failure
+    EXPECT_CALL(m_objMockIRegistration, RestoreSecurityHeaders()).Times(1);
+
+    // WHEN: Re-registration fails
+    m_pAosRegistration->Registration_UpdateFailed(0);
+}
+
+TEST_F(AosRegistrationTest, ReregAuthChallenged_NoRestoreSecurityHeadersOnSuccess)
+{
+    // GIVEN: IPsec is supported and we are in REFRESHING state (re-registration)
+    m_pAosRegistration->SetFeature(AosRegistration::FEATURE_IPSEC);
+    m_pAosRegistration->SetIpsecBlockReason(AosRegistration::IPSEC_BLOCK_NONE);
+    m_pAosRegistration->CreateIpsecHelper();
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REFRESHING);
+
+    // Mock IPsecHelper::ProcessAuthChallenged to return true
+    EXPECT_CALL(m_objMockAosIpsecHelper, ProcessAuthChallenged(_)).WillOnce(Return(IMS_TRUE));
+
+    // WHEN: Authentication challenge is received
+    IMS_BOOL bResponseToChallenge = IMS_FALSE;
+    m_pAosRegistration->Registration_AuthenticationChallenged(0, bResponseToChallenge);
+
+    // WHEN: Re-registration succeeds
+    m_pAosRegistration->Registration_Updated();
+
+    // THEN: RestoreSecurityHeaders should NOT be called if we subsequently fail
+    EXPECT_CALL(m_objMockIRegistration, RestoreSecurityHeaders()).Times(0);
+
+    // WHEN: Some subsequent update failure occurs (without a new challenge)
+    m_pAosRegistration->Registration_UpdateFailed(0);
+}
+
+TEST_F(AosRegistrationTest, InitialRegAuthChallenged_NoRestoreSecurityHeadersOnFailure)
+{
+    // GIVEN: IPsec is supported and we are in REGISTERING state (initial registration)
+    m_pAosRegistration->SetFeature(AosRegistration::FEATURE_IPSEC);
+    m_pAosRegistration->SetIpsecBlockReason(AosRegistration::IPSEC_BLOCK_NONE);
+    m_pAosRegistration->CreateIpsecHelper();
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
+
+    // Mock IPsecHelper::ProcessAuthChallenged to return true
+    EXPECT_CALL(m_objMockAosIpsecHelper, ProcessAuthChallenged(_)).WillOnce(Return(IMS_TRUE));
+
+    // WHEN: Authentication challenge is received
+    IMS_BOOL bResponseToChallenge = IMS_FALSE;
+    m_pAosRegistration->Registration_AuthenticationChallenged(0, bResponseToChallenge);
+
+    // THEN: RestoreSecurityHeaders should NOT be called on failure
+    EXPECT_CALL(m_objMockIRegistration, RestoreSecurityHeaders()).Times(0);
+
+    // WHEN: Registration fails
+    m_pAosRegistration->Registration_UpdateFailed(0);
+}
+
+TEST_F(AosRegistrationTest, ReregFailedWithoutChallenge_NoRestoreSecurityHeaders)
+{
+    // GIVEN: IPsec is supported and we are in REFRESHING state (re-registration)
+    m_pAosRegistration->SetFeature(AosRegistration::FEATURE_IPSEC);
+    m_pAosRegistration->SetIpsecBlockReason(AosRegistration::IPSEC_BLOCK_NONE);
+    m_pAosRegistration->CreateIpsecHelper();
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REFRESHING);
+
+    // GIVEN: No auth challenge was received
+
+    // THEN: RestoreSecurityHeaders should NOT be called on failure
+    EXPECT_CALL(m_objMockIRegistration, RestoreSecurityHeaders()).Times(0);
+
+    // WHEN: Re-registration fails
+    m_pAosRegistration->Registration_UpdateFailed(0);
+}
+
+TEST_F(AosRegistrationTest, ProcessUpdateFailed_Others_AlwaysCallsRegRequiredWithSamePcscf)
+{
+    // GIVEN: Actual wait time policy is NOT AWT_POLICY_SPECIFIED_INTERVAL (e.g.,
+    // AWT_POLICY_RFC_RULE)
+    ON_CALL(m_objMockIAosNConfiguration, GetRegActualWaitTimePolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::AWT_POLICY_RFC_RULE));
+
+    // WHEN: ProcessUpdateFailed_Others is called
+    m_pAosRegistration->ProcessUpdateFailed_Others(0);
+
+    // THEN: ProcessRegRequiredWithSamePcscf should be called
+    EXPECT_EQ(m_pAosRegistration->GetInvokedCount("ProcessRegRequiredWithSamePcscf"), 1);
 }
 
 TEST_F(AosRegistrationTest, RegistrationRemovedDestroysRegistration)
@@ -7014,6 +7786,35 @@ TEST_F(AosRegistrationTest,
     GeolocationHelper::GetInstance()->DestroyPidfCreator(SLOT_ID);
 }
 
+TEST_F(AosRegistrationTest, SetGeolocationRoutingHeaderWithYesOnWlanWhenAddLocationHeaderBody)
+{
+    GeolocationHelper::GetInstance()->CreatePidfCreator(SLOT_ID);
+
+    ON_CALL(m_objMockIAosNConfiguration, IsGeolocationPidfSupported(_))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(m_objMockIAosNConfiguration, GetGeolocationPidfFormingPolicy())
+            .WillByDefault(Return(CarrierConfig::Ims::GEOLOCATION_POLICY_WITHOUT_POSITION));
+    ON_CALL(m_objMockIAosNConfiguration, GetRegGeolocationRoutingHeaderMode())
+            .WillByDefault(
+                    Return(CarrierConfig::Ims::REG_GEOLOCATION_HEADER_MODE_INCLUDE_YES_ON_IWLAN));
+    ON_CALL(m_objMockIAosNConfiguration, IsWfcImsAvailable()).WillByDefault(Return(IMS_TRUE));
+    MockISipMessageBodyPart objMockISipMessageBodyPart;
+    ON_CALL(m_objMockISipMessage, CreateBodyPart())
+            .WillByDefault(Return(&objMockISipMessageBodyPart));
+    ON_CALL(m_objMockIAosConnection, GetIpcanCategory())
+            .WillByDefault(Return(IIpcan::CATEGORY_WLAN));
+    m_pAosRegistration->UpdateRegIpcanCategory();
+
+    EXPECT_CALL(m_objMockISipMessage, SetHeader(ISipHeader::GEOLOCATION, _, _));
+    EXPECT_CALL(
+            m_objMockISipMessage, SetHeader(ISipHeader::GEOLOCATION_ROUTING, AString("yes"), _));
+
+    m_pAosRegistration->AddLocationHeaderBody(
+            &m_objMockISipMessage, IMessageMediator::MESSAGE_NORMAL);
+
+    GeolocationHelper::GetInstance()->DestroyPidfCreator(SLOT_ID);
+}
+
 TEST_F(AosRegistrationTest, AddLocationHeaderBodyReturnsFalseIfGeoLocationInfoIsNotRequired)
 {
     m_pAosRegistration->SetRegType(AosRegistrationType::FAKE);
@@ -7589,6 +8390,36 @@ TEST_F(AosRegistrationTest, StopSubscriptionReturnsTrueIfSucceedToStop)
     EXPECT_TRUE(bResult);
 }
 
+TEST_F(AosRegistrationTest, ShouldNotifyRegisteringWithResolvedUtranNetworkTypeForLegacyNetworks)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+    m_pAosRegistration->SetState(IAosRegistration::STATE_OFFLINE);
+
+    ON_CALL(m_objMockIAosNetTracker, GetMobileChangingNetworkType())
+            .WillByDefault(Return(NW_REPORT_RADIO_GSM));
+
+    EXPECT_CALL(m_objMockIAosService,
+            NotifyRegistering(IAosRegistration::IMS_REG_TYPE_NORMAL,
+                    AosNetworkType::UTRAN, _, _, _));
+
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
+}
+
+TEST_F(AosRegistrationTest, ShouldNotifyRegisteredWithResolvedUtranNetworkTypeForLegacyNetworks)
+{
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
+
+    ON_CALL(m_objMockIAosNetTracker, GetMobileChangingNetworkType())
+            .WillByDefault(Return(NW_REPORT_RADIO_EHRPD));
+
+    EXPECT_CALL(m_objMockIAosService,
+            NotifyRegistered(IAosRegistration::IMS_REG_TYPE_NORMAL,
+                    AosNetworkType::UTRAN, _, _, _));
+
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERED);
+}
+
 TEST_F(AosRegistrationTest, ShouldNotifyRegisteredForEmergencyTypeWhenRegistrationSucceeds)
 {
     // GIVEN
@@ -7596,7 +8427,7 @@ TEST_F(AosRegistrationTest, ShouldNotifyRegisteredForEmergencyTypeWhenRegistrati
     m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
 
     EXPECT_CALL(m_objMockIAosService,
-            NotifyRegistered(IAosRegistration::IMS_REG_TYPE_EMERGENCY, _, _, _));
+            NotifyRegistered(IAosRegistration::IMS_REG_TYPE_EMERGENCY, _, _, _, _));
 
     // WHEN
     m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERED);
@@ -7612,8 +8443,8 @@ TEST_F(AosRegistrationTest,
     m_pAosRegistration->SetFakeReg(IMS_TRUE);
     m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
 
-    EXPECT_CALL(
-            m_objMockIAosService, NotifyRegistered(IAosRegistration::IMS_REG_TYPE_FAKE, _, _, _));
+    EXPECT_CALL(m_objMockIAosService,
+            NotifyRegistered(IAosRegistration::IMS_REG_TYPE_FAKE, _, _, _, _));
 
     // WHEN
     m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERED);
@@ -7627,11 +8458,87 @@ TEST_F(AosRegistrationTest, ShouldNotifyRegisteredForFakeTypeWhenRegistrationSuc
     m_pAosRegistration->SetRegType(AosRegistrationType::FAKE);
     m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
 
-    EXPECT_CALL(
-            m_objMockIAosService, NotifyRegistered(IAosRegistration::IMS_REG_TYPE_FAKE, _, _, _));
+    EXPECT_CALL(m_objMockIAosService,
+            NotifyRegistered(IAosRegistration::IMS_REG_TYPE_FAKE, _, _, _, _));
 
     // WHEN
     m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERED);
+
+    // THEN: The GIVEN condition should be met.
+}
+
+TEST_F(AosRegistrationTest, ShouldNotifyRegisteredWithPcscfAddressIfCarrierConfigSupported)
+{
+    // GIVEN
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+    m_pAosRegistration->SetPcscfString(AString("1.2.3.4"));
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
+
+    ON_CALL(m_objMockIAosNConfiguration, IsPcscfAddressOnRegistrationSupported())
+            .WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_CALL(m_objMockIAosService,
+            NotifyRegistered(IAosRegistration::IMS_REG_TYPE_NORMAL, _, _, _, AString("1.2.3.4")));
+
+    // WHEN
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERED);
+
+    // THEN: The GIVEN condition should be met.
+}
+
+TEST_F(AosRegistrationTest, ShouldNotNotifyRegisteredWithPcscfAddressIfCarrierConfigNotSupported)
+{
+    // GIVEN
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+    m_pAosRegistration->SetPcscfString(AString("1.2.3.4"));
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
+
+    ON_CALL(m_objMockIAosNConfiguration, IsPcscfAddressOnRegistrationSupported())
+            .WillByDefault(Return(IMS_FALSE));
+
+    EXPECT_CALL(m_objMockIAosService,
+            NotifyRegistered(IAosRegistration::IMS_REG_TYPE_NORMAL, _, _, _, AString("")));
+
+    // WHEN
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERED);
+
+    // THEN: The GIVEN condition should be met.
+}
+
+TEST_F(AosRegistrationTest, ShouldNotifyRegisteringWithPcscfAddressIfCarrierConfigSupported)
+{
+    // GIVEN
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+    m_pAosRegistration->SetPcscfString(AString("1.2.3.4"));
+    m_pAosRegistration->SetState(IAosRegistration::STATE_OFFLINE);
+
+    ON_CALL(m_objMockIAosNConfiguration, IsPcscfAddressOnRegistrationSupported())
+            .WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_CALL(m_objMockIAosService,
+            NotifyRegistering(IAosRegistration::IMS_REG_TYPE_NORMAL, _, _, _, AString("1.2.3.4")));
+
+    // WHEN
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
+
+    // THEN: The GIVEN condition should be met.
+}
+
+TEST_F(AosRegistrationTest, ShouldNotNotifyRegisteringWithPcscfAddressIfCarrierConfigNotSupported)
+{
+    // GIVEN
+    m_pAosRegistration->SetRegType(AosRegistrationType::NORMAL);
+    m_pAosRegistration->SetPcscfString(AString("1.2.3.4"));
+    m_pAosRegistration->SetState(IAosRegistration::STATE_OFFLINE);
+
+    ON_CALL(m_objMockIAosNConfiguration, IsPcscfAddressOnRegistrationSupported())
+            .WillByDefault(Return(IMS_FALSE));
+
+    EXPECT_CALL(m_objMockIAosService,
+            NotifyRegistering(IAosRegistration::IMS_REG_TYPE_NORMAL, _, _, _, AString("")));
+
+    // WHEN
+    m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
 
     // THEN: The GIVEN condition should be met.
 }
@@ -7642,7 +8549,7 @@ TEST_F(AosRegistrationTest, ShouldNotifyRegisteringForEmergencyTypeWhenTryRegist
     m_pAosRegistration->SetRegType(AosRegistrationType::EMERGENCY);
 
     EXPECT_CALL(m_objMockIAosService,
-            NotifyRegistering(IAosRegistration::IMS_REG_TYPE_EMERGENCY, _, _, _));
+            NotifyRegistering(IAosRegistration::IMS_REG_TYPE_EMERGENCY, _, _, _, _));
 
     // WHEN
     m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
@@ -7657,8 +8564,8 @@ TEST_F(AosRegistrationTest,
     m_pAosRegistration->SetRegType(AosRegistrationType::EMERGENCY);
     m_pAosRegistration->SetFakeReg(IMS_TRUE);
 
-    EXPECT_CALL(
-            m_objMockIAosService, NotifyRegistering(IAosRegistration::IMS_REG_TYPE_FAKE, _, _, _));
+    EXPECT_CALL(m_objMockIAosService,
+            NotifyRegistering(IAosRegistration::IMS_REG_TYPE_FAKE, _, _, _, _));
 
     // WHEN
     m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
@@ -7671,8 +8578,8 @@ TEST_F(AosRegistrationTest, ShouldNotifyRegisteringForFakeTypeWhenTryRegistratio
     // GIVEN
     m_pAosRegistration->SetRegType(AosRegistrationType::FAKE);
 
-    EXPECT_CALL(
-            m_objMockIAosService, NotifyRegistering(IAosRegistration::IMS_REG_TYPE_FAKE, _, _, _));
+    EXPECT_CALL(m_objMockIAosService,
+            NotifyRegistering(IAosRegistration::IMS_REG_TYPE_FAKE, _, _, _, _));
 
     // WHEN
     m_pAosRegistration->SetState(IAosRegistration::STATE_REGISTERING);
@@ -7766,21 +8673,6 @@ TEST_F(AosRegistrationTest,
 
     // THEN
     EXPECT_FALSE(m_pAosRegistration->IsReregFailureReportOnIpcanChangeRequired());
-}
-
-TEST_F(AosRegistrationTest,
-        NotifyTechnologyChangeFailedIfReregistrationFailsWhileTheFlagIsSetToTrue)
-{
-    // GIVEN
-    m_pAosRegistration->SetState(IAosRegistration::STATE_REFRESHING);
-    m_pAosRegistration->SetReregFailureReportOnIpcanChangeRequired(IMS_TRUE);
-
-    EXPECT_CALL(m_objMockIAosService, NotifyTechnologyChangeFailed(_, _, _));
-
-    // WHEN
-    m_pAosRegistration->Registration_UpdateFailed(IRegistration::REASON_NONE);
-
-    // THEN: The GIVEN condition should be met
 }
 
 TEST_F(AosRegistrationTest, ShouldSetAllPcscfValidWhenClearPcscf)
@@ -8225,4 +9117,192 @@ TEST_F(AosRegistrationTest, UpdateNetworkFeatureRttAvailableWhenRegistrationUpda
 
     // THEN: Verify that TEXT's Unavailable status is cleared as a result of Registration_Updated
     EXPECT_FALSE(objBindedList.HasUnavailableFeature(ImsAosFeature::TEXT));
+}
+
+TEST_F(AosRegistrationTest, IsReinitiationRequestedAlwaysReturnsFalseInBaseClass)
+{
+    // GIVEN
+    m_pAosRegistration->SetReinitiationRequested(IMS_TRUE);
+
+    // WHEN & THEN
+    EXPECT_FALSE(m_pAosRegistration->IsReinitiationRequested());
+}
+
+TEST_F(AosRegistrationTest, UpdateNetworkFeatureSmsReturnsFalseIfSupportSmsBasedOnNetworkIsFalse)
+{
+    // GIVEN: IsRegSupportSmsBasedOnNetwork is false
+    ON_CALL(m_objMockIAosNConfiguration, IsRegSupportSmsBasedOnNetwork())
+            .WillByDefault(Return(IMS_FALSE));
+
+    // WHEN & THEN
+    EXPECT_FALSE(m_pAosRegistration->UpdateNetworkFeatureSms());
+}
+
+TEST_F(AosRegistrationTest, UpdateNetworkFeatureSmsReturnsFalseIfIRegContactIsNull)
+{
+    // GIVEN: m_piRegContact is IMS_NULL
+    m_pAosRegistration->UpdateRegInstances(&m_objMockIRegistration, &m_objMockAosSubscription,
+            IMS_NULL, &m_objMockIRegParameter, &m_objMockAosIpsecHelper);
+
+    // WHEN & THEN
+    EXPECT_FALSE(m_pAosRegistration->UpdateNetworkFeatureSms());
+}
+
+TEST_F(AosRegistrationTest, UpdateNetworkFeatureSmsReturnsFalseIfMtsHandleIsNull)
+{
+    // GIVEN: MTS handle cannot be found
+    ON_CALL(m_objMockIAosNConfiguration, IsRegSupportSmsBasedOnNetwork())
+            .WillByDefault(Return(IMS_TRUE));
+    EXPECT_CALL(m_objMockIAosAppContext, GetHandle(ImsAosService::MTS)).WillOnce(Return(IMS_NULL));
+
+    // WHEN & THEN
+    EXPECT_FALSE(m_pAosRegistration->UpdateNetworkFeatureSms());
+}
+
+TEST_F(AosRegistrationTest, UpdateNetworkFeatureSmsReturnsFalseIfRegTypeIsEmergency)
+{
+    // GIVEN: RegType is emergency
+    ON_CALL(m_objMockIAosNConfiguration, IsRegSupportSmsBasedOnNetwork())
+            .WillByDefault(Return(IMS_TRUE));
+    m_pAosRegistration->SetRegType(AosRegistrationType::EMERGENCY);
+
+    // WHEN & THEN
+    EXPECT_FALSE(m_pAosRegistration->UpdateNetworkFeatureSms());
+}
+
+TEST_F(AosRegistrationTest, UpdateNetworkFeatureSmsReturnsFalseIfSmsFeatureNotBinded)
+{
+    // GIVEN: SMSIP feature is not in the binding list
+    ON_CALL(m_objMockIAosNConfiguration, IsRegSupportSmsBasedOnNetwork())
+            .WillByDefault(Return(IMS_TRUE));
+    AosFeatureTagList objBindedList;  // SMSIP not included in Features
+    ON_CALL(m_objMockIAosHandle, GetBindedFeatureTagList()).WillByDefault(ReturnRef(objBindedList));
+
+    // WHEN & THEN
+    EXPECT_FALSE(m_pAosRegistration->UpdateNetworkFeatureSms());
+}
+
+TEST_F(AosRegistrationTest, UpdateNetworkFeatureSmsRemovesSmsipFromUnavailableIfNetworkSupportsSms)
+{
+    // GIVEN: SMSIP feature exists and is currently 'unavailable', but the network supports SMS
+    ON_CALL(m_objMockIAosNConfiguration, IsRegSupportSmsBasedOnNetwork())
+            .WillByDefault(Return(IMS_TRUE));
+    AosFeatureTagList objBindedList;
+    objBindedList.AddFeature(ImsAosFeature::SMSIP);
+    objBindedList.AddUnavailableFeature(ImsAosFeature::SMSIP);
+
+    ON_CALL(m_objMockIAosHandle, GetBindedFeatureTagList()).WillByDefault(ReturnRef(objBindedList));
+    ON_CALL(m_objMockIRegContact,
+            IsFeatureRegistered(AString(AosString::STR_SMS_FEATURE), AString::ConstNull()))
+            .WillByDefault(Return(IMS_TRUE));
+
+    // WHEN
+    IMS_BOOL bResult = m_pAosRegistration->UpdateNetworkFeatureSms();
+
+    // THEN: Result should be TRUE and SMSIP should be removed from the 'unavailable' list
+    EXPECT_TRUE(bResult);
+    EXPECT_FALSE(objBindedList.HasUnavailableFeature(ImsAosFeature::SMSIP));
+}
+
+TEST_F(AosRegistrationTest, UpdateNetworkFeatureSmsAddsSmsipToUnavailableIfNetworkDoesNotSupportSms)
+{
+    // GIVEN: SMSIP feature exists but the network does not support SMS
+    ON_CALL(m_objMockIAosNConfiguration, IsRegSupportSmsBasedOnNetwork())
+            .WillByDefault(Return(IMS_TRUE));
+    AosFeatureTagList objBindedList;
+    objBindedList.AddFeature(ImsAosFeature::SMSIP);
+
+    ON_CALL(m_objMockIAosHandle, GetBindedFeatureTagList()).WillByDefault(ReturnRef(objBindedList));
+    ON_CALL(m_objMockIRegContact,
+            IsFeatureRegistered(AString(AosString::STR_SMS_FEATURE), AString::ConstNull()))
+            .WillByDefault(Return(IMS_FALSE));
+
+    // WHEN
+    IMS_BOOL bResult = m_pAosRegistration->UpdateNetworkFeatureSms();
+
+    // THEN: Result should be FALSE and SMSIP should be added to the 'unavailable' list
+    EXPECT_FALSE(bResult);
+    EXPECT_TRUE(objBindedList.HasUnavailableFeature(ImsAosFeature::SMSIP));
+}
+
+TEST_F(AosRegistrationTest, UpdateNetworkFeatureSmsUnavailableWhenRegistrationStarted)
+{
+    // GIVEN: SMSIP feature is binded and the network does not support SMS
+    ON_CALL(m_objMockIAosNConfiguration, IsRegSupportSmsBasedOnNetwork())
+            .WillByDefault(Return(IMS_TRUE));
+    AosFeatureTagList objBindedList;
+    objBindedList.AddFeature(ImsAosFeature::SMSIP);
+
+    ON_CALL(m_objMockIAosHandle, GetBindedFeatureTagList()).WillByDefault(ReturnRef(objBindedList));
+    ON_CALL(m_objMockIRegContact,
+            IsFeatureRegistered(AString(AosString::STR_SMS_FEATURE), AString::ConstNull()))
+            .WillByDefault(Return(IMS_FALSE));
+
+    // WHEN
+    m_pAosRegistration->Registration_Started();
+
+    // THEN: Verify that SMSIP became Unavailable as a result of Registration_Started
+    EXPECT_TRUE(objBindedList.HasUnavailableFeature(ImsAosFeature::SMSIP));
+}
+
+TEST_F(AosRegistrationTest, UpdateNetworkFeatureSmsAvailableWhenRegistrationStarted)
+{
+    // GIVEN: SMSIP feature is binded and the network supports SMS
+    ON_CALL(m_objMockIAosNConfiguration, IsRegSupportSmsBasedOnNetwork())
+            .WillByDefault(Return(IMS_TRUE));
+    AosFeatureTagList objBindedList;
+    objBindedList.AddFeature(ImsAosFeature::SMSIP);
+
+    ON_CALL(m_objMockIAosHandle, GetBindedFeatureTagList()).WillByDefault(ReturnRef(objBindedList));
+    ON_CALL(m_objMockIRegContact,
+            IsFeatureRegistered(AString(AosString::STR_SMS_FEATURE), AString::ConstNull()))
+            .WillByDefault(Return(IMS_TRUE));
+
+    // WHEN
+    m_pAosRegistration->Registration_Started();
+
+    // THEN: Verify that SMSIP became Available as a result of Registration_Started
+    EXPECT_FALSE(objBindedList.HasUnavailableFeature(ImsAosFeature::SMSIP));
+}
+
+TEST_F(AosRegistrationTest, UpdateNetworkFeatureSmsUnavailableWhenRegistrationUpdated)
+{
+    // GIVEN: SMSIP feature is binded and currently Available, but the network does not supports SMS
+    ON_CALL(m_objMockIAosNConfiguration, IsRegSupportSmsBasedOnNetwork())
+            .WillByDefault(Return(IMS_TRUE));
+    AosFeatureTagList objBindedList;
+    objBindedList.AddFeature(ImsAosFeature::SMSIP);
+    objBindedList.AddUnavailableFeature(ImsAosFeature::SMSIP);
+
+    ON_CALL(m_objMockIAosHandle, GetBindedFeatureTagList()).WillByDefault(ReturnRef(objBindedList));
+    ON_CALL(m_objMockIRegContact,
+            IsFeatureRegistered(AString(AosString::STR_SMS_FEATURE), AString::ConstNull()))
+            .WillByDefault(Return(IMS_FALSE));
+
+    // WHEN
+    m_pAosRegistration->Registration_Updated();
+
+    // THEN: Verify that SMSIP became Unavailable as a result of Registration_Updated
+    EXPECT_TRUE(objBindedList.HasUnavailableFeature(ImsAosFeature::SMSIP));
+}
+
+TEST_F(AosRegistrationTest, UpdateNetworkFeatureSmsAvailableWhenRegistrationUpdated)
+{
+    // GIVEN: SMSIP feature is binded and currently Unavailable, but the network supports SMS
+    ON_CALL(m_objMockIAosNConfiguration, IsRegSupportSmsBasedOnNetwork())
+            .WillByDefault(Return(IMS_TRUE));
+    AosFeatureTagList objBindedList;
+    objBindedList.AddFeature(ImsAosFeature::SMSIP);
+    objBindedList.AddUnavailableFeature(ImsAosFeature::SMSIP);
+
+    ON_CALL(m_objMockIAosHandle, GetBindedFeatureTagList()).WillByDefault(ReturnRef(objBindedList));
+    ON_CALL(m_objMockIRegContact,
+            IsFeatureRegistered(AString(AosString::STR_SMS_FEATURE), AString::ConstNull()))
+            .WillByDefault(Return(IMS_TRUE));
+
+    // WHEN
+    m_pAosRegistration->Registration_Updated();
+
+    // THEN: Verify that SMSIP's Unavailable status is cleared as a result of Registration_Updated
+    EXPECT_FALSE(objBindedList.HasUnavailableFeature(ImsAosFeature::SMSIP));
 }

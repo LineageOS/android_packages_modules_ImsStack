@@ -23,6 +23,7 @@ import static android.telephony.ims.feature.MmTelFeature.MmTelCapabilities.CAPAB
 import static android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_CROSS_SIM;
 
 import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -34,12 +35,13 @@ import android.os.Looper;
 import android.os.Message;
 import android.telephony.TelephonyCallback;
 
+import androidx.annotation.VisibleForTesting;
+
 import com.android.imsstack.base.AppContext;
 import com.android.imsstack.base.MSimUtils;
 import com.android.imsstack.base.SystemServiceProxy.ConnectivityManagerProxy;
 import com.android.imsstack.base.TelephonyManagerProxy;
 import com.android.imsstack.core.agents.AgentFactory;
-import com.android.imsstack.core.agents.ConfigInterface;
 import com.android.imsstack.core.agents.Sim;
 import com.android.imsstack.core.agents.SimInterface;
 import com.android.imsstack.core.agents.TimerInterface;
@@ -53,7 +55,6 @@ import com.android.imsstack.enabler.aos.IAosRegistrationListener.RegistrationSta
 import com.android.imsstack.imsservice.mmtel.ut.UtFactory;
 import com.android.imsstack.imsservice.mmtel.ut.base.IUtInterface;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.util.List;
 import java.util.Set;
@@ -81,8 +82,6 @@ public class SscServiceState {
     final SscServiceStateHandler mHandler;
     @VisibleForTesting
     final SscSimStateListener mSimStateListener;
-    @VisibleForTesting
-    final SscCarrierConfigListener mCarrierConfigListener;
     final SscTimerListener mTimerListener;
     @VisibleForTesting
     final IDcNetWatcher.Listener mNetWatcherListener;
@@ -110,7 +109,6 @@ public class SscServiceState {
         mSlotId = slotId;
         mHandler = new SscServiceStateHandler(looper);
         mSimStateListener = new SscSimStateListener();
-        mCarrierConfigListener = new SscCarrierConfigListener();
         mTimerListener = new SscTimerListener();
         mNetWatcherListener = new NetWatcherListener();
     }
@@ -127,11 +125,6 @@ public class SscServiceState {
         if (sim != null) {
             mSubId = sim.getSubId();
             sim.addListener(mSimStateListener);
-        }
-
-        ConfigInterface config = getConfigInterface();
-        if (config != null) {
-            config.addListener(mCarrierConfigListener);
         }
 
         // register listeners related to carrier configuration
@@ -164,11 +157,6 @@ public class SscServiceState {
             sim.removeListener(mSimStateListener);
         }
 
-        ConfigInterface config = getConfigInterface();
-        if (config != null) {
-            config.removeListener(mCarrierConfigListener);
-        }
-
         // unregister listeners related to carrier configuration
         unregisterWifiConnectionStateChangedEvent();
         unregisterImsRegistrationStateListener();
@@ -182,6 +170,22 @@ public class SscServiceState {
     protected boolean isUtAvailable() {
         ImsLog.i(mSlotId, "isUtAvailable : " + mUtAvailability);
         return mUtAvailability;
+    }
+
+    protected void onCarrierConfigChanged() {
+        ImsLog.d(mSlotId, "");
+
+        unregisterWifiConnectionStateChangedEvent();
+        unregisterImsRegistrationStateListener();
+        unregisterMobileDataStateListener(mSubId);
+        unregisterCrossSimDataStateListener();
+
+        registerWifiConnectionStateChangedEvent();
+        registerImsRegistrationStateListener();
+        registerMobileDataStateListener(mSubId);
+        registerCrossSimDataStateListener();
+
+        handleUtFeatureCapabilityChanged();
     }
 
     /**
@@ -483,10 +487,6 @@ public class SscServiceState {
         return AgentFactory.getInstance().getAgent(SimInterface.class, mSlotId);
     }
 
-    private ConfigInterface getConfigInterface() {
-        return AgentFactory.getInstance().getAgent(ConfigInterface.class, mSlotId);
-    }
-
     private IAosRegistration getAosRegistration() {
         return AosFactory.getInstance().getAosRegistration(mSlotId);
     }
@@ -720,25 +720,13 @@ public class SscServiceState {
                 }
             }
         }
-    }
-
-    private final class SscCarrierConfigListener implements ConfigInterface.Listener {
 
         @Override
-        public void onCarrierConfigChanged(int slotId, int subId) {
-            ImsLog.d(mSlotId, "slotId : " + slotId + ", subId : " + subId);
-
-            unregisterWifiConnectionStateChangedEvent();
-            unregisterImsRegistrationStateListener();
-            unregisterMobileDataStateListener(mSubId);
-            unregisterCrossSimDataStateListener();
-
-            registerWifiConnectionStateChangedEvent();
-            registerImsRegistrationStateListener();
-            registerMobileDataStateListener(mSubId);
-            registerCrossSimDataStateListener();
-
-            handleUtFeatureCapabilityChanged();
+        public void onSubscriptionChanged() {
+            SimInterface sim = getSimInterface();
+            if (sim != null) {
+                updateSubscription(sim.getSubId());
+            }
         }
     }
 
@@ -761,12 +749,13 @@ public class SscServiceState {
         @Override
         public void notifyRegistered(@RegistrationType.RegistrationTypeDef int regType,
                 NetworkType networkType, @FeatureTagMask.FeatureTagMaskDef int featureTagBits,
-                java.util.Set<String> featureTags) {
+                java.util.Set<String> featureTags, @Nullable String pcscfAddress) {
             if (regType != RegistrationType.NORMAL) {
                 return;
             }
 
-            ImsLog.d(mSlotId, "Registered : network = " + networkType.toString());
+            ImsLog.d(mSlotId, "Registered : network = " + networkType.toString()
+                    + ", pcscfAddress = " + pcscfAddress);
 
             if (!mImsRegistrationState) {
                 mImsRegistrationState = true;
@@ -777,7 +766,7 @@ public class SscServiceState {
         @Override
         public void notifyRegistering(@RegistrationType.RegistrationTypeDef int regType,
                 NetworkType networkType, @FeatureTagMask.FeatureTagMaskDef int featureTagBits,
-                java.util.Set<String> featureTags) {
+                java.util.Set<String> featureTags, @Nullable String pcscfAddress) {
             if (regType != RegistrationType.NORMAL) {
                 return;
             }

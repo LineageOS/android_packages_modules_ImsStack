@@ -171,12 +171,13 @@ TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredReturnsFalseIfNoUiccAndNo
     objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
     ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(IMS_FALSE));
 
+    ImsVector<AString> objConfigArray;
+    objConfigArray.Push(AString("00102"));
     ON_CALL(objConfigurationProxy,
-            Contains(ConfigEmergency::
-                             KEY_PLMN_ALLOWING_GEOLOCATION_PIDF_IN_SIP_INVITE_NO_UICC_STRING_ARRAY,
-                    SafeMatcherCast<const IMS_CHAR*>(StrEq("00101"))))
-            .WillByDefault(Return(IMS_FALSE));
-    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetNetworkOperator)
+            GetStringArray(StrEq(ConfigEmergency::
+                            KEY_PLMN_ALLOWING_GEOLOCATION_PIDF_IN_SIP_INVITE_NO_UICC_STRING_ARRAY)))
+            .WillByDefault(Return(objConfigArray));
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetAccessNetworkPlmn)
             .WillByDefault(Return(AString("00101")));
     ON_CALL(objAosConnector, GetRegistrationMode)
             .WillByDefault(Return(IImsAosInfo::REG_MODE_NOUICC));
@@ -184,7 +185,7 @@ TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredReturnsFalseIfNoUiccAndNo
     EXPECT_FALSE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
 }
 
-TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredReturnsTrueIfNoUiccAndPlmnIsEmpty)
+TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredReturnsFalseIfNoUiccAndPlmnIsEmpty)
 {
     ON_CALL(objConfigurationProxy,
             Contains(ConfigIms::KEY_GEOLOCATION_PIDF_IN_SIP_INVITE_SUPPORT_INT_ARRAY,
@@ -193,17 +194,18 @@ TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredReturnsTrueIfNoUiccAndPlm
     objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
     ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(IMS_FALSE));
 
+    ImsVector<AString> objConfigArray;
+    objConfigArray.Push(AString("00101"));
     ON_CALL(objConfigurationProxy,
-            Contains(ConfigEmergency::
-                             KEY_PLMN_ALLOWING_GEOLOCATION_PIDF_IN_SIP_INVITE_NO_UICC_STRING_ARRAY,
-                    SafeMatcherCast<const IMS_CHAR*>(StrEq("00101"))))
-            .WillByDefault(Return(IMS_TRUE));
-    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetNetworkOperator)
+            GetStringArray(StrEq(ConfigEmergency::
+                            KEY_PLMN_ALLOWING_GEOLOCATION_PIDF_IN_SIP_INVITE_NO_UICC_STRING_ARRAY)))
+            .WillByDefault(Return(objConfigArray));
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetAccessNetworkPlmn)
             .WillByDefault(Return(AString("")));
     ON_CALL(objAosConnector, GetRegistrationMode)
             .WillByDefault(Return(IImsAosInfo::REG_MODE_NOUICC));
 
-    EXPECT_TRUE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
+    EXPECT_FALSE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
 }
 
 TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredReturnsTrueIfNoUiccAndAllowedByPlmn)
@@ -215,12 +217,13 @@ TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredReturnsTrueIfNoUiccAndAll
     objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
     ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(IMS_FALSE));
 
+    ImsVector<AString> objConfigArray;
+    objConfigArray.Push(AString("00101"));
     ON_CALL(objConfigurationProxy,
-            Contains(ConfigEmergency::
-                             KEY_PLMN_ALLOWING_GEOLOCATION_PIDF_IN_SIP_INVITE_NO_UICC_STRING_ARRAY,
-                    SafeMatcherCast<const IMS_CHAR*>(StrEq("00101"))))
-            .WillByDefault(Return(IMS_TRUE));
-    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetNetworkOperator)
+            GetStringArray(StrEq(ConfigEmergency::
+                            KEY_PLMN_ALLOWING_GEOLOCATION_PIDF_IN_SIP_INVITE_NO_UICC_STRING_ARRAY)))
+            .WillByDefault(Return(objConfigArray));
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetAccessNetworkPlmn)
             .WillByDefault(Return(AString("00101")));
     ON_CALL(objAosConnector, GetRegistrationMode)
             .WillByDefault(Return(IImsAosInfo::REG_MODE_NOUICC));
@@ -314,6 +317,195 @@ TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredReturnsFalseIfBlockedByIn
     EXPECT_FALSE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
 }
 
+TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredReturnsTrueIfServingPlmnInOverrideList)
+{
+    // Home config blocks geolocation
+    ON_CALL(objConfigurationProxy,
+            Contains(ConfigIms::KEY_GEOLOCATION_PIDF_IN_SIP_INVITE_SUPPORT_INT_ARRAY,
+                    ConfigIms::GEOLOCATION_PIDF_FOR_EMERGENCY_ON_CELLULAR))
+            .WillByDefault(Return(IMS_FALSE));
+
+    objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
+    ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(IMS_FALSE));
+
+    // Serving PLMN is 00101
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetAccessNetworkPlmn)
+            .WillByDefault(Return(AString("00101")));
+
+    // Override config allows 001:01,02
+    ImsVector<AString> objConfigArray;
+    objConfigArray.Push(AString("001:01,02"));
+    ON_CALL(objConfigurationProxy,
+            GetStringArray(StrEq(ConfigEmergency::
+                            KEY_PLMN_ALLOWING_PIDF_IN_SIP_INVITE_SERVING_NETWORK_OVERRIDE_STRING_ARRAY)))
+            .WillByDefault(Return(objConfigArray));
+
+    EXPECT_TRUE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
+}
+
+TEST_F(MtcLocationObjectTest,
+        IsGeolocationInfoRequiredReturnsFalseForNormalCallEvenIfServingPlmnInOverrideList)
+{
+    // Home config blocks geolocation for normal calls on cellular
+    ON_CALL(objConfigurationProxy,
+            Contains(ConfigIms::KEY_GEOLOCATION_PIDF_IN_SIP_INVITE_SUPPORT_INT_ARRAY,
+                    ConfigIms::GEOLOCATION_PIDF_FOR_NON_EMERGENCY_ON_CELLULAR))
+            .WillByDefault(Return(IMS_FALSE));
+
+    // Call is a normal MO VoLTE call (non-emergency)
+    objCallInfo.eEmergencyType = EmergencyType::NONE;
+    ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(IMS_FALSE));
+
+    // Serving PLMN is 00101 (in override list)
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetAccessNetworkPlmn)
+            .WillByDefault(Return(AString("00101")));
+
+    // Override config allows 001:01,02
+    ImsVector<AString> objConfigArray;
+    objConfigArray.Push(AString("001:01,02"));
+    ON_CALL(objConfigurationProxy,
+            GetStringArray(StrEq(ConfigEmergency::
+                            KEY_PLMN_ALLOWING_PIDF_IN_SIP_INVITE_SERVING_NETWORK_OVERRIDE_STRING_ARRAY)))
+            .WillByDefault(Return(objConfigArray));
+
+    // EXPECT_FALSE: Normal calls must NOT attach geolocation PIDF-LO even if serving network is in
+    // override list
+    EXPECT_FALSE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
+}
+
+TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredReturnsFalseIfServingPlmnNotInOverrideList)
+{
+    // Home config blocks geolocation
+    ON_CALL(objConfigurationProxy,
+            Contains(ConfigIms::KEY_GEOLOCATION_PIDF_IN_SIP_INVITE_SUPPORT_INT_ARRAY,
+                    ConfigIms::GEOLOCATION_PIDF_FOR_EMERGENCY_ON_CELLULAR))
+            .WillByDefault(Return(IMS_FALSE));
+
+    objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
+    ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(IMS_FALSE));
+
+    // Serving PLMN is not allowed
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetAccessNetworkPlmn)
+            .WillByDefault(Return(AString("00103")));
+
+    // Override config allows 001:01,02
+    ImsVector<AString> objConfigArray;
+    objConfigArray.Push(AString("001:01,02"));
+    ON_CALL(objConfigurationProxy,
+            GetStringArray(StrEq(ConfigEmergency::
+                            KEY_PLMN_ALLOWING_PIDF_IN_SIP_INVITE_SERVING_NETWORK_OVERRIDE_STRING_ARRAY)))
+            .WillByDefault(Return(objConfigArray));
+
+    EXPECT_FALSE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
+}
+
+TEST_F(MtcLocationObjectTest,
+        IsGeolocationInfoRequiredReturnsTrueIfServingMccInOverrideListCountryWide)
+{
+    // Home config blocks geolocation
+    ON_CALL(objConfigurationProxy,
+            Contains(ConfigIms::KEY_GEOLOCATION_PIDF_IN_SIP_INVITE_SUPPORT_INT_ARRAY,
+                    ConfigIms::GEOLOCATION_PIDF_FOR_EMERGENCY_ON_CELLULAR))
+            .WillByDefault(Return(IMS_FALSE));
+
+    objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
+    ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(IMS_FALSE));
+
+    // Serving PLMN is in 001
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetAccessNetworkPlmn)
+            .WillByDefault(Return(AString("00101")));
+
+    // Override config allows 001: (country-wide)
+    ImsVector<AString> objConfigArray;
+    objConfigArray.Push(AString("001:"));
+    ON_CALL(objConfigurationProxy,
+            GetStringArray(StrEq(ConfigEmergency::
+                            KEY_PLMN_ALLOWING_PIDF_IN_SIP_INVITE_SERVING_NETWORK_OVERRIDE_STRING_ARRAY)))
+            .WillByDefault(Return(objConfigArray));
+
+    EXPECT_TRUE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
+}
+
+TEST_F(MtcLocationObjectTest,
+        IsGeolocationInfoRequiredReturnsTrueIfServingPlmnExactMatchInOverrideList)
+{
+    // Home config blocks geolocation
+    ON_CALL(objConfigurationProxy,
+            Contains(ConfigIms::KEY_GEOLOCATION_PIDF_IN_SIP_INVITE_SUPPORT_INT_ARRAY,
+                    ConfigIms::GEOLOCATION_PIDF_FOR_EMERGENCY_ON_CELLULAR))
+            .WillByDefault(Return(IMS_FALSE));
+
+    objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
+    ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(IMS_FALSE));
+
+    // Serving PLMN is exactly 00101
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetAccessNetworkPlmn)
+            .WillByDefault(Return(AString("00101")));
+
+    // Override config allows exact match 00101
+    ImsVector<AString> objConfigArray;
+    objConfigArray.Push(AString("00101"));
+    ON_CALL(objConfigurationProxy,
+            GetStringArray(StrEq(ConfigEmergency::
+                            KEY_PLMN_ALLOWING_PIDF_IN_SIP_INVITE_SERVING_NETWORK_OVERRIDE_STRING_ARRAY)))
+            .WillByDefault(Return(objConfigArray));
+
+    EXPECT_TRUE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
+}
+
+TEST_F(MtcLocationObjectTest,
+        IsGeolocationInfoRequiredReturnsFalseIfServingPlmnNotMatchInOverrideList)
+{
+    // Home config blocks geolocation
+    ON_CALL(objConfigurationProxy,
+            Contains(ConfigIms::KEY_GEOLOCATION_PIDF_IN_SIP_INVITE_SUPPORT_INT_ARRAY,
+                    ConfigIms::GEOLOCATION_PIDF_FOR_EMERGENCY_ON_CELLULAR))
+            .WillByDefault(Return(IMS_FALSE));
+
+    objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
+    ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(IMS_FALSE));
+
+    // Serving PLMN
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetAccessNetworkPlmn)
+            .WillByDefault(Return(AString("00201")));
+
+    // Override config
+    ImsVector<AString> objConfigArray;
+    objConfigArray.Push(AString("001:"));
+    ON_CALL(objConfigurationProxy,
+            GetStringArray(StrEq(ConfigEmergency::
+                            KEY_PLMN_ALLOWING_PIDF_IN_SIP_INVITE_SERVING_NETWORK_OVERRIDE_STRING_ARRAY)))
+            .WillByDefault(Return(objConfigArray));
+
+    EXPECT_FALSE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
+}
+
+TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredReturnsFalseIfServingPlmnNoColonMismatch)
+{
+    // Home config blocks geolocation
+    ON_CALL(objConfigurationProxy,
+            Contains(ConfigIms::KEY_GEOLOCATION_PIDF_IN_SIP_INVITE_SUPPORT_INT_ARRAY,
+                    ConfigIms::GEOLOCATION_PIDF_FOR_EMERGENCY_ON_CELLULAR))
+            .WillByDefault(Return(IMS_FALSE));
+
+    objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
+    ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(IMS_FALSE));
+
+    // Serving PLMN is 00101
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetAccessNetworkPlmn)
+            .WillByDefault(Return(AString("00101")));
+
+    // Override config has 00102 (no colon, no match)
+    ImsVector<AString> objConfigArray;
+    objConfigArray.Push(AString("00102"));
+    ON_CALL(objConfigurationProxy,
+            GetStringArray(StrEq(ConfigEmergency::
+                            KEY_PLMN_ALLOWING_PIDF_IN_SIP_INVITE_SERVING_NETWORK_OVERRIDE_STRING_ARRAY)))
+            .WillByDefault(Return(objConfigArray));
+
+    EXPECT_FALSE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
+}
+
 TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredBehavesAsNormalCallIfAosConnectorIsNull)
 {
     ON_CALL(objConfigurationProxy,
@@ -344,31 +536,6 @@ TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredForNormalRoutingEmergency
     AddGeolocationValue(IMS_TRUE);
 
     objCallInfo.eEmergencyType = EmergencyType::NORMAL_ROUTING;
-    ON_CALL(objConfigurationProxy,
-            Contains(ConfigVoice::KEY_GEOLOCATION_BLOCK_CONDITION_INT_ARRAY,
-                    ConfigVoice::GEOLOCATION_BLOCK_CONDITION_FOR_NORMAL_ROUTING_EMERGENCY_CALL))
-            .WillByDefault(Return(IMS_FALSE));
-    EXPECT_TRUE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
-
-    objCallInfo.eEmergencyType = EmergencyType::NORMAL_ROUTING;
-    ON_CALL(objConfigurationProxy,
-            Contains(ConfigVoice::KEY_GEOLOCATION_BLOCK_CONDITION_INT_ARRAY,
-                    ConfigVoice::GEOLOCATION_BLOCK_CONDITION_FOR_NORMAL_ROUTING_EMERGENCY_CALL))
-            .WillByDefault(Return(IMS_TRUE));
-    EXPECT_FALSE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
-
-    objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
-    ON_CALL(objConfigurationProxy,
-            Contains(ConfigVoice::KEY_GEOLOCATION_BLOCK_CONDITION_INT_ARRAY,
-                    ConfigVoice::GEOLOCATION_BLOCK_CONDITION_FOR_NORMAL_ROUTING_EMERGENCY_CALL))
-            .WillByDefault(Return(IMS_FALSE));
-    EXPECT_TRUE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
-
-    objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
-    ON_CALL(objConfigurationProxy,
-            Contains(ConfigVoice::KEY_GEOLOCATION_BLOCK_CONDITION_INT_ARRAY,
-                    ConfigVoice::GEOLOCATION_BLOCK_CONDITION_FOR_NORMAL_ROUTING_EMERGENCY_CALL))
-            .WillByDefault(Return(IMS_TRUE));
     EXPECT_TRUE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
 }
 
@@ -391,21 +558,8 @@ TEST_F(MtcLocationObjectTest, IsGeolocationInfoRequiredForNormalRoutingEmergency
     // GIVEN: The call is a normal routing emergency call
     objCallInfo.eEmergencyType = EmergencyType::NORMAL_ROUTING;
 
-    // WHEN: The block condition for normal routing emergency calls is NOT set
     // THEN: Geolocation info is required
-    ON_CALL(objConfigurationProxy,
-            Contains(ConfigVoice::KEY_GEOLOCATION_BLOCK_CONDITION_INT_ARRAY,
-                    ConfigVoice::GEOLOCATION_BLOCK_CONDITION_FOR_NORMAL_ROUTING_EMERGENCY_CALL))
-            .WillByDefault(Return(IMS_FALSE));
     EXPECT_TRUE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
-
-    // WHEN: The block condition for normal routing emergency calls IS set
-    // THEN: Geolocation info is NOT required
-    ON_CALL(objConfigurationProxy,
-            Contains(ConfigVoice::KEY_GEOLOCATION_BLOCK_CONDITION_INT_ARRAY,
-                    ConfigVoice::GEOLOCATION_BLOCK_CONDITION_FOR_NORMAL_ROUTING_EMERGENCY_CALL))
-            .WillByDefault(Return(IMS_TRUE));
-    EXPECT_FALSE(MtcLocationObject::IsGeolocationInfoRequired(objContext));
 }
 
 TEST_F(MtcLocationObjectTest, GetLocationFromMessageIfNoContent)
@@ -843,6 +997,41 @@ TEST_F(MtcLocationObjectTest, CreateLocationBodyReturnsLocationWithCountryAndSta
             MtcLocationObject(objContext).CreateLocationBody().ToString(), strExpected);
 }
 
+TEST_F(MtcLocationObjectTest, CreateLocationBodyWithAnonymousEntityUriIfNoUicc)
+{
+    GeolocationHelper::GetInstance()->CreatePidfCreator(SLOT_ID);
+    ON_CALL(objConfigurationProxy,
+            GetIntFromArray(ConfigIms::KEY_INFORMATION_LEVEL_OF_GEOLOCATION_PIDF_INT_ARRAY, _))
+            .WillByDefault(Return(ConfigIms::GEOLOCATION_PIDF_INFO_COUNTRY_CODE_ONLY));
+    SetupDeviceLocation();
+
+    ON_CALL(objAosConnector, GetRegistrationMode)
+            .WillByDefault(Return(IImsAosInfo::REG_MODE_NOUICC));
+
+    AString strExpected = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                          "<presence xmlns=\"urn:ietf:params:xml:ns:pidf\" "
+                          "xmlns:dm=\"urn:ietf:params:xml:ns:pidf:data-model\" "
+                          "xmlns:gp=\"urn:ietf:params:xml:ns:pidf:geopriv10\" "
+                          "xmlns:cl=\"urn:ietf:params:xml:ns:pidf:geopriv10:civicAddr\" "
+                          "xmlns:gbp=\"urn:ietf:params:xml:ns:pidf:geopriv10:basicPolicy\" "
+                          "entity=\"pres:anonymous@anonymous.invalid\">"
+                          "<dm:device id=\"Phone\">"
+                          "<gp:geopriv>"
+                          "<gp:location-info>"
+                          "<cl:civicAddress>"
+                          "<cl:country>country</cl:country>"
+                          "</cl:civicAddress>"
+                          "</gp:location-info>"
+                          "<gp:usage-rules>"
+                          "</gp:usage-rules>"
+                          "</gp:geopriv>"
+                          "<dm:timestamp>time</dm:timestamp>"
+                          "</dm:device>"
+                          "</presence>";
+    AssertPidfLoXmlExceptDeviceId(
+            MtcLocationObject(objContext).CreateLocationBody().ToString(), strExpected);
+}
+
 TEST_F(MtcLocationObjectTest, CreateCallComposerLocationBodyReturnsLocation)
 {
     MockISubscriberInfo* pSubscriberInfo = new MockISubscriberInfo();
@@ -873,6 +1062,7 @@ TEST_F(MtcLocationObjectTest, CreateCallComposerLocationBodyReturnsLocation)
                           "</dm:person>"
                           "</presence>";
     EXPECT_STREQ(strActual.Replace("\n", "").GetStr(), strExpected.GetStr());
+    delete pSubscriberInfo;
 }
 
 TEST_F(MtcLocationObjectTest, CreateCallComposerLocationBodyReturnsLocationIfSubscriberInfoIsNull)

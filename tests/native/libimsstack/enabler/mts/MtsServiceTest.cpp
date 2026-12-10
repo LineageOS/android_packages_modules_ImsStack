@@ -37,12 +37,14 @@
 #include "MockIMtsNetworkTracker.h"
 #include "MockIMtsServiceState.h"
 #include "MockIReference.h"
+#include "SipStatusCode.h"
 #include "MtsDef.h"
 #include "MtsService.h"
 #include "MtsServiceState.h"
 #include "PlatformContext.h"
 #include "TestConfigService.h"
 #include "TestImsRadioService.h"
+#include "TestPhoneInfoService.h"
 #include <gtest/gtest.h>
 #include "utility/MtsDynamicLoader.h"
 
@@ -101,6 +103,7 @@ public:
 
     TestConfigService objConfigService;
     TestImsRadioService objImsRadioService;
+    TestPhoneInfoService objPhoneInfoService;
 
 protected:
     virtual void SetUp() override
@@ -110,11 +113,17 @@ protected:
                 .WillByDefault(ReturnRef(objMockMessageController));
         ON_CALL(objMockContext, GetNetworkTracker).WillByDefault(ReturnRef(objMockNetworkTracker));
         ON_CALL(objMockContext, GetJniAppThread).WillByDefault(Return(&objMockJniAppThread));
+        ON_CALL(objMockContext, ShouldUseEmergencyPdnForSms).WillByDefault(Return(IMS_FALSE));
 
         PlatformContext::GetInstance()->SetService(
                 PlatformContext::SERVICE_CONFIG, &objConfigService);
         PlatformContext::GetInstance()->SetService(
                 PlatformContext::SERVICE_RADIO, &objImsRadioService);
+        PlatformContext::GetInstance()->SetService(
+                PlatformContext::SERVICE_PHONE_INFO, &objPhoneInfoService);
+
+        ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetNetVoiceServiceType())
+                .WillByDefault(Return(NW_REPORT_SRV_SRV));
 
         ON_CALL(objConfigService.GetMockCarrierConfig(),
                 GetBoolean(CarrierConfig::ImsSms::KEY_SMS_OVER_IMS_SUPPORTED_BOOL, _))
@@ -181,8 +190,10 @@ TEST_F(MtsServiceTest, SendMoSmsTriggersFallbackWhenInLimitedAccessMode)
     EXPECT_CALL(objImsRadioService.GetMockImsRadio(), IsImsTrafficAllowed(_)).Times(0);
 
     // Verify fallback is reported to the framework
-    EXPECT_CALL(objMockJniAppThread, ReportMoStatus(MO_ERROR_FALLBACK, eSmsFormat, SEQ_ID_1,
-        SLOT_ID)).Times(1);
+    EXPECT_CALL(objMockJniAppThread,
+            ReportMoStatusWithErrorCause(
+                    MO_ERROR_FALLBACK, MO_ERROR_CAUSE_NETWORK_ERROR, eSmsFormat, SEQ_ID_1, SLOT_ID))
+            .Times(1);
 
     pNormalService->SendMoSms(eSmsFormat, &objContent, strTargetAddress, SEQ_ID_1, bEmergencyNumber,
         0);
@@ -274,10 +285,13 @@ TEST_F(MtsServiceTest, CoreServicePageMessageReceivedWithInvalidParameter)
     pNormalService->CoreService_PageMessageReceived(&objMockCoreService, IMS_NULL);
 }
 
-TEST_F(MtsServiceTest, CoreServiceReferenceReceivedDoesNothing)
+TEST_F(MtsServiceTest, CoreServiceReferenceReceivedRejectsAndDestroys)
 {
-    IReference* piReference = reinterpret_cast<IReference*>(FAKE_ADDRESS);
-    pNormalService->CoreService_ReferenceReceived(&objMockCoreService, piReference);
+    MockIReference objMockReference;
+    EXPECT_CALL(objMockReference, RejectEx(SipStatusCode::SC_488)).WillOnce(Return(IMS_SUCCESS));
+    EXPECT_CALL(objMockReference, Destroy()).Times(1);
+
+    pNormalService->CoreService_ReferenceReceived(&objMockCoreService, &objMockReference);
 }
 
 TEST_F(MtsServiceTest, CoreServiceServiceClosedDoesNothing)
@@ -325,10 +339,6 @@ TEST_F(MtsServiceTest, GetStateReturnsNotreadyAfterAosConnecting)
 
 TEST_F(MtsServiceTest, GetStateReturnsNotreadyAfterAosDisconnected)
 {
-    ON_CALL(objConfigService.GetMockCarrierConfig(),
-            GetBoolean(CarrierConfig::KEY_SUPPORT_EMERGENCY_SMS_OVER_IMS_BOOL, _))
-            .WillByDefault(Return(IMS_FALSE));
-    ON_CALL(objMockNetworkTracker, IsInRoamingState()).WillByDefault(Return(IMS_FALSE));
     ON_CALL(objMockMessageController, GetLastEmergencyMessageReference())
             .WillByDefault(Return(1));
 
@@ -343,14 +353,11 @@ TEST_F(MtsServiceTest, GetStateReturnsNotreadyAfterAosDisconnected)
     pNormalService->ImsAos_Disconnected(ImsAosReason::NONE, nDataFailureReason);
 }
 
-TEST_F(MtsServiceTest, AosDisconnectedOnEmergencyService)
+TEST_F(MtsServiceTest, AosDisconnectedOnEmergencyServiceWhenEmergencyPdnIsUsed)
 {
     IMS_SINT32 nDataFailureReason = 0;
 
-    ON_CALL(objConfigService.GetMockCarrierConfig(),
-            GetBoolean(CarrierConfig::KEY_SUPPORT_EMERGENCY_SMS_OVER_IMS_BOOL, _))
-            .WillByDefault(Return(IMS_TRUE));
-    ON_CALL(objMockNetworkTracker, IsInRoamingState()).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objMockContext, ShouldUseEmergencyPdnForSms).WillByDefault(Return(IMS_TRUE));
     ON_CALL(objMockMessageController, GetLastEmergencyMessageReference())
             .WillByDefault(Return(1));
 
@@ -362,14 +369,10 @@ TEST_F(MtsServiceTest, AosDisconnectedOnEmergencyService)
     pEmergencyService->ImsAos_Disconnected(ImsAosReason::NONE, nDataFailureReason);
 }
 
-TEST_F(MtsServiceTest, AosDisconnectedOnEmergencyServiceWhenRoaming)
+TEST_F(MtsServiceTest, AosDisconnectedOnEmergencyServiceWhenImsPdnIsUsed)
 {
     IMS_SINT32 nDataFailureReason = 0;
 
-    ON_CALL(objConfigService.GetMockCarrierConfig(),
-            GetBoolean(CarrierConfig::KEY_SUPPORT_EMERGENCY_SMS_OVER_IMS_BOOL, _))
-            .WillByDefault(Return(IMS_TRUE));
-    ON_CALL(objMockNetworkTracker, IsInRoamingState()).WillByDefault(Return(IMS_TRUE));
     ON_CALL(objMockMessageController, GetLastEmergencyMessageReference())
             .WillByDefault(Return(1));
 
@@ -381,14 +384,10 @@ TEST_F(MtsServiceTest, AosDisconnectedOnEmergencyServiceWhenRoaming)
     pEmergencyService->ImsAos_Disconnected(ImsAosReason::NONE, nDataFailureReason);
 }
 
-TEST_F(MtsServiceTest, AosDisconnectedOnNormalServiceWhenRoaming)
+TEST_F(MtsServiceTest, AosDisconnectedOnNormalServiceWhenImsPdnIsUsed)
 {
     IMS_SINT32 nDataFailureReason = 0;
 
-    ON_CALL(objConfigService.GetMockCarrierConfig(),
-            GetBoolean(CarrierConfig::KEY_SUPPORT_EMERGENCY_SMS_OVER_IMS_BOOL, _))
-            .WillByDefault(Return(IMS_TRUE));
-    ON_CALL(objMockNetworkTracker, IsInRoamingState()).WillByDefault(Return(IMS_TRUE));
     ON_CALL(objMockMessageController, GetLastEmergencyMessageReference())
             .WillByDefault(Return(1));
 
@@ -658,6 +657,7 @@ TEST_F(MtsServiceTest, SendE911MoSmsAndGuardTimerIsActived)
     objRpData.Append((IMS_BYTE)0x02);     // message reference
     objRpData.Append((IMS_BYTE)0x0F);     // other required information elements
 
+    ON_CALL(objMockContext, ShouldUseEmergencyPdnForSms).WillByDefault(Return(IMS_TRUE));
     EXPECT_CALL(objMockMessageController, ProcessMoSms(_, _, _, _, _, _, _)).Times(2);
     EXPECT_CALL(objImsRadioService.GetMockImsRadio(), IsImsTrafficAllowed(_))
             .Times(1)
@@ -689,6 +689,7 @@ TEST_F(MtsServiceTest, SendE911MoSmsWhenAdminRegistrationMode)
     objRpData.Append((IMS_BYTE)0x02);     // message reference
     objRpData.Append((IMS_BYTE)0x0F);     // other required information elements
 
+    ON_CALL(objMockContext, ShouldUseEmergencyPdnForSms).WillByDefault(Return(IMS_TRUE));
     EXPECT_CALL(objMockMessageController, ProcessMoSms(_, _, _, _, _, _, _)).Times(0);
     EXPECT_CALL(objMockIImsAos, Control(ImsAosControl::REGISTER_START)).Times(1);
     EXPECT_CALL(
@@ -720,6 +721,7 @@ TEST_F(MtsServiceTest, ReceivedE911MtSmsWhenTrafficIsAllowed)
 {
     IPageMessage* piMessage = reinterpret_cast<IPageMessage*>(FAKE_ADDRESS);
 
+    ON_CALL(objMockContext, ShouldUseEmergencyPdnForSms).WillByDefault(Return(IMS_TRUE));
     EXPECT_CALL(objMockMessageController, ProcessMtSms(_, _)).Times(1);
     EXPECT_CALL(objImsRadioService.GetMockImsRadio(),
             StartImsTraffic(IImsRadio::TRAFFIC_TYPE_EMERGENCY_SMS, _, IImsRadio::DIRECTION_MT, _))
@@ -840,9 +842,6 @@ TEST_F(MtsServiceTest, TrafficGuardTimerExpiredAndStopImsTraffic)
 
 TEST_F(MtsServiceTest, NotifyEmergencySmsStateToAosWhenAosIsDetached)
 {
-    ON_CALL(objConfigService.GetMockCarrierConfig(),
-            GetBoolean(CarrierConfig::KEY_SUPPORT_EMERGENCY_SMS_OVER_IMS_BOOL, _))
-            .WillByDefault(Return(IMS_TRUE));
     pNormalService->ReplaceIImsAos(IMS_NULL);
 
     EXPECT_CALL(objMockIImsAosInfo, NotifyEmergencySmsState(_, _)).Times(0);
@@ -852,9 +851,6 @@ TEST_F(MtsServiceTest, NotifyEmergencySmsStateToAosWhenAosIsDetached)
 
 TEST_F(MtsServiceTest, NotifyEmergencySmsStateToAosWhenAosInfoIsNull)
 {
-    ON_CALL(objConfigService.GetMockCarrierConfig(),
-            GetBoolean(CarrierConfig::KEY_SUPPORT_EMERGENCY_SMS_OVER_IMS_BOOL, _))
-            .WillByDefault(Return(IMS_TRUE));
     ON_CALL(objMockIImsAos, GetAosInfo()).WillByDefault(Return(IMS_NULL));
 
     EXPECT_CALL(objMockIImsAosInfo, NotifyEmergencySmsState(_, _)).Times(0);
@@ -864,11 +860,6 @@ TEST_F(MtsServiceTest, NotifyEmergencySmsStateToAosWhenAosInfoIsNull)
 
 TEST_F(MtsServiceTest, NotifyEmergencySmsStateToAosWithImsPdn)
 {
-    ON_CALL(objConfigService.GetMockCarrierConfig(),
-            GetBoolean(CarrierConfig::KEY_SUPPORT_EMERGENCY_SMS_OVER_IMS_BOOL, _))
-            .WillByDefault(Return(IMS_FALSE));
-    ON_CALL(objMockNetworkTracker, IsInRoamingState()).WillByDefault(Return(IMS_FALSE));
-
     EXPECT_CALL(objMockIImsAosInfo, NotifyEmergencySmsState(IMS_TRUE, EmergencyServicePdn::IMS))
             .Times(1);
 
@@ -877,10 +868,7 @@ TEST_F(MtsServiceTest, NotifyEmergencySmsStateToAosWithImsPdn)
 
 TEST_F(MtsServiceTest, NotifyEmergencySmsStateToAosWithEmergencyPdn)
 {
-    ON_CALL(objConfigService.GetMockCarrierConfig(),
-            GetBoolean(CarrierConfig::KEY_SUPPORT_EMERGENCY_SMS_OVER_IMS_BOOL, _))
-            .WillByDefault(Return(IMS_TRUE));
-    ON_CALL(objMockNetworkTracker, IsInRoamingState()).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objMockContext, ShouldUseEmergencyPdnForSms).WillByDefault(Return(IMS_TRUE));
 
     EXPECT_CALL(
             objMockIImsAosInfo, NotifyEmergencySmsState(IMS_FALSE, EmergencyServicePdn::EMERGENCY))
@@ -889,17 +877,126 @@ TEST_F(MtsServiceTest, NotifyEmergencySmsStateToAosWithEmergencyPdn)
     pEmergencyService->NotifyEmergencySmsStateToAos(IMS_FALSE);
 }
 
-TEST_F(MtsServiceTest, NotifyEmergencySmsStateToAosWithImsPdnWhenRoaming)
+TEST_F(MtsServiceTest, SendMoSmsBlockedFallbackIfCsAvailable)
 {
-    ON_CALL(objConfigService.GetMockCarrierConfig(),
-            GetBoolean(CarrierConfig::KEY_SUPPORT_EMERGENCY_SMS_OVER_IMS_BOOL, _))
-            .WillByDefault(Return(IMS_TRUE));
-    ON_CALL(objMockNetworkTracker, IsInRoamingState()).WillByDefault(Return(IMS_TRUE));
+    const IMS_BYTE arr[] = {0x00};
+    ByteArray objContent(arr, 1);
+    SmsFormatType eSmsFormat = SmsFormatType::SMSFORMAT_3GPP;
+    AString strTargetAddress = "8765432101";
+    IMS_BOOL bEmergencyNumber = IMS_FALSE;
 
-    EXPECT_CALL(objMockIImsAosInfo, NotifyEmergencySmsState(IMS_TRUE, EmergencyServicePdn::IMS))
+    ON_CALL(*pMockNormalServiceState, IsInLimitedAccessMode()).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(*pMockNormalServiceState, IsMoServiceBlocked()).WillByDefault(Return(IMS_TRUE));
+
+    // Mock CS Network Available
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetNetVoiceServiceType())
+            .WillByDefault(Return(NW_REPORT_SRV_SRV));
+
+    // Mock CarrierConfig: KEY_SMS_FALLBACK_IF_CS_AVAILABLE_NO_IMS_SERVICE_BOOL = true
+    ON_CALL(objConfigService.GetMockCarrierConfig(),
+            GetBoolean(
+                    CarrierConfig::ImsSms::KEY_SMS_FALLBACK_IF_CS_AVAILABLE_NO_IMS_SERVICE_BOOL, _))
+            .WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_CALL(objMockJniAppThread,
+            ReportMoStatusWithErrorCause(
+                    MO_ERROR_FALLBACK, MO_ERROR_CAUSE_NETWORK_ERROR, eSmsFormat, SEQ_ID_1, SLOT_ID))
             .Times(1);
 
-    pEmergencyService->NotifyEmergencySmsStateToAos(IMS_TRUE);
+    pNormalService->SendMoSms(
+            eSmsFormat, &objContent, strTargetAddress, SEQ_ID_1, bEmergencyNumber, 0);
+}
+
+TEST_F(MtsServiceTest, SendMoSmsBlockedNoFallbackIfCsAvailable)
+{
+    const IMS_BYTE arr[] = {0x00};
+    ByteArray objContent(arr, 1);
+    SmsFormatType eSmsFormat = SmsFormatType::SMSFORMAT_3GPP;
+    AString strTargetAddress = "8765432101";
+    IMS_BOOL bEmergencyNumber = IMS_FALSE;
+
+    ON_CALL(*pMockNormalServiceState, IsInLimitedAccessMode()).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(*pMockNormalServiceState, IsMoServiceBlocked()).WillByDefault(Return(IMS_TRUE));
+
+    // Mock CS Network Available
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetNetVoiceServiceType())
+            .WillByDefault(Return(NW_REPORT_SRV_SRV));
+
+    // Mock CarrierConfig: KEY_SMS_FALLBACK_IF_CS_AVAILABLE_NO_IMS_SERVICE_BOOL = false
+    ON_CALL(objConfigService.GetMockCarrierConfig(),
+            GetBoolean(
+                    CarrierConfig::ImsSms::KEY_SMS_FALLBACK_IF_CS_AVAILABLE_NO_IMS_SERVICE_BOOL, _))
+            .WillByDefault(Return(IMS_FALSE));
+
+    EXPECT_CALL(objMockJniAppThread,
+            ReportMoStatusWithErrorCause(
+                    MO_ERROR_GENERIC, MO_ERROR_CAUSE_NETWORK_ERROR, eSmsFormat, SEQ_ID_1, SLOT_ID))
+            .Times(1);
+
+    pNormalService->SendMoSms(
+            eSmsFormat, &objContent, strTargetAddress, SEQ_ID_1, bEmergencyNumber, 0);
+}
+
+TEST_F(MtsServiceTest, SendMoSmsBlockedSendErrorNoServiceInTotalOos)
+{
+    const IMS_BYTE arr[] = {0x00};
+    ByteArray objContent(arr, 1);
+    SmsFormatType eSmsFormat = SmsFormatType::SMSFORMAT_3GPP;
+    AString strTargetAddress = "8765432101";
+    IMS_BOOL bEmergencyNumber = IMS_FALSE;
+
+    ON_CALL(*pMockNormalServiceState, IsInLimitedAccessMode()).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(*pMockNormalServiceState, IsMoServiceBlocked()).WillByDefault(Return(IMS_TRUE));
+
+    // Mock CS Network Unavailable
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetNetVoiceServiceType())
+            .WillByDefault(Return(NW_REPORT_SRV_NOSRV));
+
+    // Mock CarrierConfig: KEY_SEND_ERROR_NO_SERVICE_IN_TOTAL_OUT_OF_SERVICE_STATE_BOOL = true
+    ON_CALL(objConfigService.GetMockCarrierConfig(),
+            GetBoolean(CarrierConfig::ImsSms::
+                               KEY_SEND_ERROR_NO_SERVICE_IN_TOTAL_OUT_OF_SERVICE_STATE_BOOL,
+                    _))
+            .WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_CALL(objMockJniAppThread,
+            ReportMoStatusWithErrorCause(
+                    MO_ERROR_GENERIC, MO_ERROR_CAUSE_NO_SERVICE, eSmsFormat, SEQ_ID_1, SLOT_ID))
+            .Times(1);
+
+    pNormalService->SendMoSms(
+            eSmsFormat, &objContent, strTargetAddress, SEQ_ID_1, bEmergencyNumber, 0);
+}
+
+TEST_F(MtsServiceTest, SendMoSmsBlockedNoSendErrorNoServiceInTotalOos)
+{
+    const IMS_BYTE arr[] = {0x00};
+    ByteArray objContent(arr, 1);
+    SmsFormatType eSmsFormat = SmsFormatType::SMSFORMAT_3GPP;
+    AString strTargetAddress = "8765432101";
+    IMS_BOOL bEmergencyNumber = IMS_FALSE;
+
+    ON_CALL(*pMockNormalServiceState, IsInLimitedAccessMode()).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(*pMockNormalServiceState, IsMoServiceBlocked()).WillByDefault(Return(IMS_TRUE));
+
+    // Mock CS Network Unavailable
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetNetVoiceServiceType())
+            .WillByDefault(Return(NW_REPORT_SRV_NOSRV));
+
+    // Mock CarrierConfig: KEY_SEND_ERROR_NO_SERVICE_IN_TOTAL_OUT_OF_SERVICE_STATE_BOOL = false
+    ON_CALL(objConfigService.GetMockCarrierConfig(),
+            GetBoolean(CarrierConfig::ImsSms::
+                               KEY_SEND_ERROR_NO_SERVICE_IN_TOTAL_OUT_OF_SERVICE_STATE_BOOL,
+                    _))
+            .WillByDefault(Return(IMS_FALSE));
+
+    EXPECT_CALL(objMockJniAppThread,
+            ReportMoStatusWithErrorCause(
+                    MO_ERROR_GENERIC, MO_ERROR_CAUSE_NETWORK_ERROR, eSmsFormat, SEQ_ID_1, SLOT_ID))
+            .Times(1);
+
+    pNormalService->SendMoSms(
+            eSmsFormat, &objContent, strTargetAddress, SEQ_ID_1, bEmergencyNumber, 0);
 }
 
 }  // namespace android

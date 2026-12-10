@@ -17,6 +17,7 @@
 #ifndef CONFERENCE_SUBSCRIPTION_H_
 #define CONFERENCE_SUBSCRIPTION_H_
 
+#include "ISubscription.h"
 #include "ISubscriptionListener.h"
 #include "ImsTypeDef.h"
 #include "call/IMtcCall.h"
@@ -24,7 +25,6 @@
 class ConferenceFactory;
 class ConferenceParticipantList;
 class IConferenceSubscriptionListener;
-class ISubscription;
 class IMtcContext;
 enum class SubscriptionState;
 
@@ -40,7 +40,14 @@ public:
 
 public:
     // ISubscriptionListener implementation
-    inline void SubscriptionForkedNotify(IN ISubscription*, IN ISubscription*) override {}
+    inline void SubscriptionForkedNotify(
+            IN ISubscription*, IN ISubscription* piForkedSubscription) override
+    {
+        if (piForkedSubscription != IMS_NULL)
+        {
+            piForkedSubscription->Destroy();
+        }
+    }
     void SubscriptionNotify(IN ISubscription* piSubscription, IN IMessage* piNotify) override;
     void SubscriptionStarted(IN ISubscription* piSubscription) override;
     void SubscriptionStartFailed(IN ISubscription* piSubscription) override;
@@ -54,21 +61,18 @@ private:
     void SetState(IN SubscriptionState nState);
     void CreateSubscription();
     IMS_RESULT Subscribe();
-    void ReSubscribe();
     void Initialize();
     void SetHeaders();
     void UpdateConferenceInfo(IN const IMessage* piNotify);
     void HandleUpdateResult(IN IMS_UINT32 nResult);
     void Notify();
 
-    IMS_BOOL OnReceiving403(IN ISubscription* piSubscription);
+    IMS_BOOL MaybeFallbackToInDialog(IN ISubscription* piSubscription);
     IMS_BOOL OnReceiving423(IN const ISubscription* piSubscription);
 
     void ReleaseISubscription();
 
 private:
-    static const IMS_UINT32 MAX_RESUBS_COUNT = 3;
-
     IMtcContext& m_objContext;
     CallKey m_nConfCallKey;
     ConferenceFactory& m_objFactory;
@@ -79,7 +83,6 @@ private:
     SubscriptionState m_nState;
     IMS_UINT32 m_nDialogType;
     IMS_SINT32 m_nExpires;
-    IMS_UINT32 m_nReSubsCount;
 };
 
 enum class SubscriptionState

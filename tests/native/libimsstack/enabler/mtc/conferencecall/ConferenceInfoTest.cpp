@@ -16,6 +16,7 @@
 
 #include "conferencecall/ConferenceInfo.h"
 #include <gtest/gtest.h>
+#include <limits>
 #include <vector>
 
 namespace android
@@ -201,6 +202,27 @@ TEST_F(ConferenceInfoTest, GetVersionReturnsConferenceInfoVersionInXml)
     EXPECT_EQ(objConferenceInfo.GetVersion(), 10);
 }
 
+TEST_F(ConferenceInfoTest, GetVersionClampsNegativeAndOverflowVersions)
+{
+    // Max 32-bit signed integer (2147483647) is allowed and returns 2147483647
+    strConferenceVersion = "2147483647";
+    AString strXml = GetConferenceEventPackage();
+    EXPECT_TRUE(objConferenceInfo.Parse(strXml));
+    EXPECT_EQ(objConferenceInfo.GetVersion(), std::numeric_limits<IMS_SINT32>::max());
+
+    // Above max (e.g., 2147483648) triggers ToInt32() parsing overflow, returning 0
+    strConferenceVersion = "2147483648";
+    strXml = GetConferenceEventPackage();
+    EXPECT_TRUE(objConferenceInfo.Parse(strXml));
+    EXPECT_EQ(objConferenceInfo.GetVersion(), 0);
+
+    // Negative versions clamp to 0
+    strConferenceVersion = "-10";
+    strXml = GetConferenceEventPackage();
+    EXPECT_TRUE(objConferenceInfo.Parse(strXml));
+    EXPECT_EQ(objConferenceInfo.GetVersion(), 0);
+}
+
 TEST_F(ConferenceInfoTest, NoMaximumUserCountReturnsDefaultValue)
 {
     AString strXml = GetConferenceEventPackageWithInvalidElement("maximum-user-count");
@@ -290,6 +312,14 @@ TEST_F(ConferenceInfoTest, ConvertStatusForAllCases)
         EXPECT_EQ(pEndPoint1Of1->GetStatus(), objStatusEnum.at(nIndex));
         ++nIndex;
     }
+}
+
+TEST_F(ConferenceInfoTest, GetUsersSkipUserWithoutEndpoint)
+{
+    AString strXml = GetConferenceEventPackageWithInvalidElement("endpoint");
+    EXPECT_TRUE(objConferenceInfo.Parse(strXml));
+    const ImsList<ConferenceInfo::User*>& objUsers = objConferenceInfo.GetUsers();
+    EXPECT_EQ(objUsers.GetSize(), 0);
 }
 
 }  // namespace android

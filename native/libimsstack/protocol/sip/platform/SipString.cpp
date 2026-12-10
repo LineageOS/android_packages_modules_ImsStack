@@ -226,23 +226,33 @@ SIP_INT32 SipPf_Atoi(const SIP_CHAR* pszStr)
         return SIP_ZERO;
     }
 
+    SIP_BOOL bIsNegative = SIP_FALSE;
+    SIP_UINT32 nIndex = SIP_ZERO;
+
+    if (pszStr[nIndex] == '-')
+    {
+        bIsNegative = SIP_TRUE;
+        nIndex = SIP_ONE;
+    }
+
     SIP_UINT32 nStrLen = SipPf_Strlen(pszStr);
-
-    if ((nStrLen > 11) && (pszStr[SIP_ZERO] == '-'))
-    {
-        nStrLen = 11;
-    }
-    else if (nStrLen > 10) /*2^31 = 2147483648*/
-    {
-        nStrLen = 10;
-    }
-
     SIP_INT32 nValue = SIP_ZERO;
-    for (SIP_UINT32 nIndex = SIP_ZERO; nIndex < nStrLen; ++nIndex)
+
+    for (; nIndex < nStrLen; ++nIndex)
     {
         if ((pszStr[nIndex] >= '0') && (pszStr[nIndex] <= '9'))
         {
-            nValue = nValue * 10 + (pszStr[nIndex] - '0');
+            SIP_INT32 nDigit = pszStr[nIndex] - '0';
+            SIP_INT32 nMulVal;
+            SIP_INT32 nAddVal;
+
+            if (__builtin_mul_overflow(nValue, 10, &nMulVal) ||
+                    __builtin_add_overflow(nMulVal, nDigit, &nAddVal))
+            {
+                return bIsNegative ? SIP_INT32_MIN : SIP_INT32_MAX;
+            }
+
+            nValue = nAddVal;
         }
         else if (pszStr[nIndex] == '.')
         {
@@ -250,7 +260,7 @@ SIP_INT32 SipPf_Atoi(const SIP_CHAR* pszStr)
         }
     }
 
-    if (pszStr[SIP_ZERO] == '-')
+    if (bIsNegative)
     {
         nValue *= (-1);
     }
@@ -269,16 +279,22 @@ SIP_BOOL SipPf_Atoi_Unsigned(const SIP_CHAR* pszStr, SIP_UINT32& nValue)
 
     SIP_UINT32 nStrLen = SipPf_Strlen(pszStr);
 
-    if (nStrLen > 10) /*2^32 = 4294967296*/
-    {
-        return SIP_FALSE;
-    }
-
     for (SIP_UINT32 nIndex = SIP_ZERO; nIndex < nStrLen; ++nIndex)
     {
         if (pszStr[nIndex] >= '0' && pszStr[nIndex] <= '9')
         {
-            nValue = nValue * 10 + (pszStr[nIndex] - '0');
+            SIP_UINT32 nDigit = pszStr[nIndex] - '0';
+            SIP_UINT32 nMulVal;
+            SIP_UINT32 nAddVal;
+
+            if (__builtin_mul_overflow(nValue, 10, &nMulVal) ||
+                    __builtin_add_overflow(nMulVal, nDigit, &nAddVal))
+            {
+                nValue = SIP_UINT32_MAX;
+                return SIP_FALSE;
+            }
+
+            nValue = nAddVal;
         }
         else if (pszStr[nIndex] == '.')
         {
@@ -320,4 +336,38 @@ SIP_CHAR* SipPf_StripFileName(SIP_CHAR* pszFileName)
     pTemp = pTemp + SIP_ONE;
 
     return pTemp;
+}
+
+SIP_VOID SipPf_ByteToHex(SIP_CHAR* pDest, SIP_UINT32 nDestSize, SIP_UCHAR uByte)
+{
+    if (pDest == SIP_NULL || nDestSize < 3)
+    {
+        return;
+    }
+
+    static const SIP_CHAR HEX_CHARS[] = "0123456789ABCDEF";
+
+    pDest[0] = HEX_CHARS[(uByte >> 4) & 0x0F];
+    pDest[1] = HEX_CHARS[uByte & 0x0F];
+    pDest[2] = '\0';
+}
+
+SIP_UCHAR SipPf_HexCharToValue(SIP_CHAR cChar)
+{
+    if (cChar >= '0' && cChar <= '9')
+    {
+        return cChar - '0';
+    }
+
+    if (cChar >= 'A' && cChar <= 'F')
+    {
+        return cChar - 'A' + 10;
+    }
+
+    if (cChar >= 'a' && cChar <= 'f')
+    {
+        return cChar - 'a' + 10;
+    }
+
+    return 0;
 }

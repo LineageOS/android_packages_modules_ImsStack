@@ -154,6 +154,63 @@ const AString strNotificationBodySamplePartialEmptyDialogs(
         "version=\"1\" state=\"partial\" entity=\"sip:alice@example.com\">"
         "</dialog-info>");
 
+const AString strNotificationBodySampleMissingMediaType(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<dialog-info xmlns=\"urn:ietf:params:xml:ns:dialog-info\" "
+        "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "
+        "xsi:schemaLocation=\"urn:ietf:params:xml:ns:dialog-info\" "
+        "version=\"1\" state=\"full\" entity=\"sip:alice@example.com\">"
+        "<dialog id=\"123456\" call-id=\"callid1\" local-tag=\"localtag1\" "
+        "remote-tag=\"remotetag1\">"
+        "<state>confirmed</state>"
+        "<duration>274</duration>"
+        "<exclusive>false</exclusive>"
+        "<local>"
+        "<identity display=\"Alice\">sip:alice@example.com</identity>"
+        "<target uri=\"sip:alice@pc33.example.com\">"
+        "<param pname=\"isfocus\" pval=\"false\"/>"
+        "<param pname=\"class\" pval=\"personal\"/>"
+        "<param pname=\"+sip.rendering\" pval=\"yes\"/></target>"
+        "<mediaAttributes>"
+        "<!-- mediaType is missing -->"
+        "<mediaDirection>sendrecv</mediaDirection></mediaAttributes></local>"
+        "<remote>"
+        "<identity display=\"Bob\">sip:bob@example.org</identity>"
+        "<target uri=\"sip:bobster@phone21.example.org\"/></remote></dialog></dialog-info>");
+
+const AString strNotificationBodySampleWithTextNodes(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<dialog-info xmlns=\"urn:ietf:params:xml:ns:dialog-info\" "
+        "version=\"1\" state=\"full\" entity=\"sip:alice@example.com\">"
+        "Some text at dialog-info level"
+        "<dialog id=\"123456\" call-id=\"callid1\">"
+        "Some text at dialog level"
+        "<state>confirmed</state>"
+        "<local>"
+        "Some text at local participant level"
+        "<identity>sip:alice@example.com</identity>"
+        "<target uri=\"sip:alice@pc33.example.com\">"
+        "Some text at target level"
+        "<param pname=\"isfocus\" pval=\"false\"/>"
+        "</target>"
+        "<mediaAttributes>"
+        "Some text at mediaAttributes level"
+        "<mediaType>audio</mediaType>"
+        "<mediaDirection>sendrecv</mediaDirection>"
+        "</mediaAttributes>"
+        "</local>"
+        "</dialog>"
+        "</dialog-info>");
+
+const AString strNotificationBodySampleInvalidDialog(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<dialog-info xmlns=\"urn:ietf:params:xml:ns:dialog-info\" "
+        "version=\"1\" state=\"full\" entity=\"sip:alice@example.com\">"
+        "<dialog call-id=\"callid1\">"
+        "<state>confirmed</state>"
+        "</dialog>"
+        "</dialog-info>");
+
 namespace android
 {
 
@@ -355,6 +412,42 @@ TEST_F(DialogInfoTest, EmptyDialogInfoReturnsFailureIfPartialState)
 
     const ImsList<Dialog*>& objDialogs = objDialogInfoManager.GetDialogs();
     EXPECT_TRUE(objDialogs.GetSize() == 0);
+}
+
+TEST_F(DialogInfoTest, UpdateWithMissingMediaTypeDoesNotCrash)
+{
+    EXPECT_EQ(IMS_SUCCESS, objDialogInfoManager.Update(strNotificationBodySampleMissingMediaType));
+
+    const ImsList<Dialog*>& objDialogs = objDialogInfoManager.GetDialogs();
+    EXPECT_TRUE(objDialogs.GetSize() == 1);
+
+    const Dialog& objDialog1 = *objDialogs.GetAt(0);
+    EXPECT_EQ(AUDIO_QUALITY_NONE, objDialog1.GetExtraInfo().GetMediaInfo().eAudioQuality);
+    EXPECT_EQ(VIDEO_QUALITY_NONE, objDialog1.GetExtraInfo().GetMediaInfo().eVideoQuality);
+    EXPECT_EQ(DIRECTION_INVALID, objDialog1.GetExtraInfo().GetMediaInfo().eAudioDirection);
+    EXPECT_EQ(DIRECTION_INVALID, objDialog1.GetExtraInfo().GetMediaInfo().eVideoDirection);
+}
+
+TEST_F(DialogInfoTest, UpdateWithTextNodesDoesNotCrash)
+{
+    EXPECT_EQ(IMS_SUCCESS, objDialogInfoManager.Update(strNotificationBodySampleWithTextNodes));
+
+    const ImsList<Dialog*>& objDialogs = objDialogInfoManager.GetDialogs();
+    EXPECT_EQ(1, objDialogs.GetSize());
+
+    const Dialog& objDialog1 = *objDialogs.GetAt(0);
+    EXPECT_TRUE(objDialog1.GetId().Equals("123456"));
+    EXPECT_EQ(Dialog::State::STATE_CONFIRMED, objDialog1.GetState().GetState());
+    EXPECT_TRUE(objDialog1.GetLocalParticipant().GetIdentity().GetUri().Equals(
+            "sip:alice@example.com"));
+    EXPECT_TRUE(objDialog1.GetLocalParticipant().GetTarget().GetParams().GetValue("isfocus").Equals(
+            "false"));
+    EXPECT_EQ(DIRECTION_SEND_RECEIVE, objDialog1.GetExtraInfo().GetMediaInfo().eAudioDirection);
+}
+
+TEST_F(DialogInfoTest, UpdateWithInvalidDialogReturnsFailure)
+{
+    EXPECT_EQ(IMS_FAILURE, objDialogInfoManager.Update(strNotificationBodySampleInvalidDialog));
 }
 
 }  // namespace android

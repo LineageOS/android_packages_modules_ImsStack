@@ -1240,6 +1240,8 @@ PRIVATE VIRTUAL void SubscriberConfig::Isim_OnStateChanged(IN IMS_SINT32 nState)
         {
             if (GetState() != STATE_INIT)
             {
+                CallSubscriberInfoListener(SUBSCRIBER_INFO_REMOVE_ALL);
+                ClearSubscriberInfos();
                 SetState(STATE_INACTIVE);
             }
             break;
@@ -1616,6 +1618,25 @@ void SubscriberConfig::UpdatePublicUserIds(
     pSubsInfo->m_nRefIndexOfPrimaryImpu = nRefIndexOfPrimaryImpu;
 
     pSubsInfo->m_objPublicUserIds.RemoveAllElements();
+
+    if (objPublicUserIds.IsEmpty() &&
+            piCc->GetBoolean(
+                    CarrierConfig::Ims::KEY_SUPPORT_IMSI_BASED_IMPU_WHEN_EF_IMPU_EMPTY_BOOL,
+                    IMS_FALSE))
+    {
+        AString strCreatedImpu = ImsIdentity::CreateTemporaryPublicUserId(GetSlotId());
+
+        if (strCreatedImpu.GetLength() > 0)
+        {
+            pSubsInfo->m_objPublicUserIds.AddElement(strCreatedImpu);
+            SetPrimaryImpu(pSubsInfo);
+
+            IMS_TRACE_D(
+                    "UpdatePublicUserIds: Constructed 3GPP standard IMPU and returning early: %s",
+                    strCreatedImpu.GetStr(), 0, 0);
+            return;
+        }
+    }
 
     IMS_BOOL bUriSchemeRequiredWhenAbsent = IMS_TRUE;
 

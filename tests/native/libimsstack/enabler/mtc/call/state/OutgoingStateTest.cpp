@@ -28,6 +28,7 @@
 #include "ImsAosReason.h"
 #include "ImsVector.h"
 #include "MediaDef.h"
+#include "MockICoreService.h"
 #include "MockIMessage.h"
 #include "MockIMtcCallController.h"
 #include "MockIMtcService.h"
@@ -147,6 +148,7 @@ protected:
         ON_CALL(objCallContext, GetPassiveTimerHolder).WillByDefault(ReturnRef(objPassiveTimer));
         ON_CALL(objCallContext, GetMediaManager).WillByDefault(ReturnRef(objMediaManager));
         ON_CALL(objCallContext, GetMessageUtils).WillByDefault(ReturnRef(objMessageUtils));
+        ON_CALL(objMessageUtils, GetCauseFromReasonHeader).WillByDefault(Return(CODE_NONE));
         ON_CALL(objCallContext, GetCallManager).WillByDefault(ReturnRef(objCallManager));
         ON_CALL(objCallContext, GetRadioChecker).WillByDefault(ReturnRef(objRadioChecker));
 
@@ -422,6 +424,17 @@ TEST_F(OutgoingStateTest, RegistrationTimerExpiredTerminatesCall)
             pOutgoingState->OnTimerExpired(MtcCallState::TIMER_MO_REGISTRATION_FOR_SILENT_REDIAL));
 }
 
+TEST_F(OutgoingStateTest, OnTimerExpiredSilentRedialGuardTimerControlsAosConnectorAndRedials)
+{
+    MockIMtcAosConnector objAosConnector;
+    ON_CALL(objService, GetAosConnector).WillByDefault(Return(&objAosConnector));
+    EXPECT_CALL(objAosConnector, Control(ImsAosControl::PCSCF_NEXT_WITH_DISCOVERY));
+
+    EXPECT_EQ(CallStateName::OUTGOING,
+            pOutgoingState->OnTimerExpired(
+                    MtcCallState::TIMER_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK));
+}
+
 TEST_F(OutgoingStateTest, 18xTimerExpiredTerminatesCall)
 {
     EXPECT_CALL(objMtcSession, Terminate(_, CallReasonInfo(CODE_TIMEOUT_1XX_WAITING)));
@@ -491,7 +504,8 @@ TEST_F(OutgoingStateTest, OnConnectionFailedDoesNothingIfAlreadyReceivedResponse
     ON_CALL(objMessageUtils, GetPreviousResponse(&objSession, IMessage::SESSION_START, -1))
             .WillByDefault(Return(&objMessage));
 
-    EXPECT_CALL(*pEpsFbTrigger, TriggerEpsFallback(EpsFallbackReason::RADIO_CHECK_BLOCK)).Times(0);
+    EXPECT_CALL(*pEpsFbTrigger, TriggerEpsFallback(EpsFallbackReason::RADIO_CHECK_BLOCK, _))
+            .Times(0);
     EXPECT_CALL(objMtcSession, Terminate(_, _)).Times(0);
     EXPECT_CALL(objUiNotifier, SendStartFailed(_)).Times(0);
 
@@ -508,7 +522,9 @@ TEST_F(OutgoingStateTest, OnConnectionFailedTriggersEpsfbIfRequired)
             GetBoolean(ConfigVoice::KEY_EPS_FALLBACK_TRIGGER_BY_AC_BARRING_BOOL))
             .WillByDefault(Return(IMS_TRUE));
 
-    EXPECT_CALL(*pEpsFbTrigger, TriggerEpsFallback(EpsFallbackReason::RADIO_CHECK_BLOCK));
+    EXPECT_CALL(*pEpsFbTrigger,
+            TriggerEpsFallback(EpsFallbackReason::RADIO_CHECK_BLOCK,
+                    CallReasonInfo(CODE_ACCESS_CLASS_BLOCKED)));
     EXPECT_CALL(objMtcSession, Terminate(_, _)).Times(0);
     EXPECT_CALL(objUiNotifier, SendStartFailed(_)).Times(0);
 
@@ -522,7 +538,8 @@ TEST_F(OutgoingStateTest, OnConnectionFailedDoesNothingIfEpsFallbackIsNotRequire
             .WillByDefault(Return(IMS_NULL));
     ON_CALL(objService, IsNr).WillByDefault(Return(IMS_TRUE));
 
-    EXPECT_CALL(*pEpsFbTrigger, TriggerEpsFallback(EpsFallbackReason::RADIO_CHECK_BLOCK)).Times(0);
+    EXPECT_CALL(*pEpsFbTrigger, TriggerEpsFallback(EpsFallbackReason::RADIO_CHECK_BLOCK, _))
+            .Times(0);
     EXPECT_CALL(objMtcSession, Terminate(_, _)).Times(0);
     EXPECT_CALL(objUiNotifier, SendStartFailed(_)).Times(0);
 
@@ -554,6 +571,28 @@ TEST_F(OutgoingStateTest, OnConnectionInvokesCallTerminationIfReasonIsNotRrcReje
             .WillByDefault(Return(IMS_NULL));
     SetUpStartErrorHandler(IMS_NULL, SipStatusCode::SC_INVALID, IMS_FALSE,
             ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_CALL_END, IMS_FALSE);
+
+    EXPECT_CALL(objMtcSession, Terminate(_, _)).Times(1);
+    EXPECT_CALL(objUiNotifier, SendStartFailed(_)).Times(1);
+
+    EXPECT_EQ(CallStateName::TERMINATING,
+            pOutgoingState->OnConnectionFailed(IImsRadio::REASON_ACCESS_DENIED, 2));
+}
+
+TEST_F(OutgoingStateTest, OnConnectionFailedWithAccessDeniedClearsTcpConnectionAndTerminatesSession)
+{
+    ON_CALL(objService, GetSrvccState).WillByDefault(Return(SrvccState::IDLE));
+    ON_CALL(objService, IsNr).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objMessageUtils, GetPreviousResponse(&objSession, IMessage::SESSION_START, -1))
+            .WillByDefault(Return(IMS_NULL));
+    SetUpStartErrorHandler(IMS_NULL, SipStatusCode::SC_INVALID, IMS_FALSE,
+            ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_CALL_END, IMS_FALSE);
+
+    MockICoreService objCoreService;
+    ON_CALL(objService, GetICoreService).WillByDefault(Return(&objCoreService));
+
+    EXPECT_CALL(objCoreService, CloseClientInitiatedTcpConnection()).Times(1);
+    EXPECT_CALL(objMtcSession, SetSessionTerminatedOrStartFailed()).Times(1);
 
     EXPECT_CALL(objMtcSession, Terminate(_, _)).Times(1);
     EXPECT_CALL(objUiNotifier, SendStartFailed(_)).Times(1);
@@ -1220,7 +1259,9 @@ TEST_F(OutgoingStateTest, SessionStartFailedTriggersEpsFallbackByCallReason)
             ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_INITIAL_REGISTER_AFTER_CSFB_IF_AVAILABLE,
             IMS_FALSE);
 
-    EXPECT_CALL(*pEpsFbTrigger, TriggerEpsFallback(EpsFallbackReason::NO_NETWORK_RESPONSE));
+    EXPECT_CALL(*pEpsFbTrigger,
+            TriggerEpsFallback(EpsFallbackReason::NO_NETWORK_RESPONSE,
+                    CallReasonInfo(CODE_NETWORK_RESP_TIMEOUT, EXTRA_CODE_METHOD_INVITE)));
     EXPECT_EQ(CallStateName::OUTGOING, pOutgoingState->SessionStartFailed(&objSession));
 }
 
@@ -1442,8 +1483,12 @@ TEST_F(OutgoingStateTest, SessionStartFailedIfWaitingForSilentNormalRedial)
     ON_CALL(objTimer, IsActive(MtcCallState::TimerType::TIMER_MO_CALL_INITIATION_TO_18X_WAIT))
             .WillByDefault(Return(IMS_TRUE));
     ON_CALL(*pConfigurationProxy,
-            GetInt(ConfigVoice::KEY_SILENT_REDIAL_REGISTRATION_WAIT_TIME_MILLIS_INT))
+            GetInt(ConfigVoice::
+                            KEY_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK_TIMER_MILLIS_INT))
             .WillByDefault(Return(1000));
+    ON_CALL(*pConfigurationProxy,
+            GetInt(ConfigVoice::KEY_SILENT_REDIAL_REGISTRATION_WAIT_TIME_MILLIS_INT))
+            .WillByDefault(Return(2000));
 
     MockIMessage objMessage;
     ON_CALL(objMessageUtils, GetPreviousResponse(&objSession, IMessage::SESSION_START, -1))
@@ -1460,7 +1505,10 @@ TEST_F(OutgoingStateTest, SessionStartFailedIfWaitingForSilentNormalRedial)
     EXPECT_CALL(objTimer, Stop(MtcCallState::TimerType::TIMER_MO_CALL_INITIATION_TO_18X_WAIT))
             .Times(0);
     EXPECT_CALL(objTimer,
-            Start(MtcCallState::TimerType::TIMER_MO_REGISTRATION_FOR_SILENT_REDIAL, 1000));
+            Start(MtcCallState::TimerType::TIMER_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK,
+                    1000));
+    EXPECT_CALL(objTimer,
+            Start(MtcCallState::TimerType::TIMER_MO_REGISTRATION_FOR_SILENT_REDIAL, 2000));
     EXPECT_CALL(objAosConnector, RegisterWithNextPcscf(0)).Times(1);
     EXPECT_EQ(CallStateName::OUTGOING, pOutgoingState->SessionStartFailed(&objSession));
     EXPECT_CALL(objMessageUtils, GetPreviousResponse(&objSession, IMessage::SESSION_START, -1))
@@ -1644,9 +1692,9 @@ TEST_F(OutgoingStateTest, SessionEarlyMediaUpdateFailedReturnsTerminating)
             .WillByDefault(Return(IMS_NULL));
 
     EXPECT_CALL(objMtcSession,
-            Terminate(_, CallReasonInfo(CODE_REJECT_INTERNAL_ERROR, SipStatusCode::SC_INVALID)));
+            Terminate(_, CallReasonInfo(CODE_NETWORK_RESP_TIMEOUT, SipStatusCode::SC_INVALID)));
     EXPECT_CALL(objUiNotifier,
-            SendStartFailed(CallReasonInfo(CODE_REJECT_INTERNAL_ERROR, SipStatusCode::SC_INVALID)));
+            SendStartFailed(CallReasonInfo(CODE_NETWORK_RESP_TIMEOUT, SipStatusCode::SC_INVALID)));
 
     EXPECT_EQ(
             CallStateName::TERMINATING, pOutgoingState->SessionEarlyMediaUpdateFailed(&objSession));
@@ -1761,8 +1809,13 @@ TEST_F(OutgoingStateTest, SessionEarlyMediaUpdateFailedTerminatesCallWhenOnlyOne
     SetActionConfigs(ConfigVoice::KEY_EARLY_UPDATE_REJECT_CODE_AND_ACTION_SET_STRING_ARRAY,
             SipStatusCode::SC_481, {ConfigVoice::EARLY_UPDATE_ERROR_ACTION_TERMINATE_DIALOG});
 
-    EXPECT_CALL(objMtcSession, Terminate(IMS_FALSE, CallReasonInfo(CODE_REJECT_INTERNAL_ERROR)));
-    EXPECT_CALL(objUiNotifier, SendStartFailed(_)).Times(1);
+    EXPECT_CALL(objMtcSession,
+            Terminate(IMS_FALSE,
+                    CallReasonInfo(CODE_SIP_TRANSACTION_DOES_NOT_EXIST, SipStatusCode::SC_481)));
+    EXPECT_CALL(objUiNotifier,
+            SendStartFailed(
+                    CallReasonInfo(CODE_SIP_TRANSACTION_DOES_NOT_EXIST, SipStatusCode::SC_481)))
+            .Times(1);
 
     EXPECT_EQ(
             CallStateName::TERMINATING, pOutgoingState->SessionEarlyMediaUpdateFailed(&objSession));
@@ -2226,6 +2279,16 @@ TEST_F(OutgoingStateTest,
     EXPECT_EQ(CallStateName::OUTGOING, pOutgoingState->SessionPrackDelivered(&objSession));
 }
 
+TEST_F(OutgoingStateTest, SessionPrackDeliveredStopsSilentRedialGuardTimer)
+{
+    ON_CALL(objSession, GetPreviousResponse(IMessage::SESSION_PRACK))
+            .WillByDefault(Return(nullptr));
+
+    EXPECT_CALL(objTimer,
+            Stop(MtcCallState::TimerType::TIMER_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK));
+    EXPECT_EQ(CallStateName::OUTGOING, pOutgoingState->SessionPrackDelivered(&objSession));
+}
+
 TEST_F(OutgoingStateTest, SessionPrackDeliveryFailedDoesNothingIfNeedToIgnoreByConfig)
 {
     ON_CALL(*pConfigurationProxy, GetInt(ConfigVoice::KEY_POLICY_FOR_PRACK_DELIVERY_FAILURE_INT))
@@ -2433,6 +2496,57 @@ TEST_F(OutgoingStateTest, SessionProvisionalResponseReceivedStarts18xWaitTimerIf
     EXPECT_FALSE(pSupplementaryService->Get(SuppType::CDIV_HISTORY));
 }
 
+TEST_F(OutgoingStateTest, SessionProvisionalResponseReceivedStartsMoNoanswerTimerByConfig)
+{
+    MtcExtensionSet objMtcExtensionSet(GetTestExtensionSet(AString("supportedExtension")));
+    ON_CALL(objMtcSession, GetExtensionSet).WillByDefault(ReturnRef(objMtcExtensionSet));
+
+    MockIMessage objMessage;
+    ON_CALL(objMessageUtils, GetPreviousResponse(&objSession, IMessage::SESSION_START, 0))
+            .WillByDefault(Return(&objMessage));
+    ON_CALL(objMessage, GetMethod).WillByDefault(ReturnRef(objInviteMethod));
+
+    // KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL is false, status is 183
+    // should start TIMER_MO_NOANSWER
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objMessageUtils, GetResponseStatusCode(&objSession, IMessage::SESSION_START, 0))
+            .WillByDefault(Return(SipStatusCode::SC_183));
+
+    EXPECT_CALL(objTimer, Start(MtcCallState::TimerType::TIMER_MO_NOANSWER, _)).Times(1);
+
+    pOutgoingState->SessionProvisionalResponseReceived(&objSession, 0);
+
+    // KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL is false, status is 180
+    // should start TIMER_MO_NOANSWER
+    ON_CALL(objMessageUtils, GetResponseStatusCode(&objSession, IMessage::SESSION_START, 0))
+            .WillByDefault(Return(SipStatusCode::SC_180));
+
+    EXPECT_CALL(objTimer, Start(MtcCallState::TimerType::TIMER_MO_NOANSWER, _)).Times(1);
+
+    pOutgoingState->SessionProvisionalResponseReceived(&objSession, 0);
+
+    // KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL is true, status is 180,
+    // should start TIMER_MO_NOANSWER
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_CALL(objTimer, Start(MtcCallState::TimerType::TIMER_MO_NOANSWER, _)).Times(1);
+
+    pOutgoingState->SessionProvisionalResponseReceived(&objSession, 0);
+
+    // KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL is true, status is 183
+    // should NOT start TIMER_MO_NOANSWER
+    ON_CALL(objMessageUtils, GetResponseStatusCode(&objSession, IMessage::SESSION_START, 0))
+            .WillByDefault(Return(SipStatusCode::SC_183));
+
+    EXPECT_CALL(objTimer, Start(MtcCallState::TimerType::TIMER_MO_NOANSWER, _)).Times(0);
+
+    pOutgoingState->SessionProvisionalResponseReceived(&objSession, 0);
+}
+
 TEST_F(OutgoingStateTest, SessionProvisionalResponseReceivedStartsUdpKeepAliveSenderIfSupported)
 {
     MtcExtensionSet objMtcExtensionSet(GetTestExtensionSet(AString("supportedExtension")));
@@ -2629,6 +2743,7 @@ TEST_F(OutgoingStateTest, SessionProvisionalResponseReceivedInvokesSendProgressi
     EXPECT_CALL(objPreconditionManager, OnMessageReceived(&objSession, &objMessage));
     EXPECT_CALL(objMediaManager, Run(&objSession, &objMessage, IMS_TRUE));
     EXPECT_CALL(objUiNotifier, SendProgressing());
+    ON_CALL(objMediaManager, Is180Received()).WillByDefault(Return(IMS_TRUE));
 
     EXPECT_EQ(CallStateName::OUTGOING,
             pOutgoingState->SessionProvisionalResponseReceived(&objSession, 0));
@@ -2840,6 +2955,134 @@ TEST_F(OutgoingStateTest, SessionRprReceivedStopOrStartMoNoanswerTimerByContext)
     pOutgoingState->SessionRprReceived(&objSession, 0);
 }
 
+TEST_F(OutgoingStateTest, SessionRprReceivedStartsMoNoanswerTimerByConfig)
+{
+    objCallInfo.eEmergencyType = EmergencyType::NONE;
+    MtcExtensionSet objMtcExtensionSet(GetTestExtensionSet(AString("supportedExtension")));
+    ON_CALL(objMtcSession, GetExtensionSet).WillByDefault(ReturnRef(objMtcExtensionSet));
+
+    MockIMessage objMessage;
+    ON_CALL(objMessageUtils, GetPreviousResponse(&objSession, IMessage::SESSION_START, 0))
+            .WillByDefault(Return(&objMessage));
+    ON_CALL(objMessage, GetMethod).WillByDefault(ReturnRef(objInviteMethod));
+    MockISipMessage objSipMessage;
+    ON_CALL(objMessage, GetMessage).WillByDefault(Return(&objSipMessage));
+    ON_CALL(objSipMessage, GetType()).WillByDefault(Return(ISipMessage::TYPE_RESPONSE));
+    ON_CALL(objTimer, IsActive(MtcCallState::TimerType::TIMER_MO_NOANSWER))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(objTimer, IsActive(MtcCallState::TimerType::TIMER_MO_CALL_SETUP_WATCHDOG))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_STOP_RINGBACK_TIMER_BY_183_WITH_SDP_BODY_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+
+    // KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL is false, status is 183
+    // should start TIMER_MO_NOANSWER
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_183));
+
+    EXPECT_CALL(objTimer, Start(MtcCallState::TimerType::TIMER_MO_NOANSWER, _)).Times(1);
+    EXPECT_CALL(objTimer, Stop(MtcCallState::TimerType::TIMER_MO_CALL_SETUP_WATCHDOG)).Times(1);
+
+    pOutgoingState->SessionRprReceived(&objSession, 0);
+
+    // KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL is false, status is 180
+    // should start TIMER_MO_NOANSWER
+    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_180));
+
+    EXPECT_CALL(objTimer, Start(MtcCallState::TimerType::TIMER_MO_NOANSWER, _)).Times(1);
+    EXPECT_CALL(objTimer, Stop(MtcCallState::TimerType::TIMER_MO_CALL_SETUP_WATCHDOG)).Times(1);
+
+    pOutgoingState->SessionRprReceived(&objSession, 0);
+
+    // KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL is true, status is 183
+    // should NOT start TIMER_MO_NOANSWER
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_183));
+
+    EXPECT_CALL(objTimer, Start(MtcCallState::TimerType::TIMER_MO_NOANSWER, _)).Times(0);
+    EXPECT_CALL(objTimer, Stop(MtcCallState::TimerType::TIMER_MO_CALL_SETUP_WATCHDOG)).Times(1);
+
+    pOutgoingState->SessionRprReceived(&objSession, 0);
+
+    // KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL is true, status is 180
+    // should start TIMER_MO_NOANSWER
+    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_180));
+
+    EXPECT_CALL(objTimer, Start(MtcCallState::TimerType::TIMER_MO_NOANSWER, _)).Times(1);
+    EXPECT_CALL(objTimer, Stop(MtcCallState::TimerType::TIMER_MO_CALL_SETUP_WATCHDOG)).Times(1);
+
+    pOutgoingState->SessionRprReceived(&objSession, 0);
+}
+
+TEST_F(OutgoingStateTest, SessionRprReceivedStartsMoNoanswerTimerByConfigWhenEmergency)
+{
+    objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
+    MtcExtensionSet objMtcExtensionSet(GetTestExtensionSet(AString("supportedExtension")));
+    ON_CALL(objMtcSession, GetExtensionSet).WillByDefault(ReturnRef(objMtcExtensionSet));
+
+    MockIMessage objMessage;
+    ON_CALL(objMessageUtils, GetPreviousResponse(&objSession, IMessage::SESSION_START, 0))
+            .WillByDefault(Return(&objMessage));
+    ON_CALL(objMessage, GetMethod).WillByDefault(ReturnRef(objInviteMethod));
+    MockISipMessage objSipMessage;
+    ON_CALL(objMessage, GetMessage).WillByDefault(Return(&objSipMessage));
+    ON_CALL(objSipMessage, GetType()).WillByDefault(Return(ISipMessage::TYPE_RESPONSE));
+    ON_CALL(objTimer, IsActive(MtcCallState::TimerType::TIMER_MO_NOANSWER))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(objTimer, IsActive(MtcCallState::TimerType::TIMER_MO_CALL_SETUP_WATCHDOG))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_STOP_RINGBACK_TIMER_BY_183_WITH_SDP_BODY_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+
+    // KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL is false, status is 183
+    // should start TIMER_MO_NOANSWER
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_183));
+
+    EXPECT_CALL(objTimer, Start(MtcCallState::TimerType::TIMER_MO_NOANSWER, _)).Times(1);
+    EXPECT_CALL(objTimer, Stop(MtcCallState::TimerType::TIMER_MO_CALL_SETUP_WATCHDOG)).Times(1);
+
+    pOutgoingState->SessionRprReceived(&objSession, 0);
+
+    // KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL is false, status is 180
+    // should start TIMER_MO_NOANSWER
+    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_180));
+
+    EXPECT_CALL(objTimer, Start(MtcCallState::TimerType::TIMER_MO_NOANSWER, _)).Times(1);
+    EXPECT_CALL(objTimer, Stop(MtcCallState::TimerType::TIMER_MO_CALL_SETUP_WATCHDOG)).Times(1);
+
+    pOutgoingState->SessionRprReceived(&objSession, 0);
+
+    // KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL is true, status is 183
+    // should NOT start TIMER_MO_NOANSWER
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_183));
+
+    EXPECT_CALL(objTimer, Start(MtcCallState::TimerType::TIMER_MO_NOANSWER, _)).Times(1);
+    EXPECT_CALL(objTimer, Stop(MtcCallState::TimerType::TIMER_MO_CALL_SETUP_WATCHDOG)).Times(1);
+
+    pOutgoingState->SessionRprReceived(&objSession, 0);
+
+    // KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL is true, status is 180
+    // should start TIMER_MO_NOANSWER
+    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_180));
+
+    EXPECT_CALL(objTimer, Start(MtcCallState::TimerType::TIMER_MO_NOANSWER, _)).Times(1);
+    EXPECT_CALL(objTimer, Stop(MtcCallState::TimerType::TIMER_MO_CALL_SETUP_WATCHDOG)).Times(1);
+
+    pOutgoingState->SessionRprReceived(&objSession, 0);
+}
+
 TEST_F(OutgoingStateTest, SessionRprReceivedDoesNotStartCallSetupWatchdogTimerIfEmergency)
 {
     objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
@@ -3041,6 +3284,7 @@ TEST_F(OutgoingStateTest, SessionRprReceivedTerminatesCallIfRemoteAudioPortIsZer
 
     ON_CALL(objMediaManager, GetRemoteRtpPort(_, MEDIATYPE_AUDIO)).WillByDefault(Return(0));
     ON_CALL(objCallContext, IsUssi).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objCallContext, IsCsfbAvailable).WillByDefault(Return(IMS_TRUE));
 
     EXPECT_CALL(objMtcSession, SendPrack(IMS_FALSE));
     EXPECT_CALL(objMtcSession,
@@ -3122,6 +3366,7 @@ TEST_F(OutgoingStateTest, SessionRprReceivedInvokesSendProgressing)
     EXPECT_CALL(objPreconditionManager, OnMessageReceived(&objSession, &objMessage));
     EXPECT_CALL(objMediaManager, Run(&objSession, &objMessage, IMS_TRUE));
     EXPECT_CALL(objUiNotifier, SendProgressing());
+    ON_CALL(objMediaManager, Is180Received()).WillByDefault(Return(IMS_TRUE));
 
     EXPECT_EQ(CallStateName::OUTGOING, pOutgoingState->SessionRprReceived(&objSession, 0));
 
@@ -3269,6 +3514,7 @@ TEST_F(OutgoingStateTest,
     EXPECT_CALL(objPreconditionManager, OnMessageReceived(&objSession, &objMessage));
     EXPECT_CALL(objMediaManager, Run(&objSession, &objMessage, IMS_TRUE));
     EXPECT_CALL(objUiNotifier, SendProgressing());
+    ON_CALL(objMediaManager, Is180Received()).WillByDefault(Return(IMS_TRUE));
 
     EXPECT_EQ(CallStateName::OUTGOING, pOutgoingState->SessionRprReceived(&objSession, 0));
 }
@@ -3296,6 +3542,7 @@ TEST_F(OutgoingStateTest,
     EXPECT_CALL(objPreconditionManager, OnMessageReceived(&objSession, &objMessage));
     EXPECT_CALL(objMediaManager, Run(&objSession, &objMessage, IMS_TRUE));
     EXPECT_CALL(objUiNotifier, SendProgressing());
+    ON_CALL(objMediaManager, Is180Received()).WillByDefault(Return(IMS_TRUE));
 
     EXPECT_EQ(CallStateName::OUTGOING, pOutgoingState->SessionRprReceived(&objSession, 0));
 }
@@ -3323,6 +3570,7 @@ TEST_F(OutgoingStateTest,
 
     EXPECT_CALL(objPreconditionManager, OnMessageReceived(&objSession, &objMessage));
     EXPECT_CALL(objUiNotifier, SendProgressing());
+    ON_CALL(objMediaManager, Is180Received()).WillByDefault(Return(IMS_TRUE));
     {
         InSequence s;
         EXPECT_CALL(objMediaManager, Run(&objSession, &objMessage, IMS_TRUE));
@@ -3448,6 +3696,7 @@ TEST_F(OutgoingStateTest, SessionRprReceivedHandleAudioPortZeroNormalCall)
     ON_CALL(objMediaManager, GetRemoteRtpPort(&objSession, MEDIATYPE_AUDIO))
             .WillByDefault(Return(0));
     ON_CALL(objCallContext, IsUssi).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objCallContext, IsCsfbAvailable).WillByDefault(Return(IMS_TRUE));
     objCallInfo.eEmergencyType = EmergencyType::NONE;
 
     EXPECT_CALL(objMtcSession,
@@ -3459,6 +3708,33 @@ TEST_F(OutgoingStateTest, SessionRprReceivedHandleAudioPortZeroNormalCall)
             SendStartFailed(CallReasonInfo(
                     CODE_LOCAL_CALL_CS_RETRY_REQUIRED, EXTRA_CODE_CALL_RETRY_SILENT_REDIAL)))
             .Times(1);
+
+    CallStateName nextState = pOutgoingState->SessionRprReceived(&objSession, 0);
+    EXPECT_EQ(nextState, CallStateName::TERMINATING);
+}
+
+TEST_F(OutgoingStateTest, SessionRprReceivedHandleAudioPortZeroNormalCallAndCsfbNotAvailable)
+{
+    MtcExtensionSet objMtcExtensionSet(GetTestExtensionSet(AString("supportedExtension")));
+    ON_CALL(objMtcSession, GetExtensionSet).WillByDefault(ReturnRef(objMtcExtensionSet));
+    MockIMessage objMessage;
+    ON_CALL(objMessage, GetMethod).WillByDefault(ReturnRef(objInviteMethod));
+    MockISipMessage objSipMessage;
+    ON_CALL(objMessage, GetMessage).WillByDefault(Return(&objSipMessage));
+    ON_CALL(objSipMessage, GetType()).WillByDefault(Return(ISipMessage::TYPE_RESPONSE));
+    ON_CALL(objMessageUtils, GetPreviousResponse(&objSession, IMessage::SESSION_START, 0))
+            .WillByDefault(Return(&objMessage));
+    ON_CALL(objMessageUtils, HasSdp(&objMessage)).WillByDefault(Return(IMS_TRUE));
+    ON_CALL(objMediaManager, NegotiateSdp(&objSession))
+            .WillByDefault(Return(SdpNegotiationResult(MEDIA_NEGO_NO_ERROR)));
+    ON_CALL(objMediaManager, GetRemoteRtpPort(&objSession, MEDIATYPE_AUDIO))
+            .WillByDefault(Return(0));
+    ON_CALL(objCallContext, IsUssi).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objCallContext, IsCsfbAvailable).WillByDefault(Return(IMS_FALSE));
+    objCallInfo.eEmergencyType = EmergencyType::NONE;
+
+    EXPECT_CALL(objMtcSession, Terminate(IMS_FALSE, CallReasonInfo(CODE_MEDIA_NOT_ACCEPTABLE)));
+    EXPECT_CALL(objUiNotifier, SendStartFailed(CallReasonInfo(CODE_MEDIA_NOT_ACCEPTABLE)));
 
     CallStateName nextState = pOutgoingState->SessionRprReceived(&objSession, 0);
     EXPECT_EQ(nextState, CallStateName::TERMINATING);
@@ -3481,6 +3757,7 @@ TEST_F(OutgoingStateTest, SessionRprReceivedHandleAudioPortZeroEmergencyCallNonR
     ON_CALL(objMediaManager, GetRemoteRtpPort(&objSession, MEDIATYPE_AUDIO))
             .WillByDefault(Return(0));
     ON_CALL(objCallContext, IsUssi).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objCallContext, IsCsfbAvailable).WillByDefault(Return(IMS_FALSE));
     objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
     ON_CALL(objMtcSession, GetCallType).WillByDefault(Return(CallType::VOIP));
 
@@ -3515,6 +3792,7 @@ TEST_F(OutgoingStateTest, SessionRprReceivedHandleAudioPortZeroEmergencyCallRtt)
     ON_CALL(objMediaManager, GetRemoteRtpPort(&objSession, MEDIATYPE_AUDIO))
             .WillByDefault(Return(0));
     ON_CALL(objCallContext, IsUssi).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objCallContext, IsCsfbAvailable).WillByDefault(Return(IMS_FALSE));
     objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
     ON_CALL(objMtcSession, GetCallType).WillByDefault(Return(CallType::RTT));
 
@@ -3608,6 +3886,34 @@ TEST_F(OutgoingStateTest, SessionStartFailedIfWaitingForSilentRedialWithNextPcsc
             .WillOnce(Return(CallReasonInfo(CODE_NONE)));
     EXPECT_CALL(objTimer, Stop(MtcCallState::TimerType::TIMER_MO_REGISTRATION_FOR_SILENT_REDIAL));
     EXPECT_EQ(CallStateName::IDLE, pOutgoingState->OnAosStateChanged(MtcAosState::CONNECTED, 0, 0));
+}
+
+TEST_F(OutgoingStateTest, SessionStartFailedSilentReinviteToAlternatePcscfStartsGuardTimer)
+{
+    ON_CALL(objService, GetSrvccState()).WillByDefault(Return(SrvccState::IDLE));
+    ON_CALL(*pConfigurationProxy,
+            GetInt(ConfigVoice::
+                            KEY_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK_TIMER_MILLIS_INT))
+            .WillByDefault(Return(8000));
+    ON_CALL(*pConfigurationProxy,
+            GetInt(ConfigVoice::KEY_SILENT_REDIAL_REGISTRATION_WAIT_TIME_MILLIS_INT))
+            .WillByDefault(Return(1000));
+    MockIMessage objMessage;
+    ON_CALL(objMessageUtils, GetPreviousResponse(&objSession, IMessage::SESSION_START, -1))
+            .WillByDefault(Return(&objMessage));
+    ON_CALL(objMessage, GetStatusCode()).WillByDefault(Return(SipStatusCode::SC_503));
+    SetActionConfigs(ConfigVoice::KEY_REJECT_CODE_AND_ACTION_SET_STRING_ARRAY,
+            SipStatusCode::SC_503,
+            {ConfigVoice::START_ERROR_ACTION_SILENT_REINVITE_TO_ALTERNATE_PCSCF});
+
+    CallReasonInfo expectedReason(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_WITH_NEXT_PCSCF);
+    EXPECT_CALL(objController, GetRedialHelper(Ref(objCallContext), expectedReason)).Times(1);
+    EXPECT_CALL(objTimer,
+            Start(MtcCallState::TimerType::TIMER_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK,
+                    8000));
+    EXPECT_CALL(objTimer,
+            Start(MtcCallState::TimerType::TIMER_MO_REGISTRATION_FOR_SILENT_REDIAL, 1000));
+    EXPECT_EQ(CallStateName::OUTGOING, pOutgoingState->SessionStartFailed(&objSession));
 }
 
 TEST_F(OutgoingStateTest, HandleAosDisconnectedByAllPcscfFailedForEmergency)

@@ -175,6 +175,7 @@ PUBLIC VIRTUAL void AosSubscription::Destroy()
 
     if (piTransaction != IMS_NULL)
     {
+        piTransaction->StopTraffic(IAosTransaction::TYPE_SUB);
         piTransaction->RemoveListener(IAosTransaction::TYPE_SUB, this);
     }
 
@@ -286,9 +287,6 @@ void AosSubscription::ReportNotifyEvent(IN IMS_SINT32 nEvent, IN IMS_SINT32 nRet
             break;
         case EVENT_PROBATION:
             nFeature = IAosNConfiguration::NOTIFY_TERMINATED_PROBATION;
-            break;
-        case EVENT_UNREGISTERED:
-            nFeature = IAosNConfiguration::NOTIFY_TERMINATED_UNREGISTERED;
             break;
         case EVENT_REJECTED:
             nFeature = IAosNConfiguration::NOTIFY_TERMINATED_REJECTED;

@@ -27,6 +27,7 @@ import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -42,9 +43,11 @@ import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.ImsStreamMediaProfile;
 import android.telephony.ims.ImsSuppServiceNotification;
 import android.telephony.ims.RtpHeaderExtension;
+import android.telephony.ims.diagnostics.ImsCallDiagnosticsInfo;
 import android.telephony.ims.stub.ImsCallSessionImplBase;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
+import android.util.SparseArray;
 
 import com.android.imsstack.ImsStackTest;
 import com.android.imsstack.base.AppContext;
@@ -52,6 +55,7 @@ import com.android.imsstack.base.MSimUtils;
 import com.android.imsstack.core.agents.AgentFactory;
 import com.android.imsstack.core.agents.ConfigInterface;
 import com.android.imsstack.core.config.CarrierConfig;
+import com.android.imsstack.diagnostics.ImsDiagnosticService;
 import com.android.imsstack.enabler.media.MediaTestUtils;
 import com.android.imsstack.enabler.mtc.Call;
 import com.android.imsstack.enabler.mtc.CallInfo;
@@ -66,12 +70,15 @@ import com.android.imsstack.enabler.mtc.MtcCall;
 import com.android.imsstack.enabler.mtc.MtcCallInfo;
 import com.android.imsstack.enabler.mtc.MtcConference;
 import com.android.imsstack.enabler.mtc.MtcEmergencyServiceManager;
+import com.android.imsstack.enabler.mtc.MtcMediaSession;
 import com.android.imsstack.enabler.mtc.SuppInfo;
 import com.android.imsstack.enabler.mtc.SuppServiceUtils.SuppService;
 import com.android.imsstack.enabler.mtc.conf.UsersInfo;
 import com.android.imsstack.enabler.mtc.reg.MtcServiceState;
 import com.android.imsstack.imsservice.mmtel.base.ICallContext;
 import com.android.imsstack.imsservice.mmtel.internal.ConferenceProxy;
+import com.android.imsstack.internal.imsservice.ImsServiceRegistry;
+import com.android.imsstack.internal.imsservice.MmTelMediaQualityReporter;
 import com.android.imsstack.util.MessageExecutor;
 
 import org.junit.After;
@@ -111,6 +118,7 @@ public class ImsCallSessionImplTest extends ImsStackTest {
     private Map<Integer, Boolean> mCallFeaturemap = new HashMap<Integer, Boolean>();
     private ImsCallSessionImpl.CallDetails mCallDetails;
     private ImsVideoCallSession mVideoCallSession;
+    private ImsDiagnosticService mMockImsDiagnosticService;
     public static final String SESSION_ID = "f81d4fae7dec11d0a76500a0c91e6bf6";
 
     @Before
@@ -118,6 +126,8 @@ public class ImsCallSessionImplTest extends ImsStackTest {
         super.setUp(getClass().getSimpleName());
         mMockContext = Mockito.mock(Context.class);
         AppContext.init(mMockContext);
+        mMockImsDiagnosticService = Mockito.mock(ImsDiagnosticService.class);
+        replaceInstance(ImsDiagnosticService.class, "sInstance", null, mMockImsDiagnosticService);
 
         mMockCallContext = Mockito.mock(ImsCallContext.class);
         mMockCallTracker = Mockito.mock(CallTracker.class);
@@ -527,6 +537,36 @@ public class ImsCallSessionImplTest extends ImsStackTest {
     }
 
     @Test
+    public void testCloseMultipartyParticipantConnectionIdRelease() {
+        int slotId = MSimUtils.DEFAULT_SLOT_ID;
+        when(mMockCallContext.getSlotId()).thenReturn(slotId);
+
+        mImsCallProfile.setCallExtraBoolean(ImsCallProfile.EXTRA_CONFERENCE, true);
+        mImsCallSession = createImsCallSession("99", true);
+
+        // Ensure the ccId list is clean before testing
+        ImsCallConnectionIds.removeAll(slotId);
+
+        try {
+            int testCcId = 1;
+            ImsCallConnectionIds.add(slotId, testCcId);
+            mImsCallSession.setCallConnectionId(testCcId);
+
+            // Verify that the CC ID is currently in use (next available is 2)
+            assertEquals(2, ImsCallConnectionIds.getNewId(slotId));
+
+            mImsCallSession.close();
+
+            // Verify immediate ConnectionId release upon session termination
+            // for multiparty participant
+            assertEquals(1, ImsCallConnectionIds.getNewId(slotId));
+        } finally {
+            // Clean up to avoid affecting other tests
+            ImsCallConnectionIds.removeAll(slotId);
+        }
+    }
+
+    @Test
     public void testHold() {
         ImsStreamMediaProfile imsStreamMediaProfile = new ImsStreamMediaProfile(
                 ImsStreamMediaProfile.AUDIO_QUALITY_AMR,
@@ -864,6 +904,69 @@ public class ImsCallSessionImplTest extends ImsStackTest {
     }
 
     @Test
+    public void testUpdatePreciseCallState_logsWithLteRttEnabledVideoDisabled() {
+        mImsCallSession.setState(ImsCallSessionImplBase.State.ESTABLISHED);
+        reset(mMockImsDiagnosticService);
+        ImsCallProfile callProfile = mImsCallSession.getCallProfile();
+        callProfile.setCallExtraInt(ImsCallProfile.EXTRA_CALL_NETWORK_TYPE,
+                android.telephony.TelephonyManager.NETWORK_TYPE_LTE);
+        callProfile.getMediaProfile().setRttMode(ImsStreamMediaProfile.RTT_MODE_FULL);
+        callProfile.updateCallType(new ImsCallProfile(ImsCallProfile.SERVICE_TYPE_NORMAL,
+                ImsCallProfile.CALL_TYPE_VOICE));
+
+        mImsCallSession.updatePreciseCallState();
+
+        verify(mMockImsDiagnosticService).notifyCallStateEvent(any(ImsCallDiagnosticsInfo.class));
+    }
+
+    @Test
+    public void testUpdatePreciseCallState_networkTypeUnknown_logsCorrectly() {
+        mImsCallSession.setState(ImsCallSessionImplBase.State.ESTABLISHING);
+        reset(mMockImsDiagnosticService);
+        ImsCallProfile callProfile = mImsCallSession.getCallProfile();
+        // By default, EXTRA_CALL_NETWORK_TYPE might not be set or set to UNKNOWN
+        callProfile.updateCallType(new ImsCallProfile(ImsCallProfile.SERVICE_TYPE_NORMAL,
+                ImsCallProfile.CALL_TYPE_VT));
+        callProfile.getMediaProfile().setRttMode(ImsStreamMediaProfile.RTT_MODE_DISABLED);
+
+        mImsCallSession.updatePreciseCallState();
+
+        verify(mMockImsDiagnosticService).notifyCallStateEvent(any(ImsCallDiagnosticsInfo.class));
+    }
+
+    @Test
+    public void testUpdatePreciseCallState_withNullCallProfile_doesNotThrowNPE() throws Exception {
+        mImsCallSession.setState(ImsCallSessionImplBase.State.ESTABLISHED);
+        reset(mMockImsDiagnosticService);
+        // Use reflection to set mCallProfile to null to simulate the edge case
+        replaceInstance(ImsCallSessionImpl.class, "mCallProfile", mImsCallSession, null);
+
+        // This should not throw NPE
+        mImsCallSession.updatePreciseCallState();
+
+        verify(mMockImsDiagnosticService).notifyCallStateEvent(any(ImsCallDiagnosticsInfo.class));
+    }
+
+    @Test
+    public void testUpdatePreciseCallState_withNullMediaProfile_doesNotThrowNPE() throws Exception {
+        mImsCallSession.setState(ImsCallSessionImplBase.State.ESTABLISHED);
+        reset(mMockImsDiagnosticService);
+        ImsCallProfile callProfile = mImsCallSession.getCallProfile();
+        callProfile.setCallExtraInt(ImsCallProfile.EXTRA_CALL_NETWORK_TYPE,
+                android.telephony.TelephonyManager.NETWORK_TYPE_IWLAN);
+        callProfile.updateCallType(new ImsCallProfile(ImsCallProfile.SERVICE_TYPE_NORMAL,
+                ImsCallProfile.CALL_TYPE_VOICE));
+
+        // Nullify the media profile
+        replaceInstance(ImsCallProfile.class, "mMediaProfile", callProfile, null);
+
+        // This should not throw NPE
+        mImsCallSession.updatePreciseCallState();
+
+        verify(mMockImsDiagnosticService).notifyCallStateEvent(any(ImsCallDiagnosticsInfo.class));
+    }
+
+    @Test
     public void testSendRtpHeaderExtensions() {
         Set<RtpHeaderExtension> extensions = MediaTestUtils.createRtpExtensionsSet();
         mImsCallSession.sendRtpHeaderExtensions(extensions);
@@ -919,6 +1022,31 @@ public class ImsCallSessionImplTest extends ImsStackTest {
                 eq(mImsCallSession), any(ImsReasonInfo.class));
         verify(mMockImsCallSessionCallback).invokeTerminated(
                 eq(mImsCallSession), any(ImsReasonInfo.class));
+        verify(mMockMtcCall, never()).alertUser();
+    }
+
+    @Test
+    public void testOnIncomingcallNotifiedAlertUserAutoRejectedCallWithExtraCodeAndMessage() {
+        mImsCallSession = createImsCallSession(mCallId, false);
+        when(mMockMtcCall.isTerminatedByAutoRejectedCall()).thenReturn(true);
+        when(mMockMtcCall.getAutoRejectReason()).thenReturn(
+                new CallReasonInfo(CallReasonInfo.CODE_SIP_SERVICE_UNAVAILABLE, 503,
+                        "Reason.Protocol=SIP;Cause=503;Text=\"Service Unavailable\""));
+        mImsCallSession.setState(ImsCallSessionImplBase.State.NEGOTIATING);
+
+        mImsCallSession.onIncomingcallNotified(true);
+
+        assertEquals(ImsCallSessionImplBase.State.TERMINATED, mImsCallSession.getState());
+        verify(mMockImsCallSessionCallback, never()).invokeStartFailed(
+                eq(mImsCallSession), any(ImsReasonInfo.class));
+        ArgumentCaptor<ImsReasonInfo> captor = ArgumentCaptor.forClass(ImsReasonInfo.class);
+        verify(mMockImsCallSessionCallback).invokeTerminated(
+                eq(mImsCallSession), captor.capture());
+        ImsReasonInfo reasonInfo = captor.getValue();
+        assertEquals(ImsReasonInfo.CODE_SIP_SERVICE_UNAVAILABLE, reasonInfo.getCode());
+        assertEquals(503, reasonInfo.getExtraCode());
+        assertEquals("Reason.Protocol=SIP;Cause=503;Text=\"Service Unavailable\"",
+                reasonInfo.getExtraMessage());
         verify(mMockMtcCall, never()).alertUser();
     }
 
@@ -1149,6 +1277,33 @@ public class ImsCallSessionImplTest extends ImsStackTest {
         //verify isOutgoingCallsBarred() branch
         verify(mMockImsCallSessionCallback).invokeSuppServiceReceived(
                 any(ImsCallSessionImplBase.class), any(ImsSuppServiceNotification.class));
+
+        // verify notifyCallStartFailed preserves extraCode and extraMessage
+        mImsCallSession = createImsCallSession("2", true);
+        mCallDetails.set(ImsCallSessionImpl.CallDetails.TELEPHONY_LISTENING);
+        mCallDetails.set(ImsCallSessionImpl.CallDetails.MO_STARTED);
+        CallReasonInfo reasonInfoWithExtras = new CallReasonInfo(
+                CallReasonInfo.CODE_SIP_BUSY, 486, "Busy Here");
+        mImsCallSession.getCallListenerProxy().onCallStartFailed(
+                mMockMtcCall, reasonInfoWithExtras);
+        verify(mMockImsCallSessionCallback).invokeStartFailed(
+                eq(mImsCallSession),
+                argThat(r -> r.getCode() == ImsReasonInfo.CODE_SIP_BUSY
+                        && r.getExtraCode() == 486
+                        && "Busy Here".equals(r.getExtraMessage())));
+
+        // verify notifyCallStartFailed overrides reasonInfo when local reason is present
+        mImsCallSession = createImsCallSession("3", true);
+        mCallDetails.set(ImsCallSessionImpl.CallDetails.TELEPHONY_LISTENING);
+        mCallDetails.set(ImsCallSessionImpl.CallDetails.MO_STARTED);
+        mImsCallSession.terminate(ImsReasonInfo.CODE_USER_TERMINATED);
+        CallReasonInfo lateNetworkReason = new CallReasonInfo(
+                CallReasonInfo.CODE_SIP_BUSY, 486, "Busy Here");
+        mImsCallSession.getCallListenerProxy().onCallStartFailed(
+                mMockMtcCall, lateNetworkReason);
+        verify(mMockImsCallSessionCallback).invokeStartFailed(
+                eq(mImsCallSession),
+                argThat(r -> r.getCode() == ImsReasonInfo.CODE_USER_TERMINATED));
     }
 
     @Test
@@ -1224,6 +1379,33 @@ public class ImsCallSessionImplTest extends ImsStackTest {
         verify(mMockImsCallSessionCallback, never()).invokeTerminated(
                 any(ImsCallSessionImplBase.class),
                 argThat(r -> r.getCode() == ImsReasonInfo.CODE_LOCAL_CALL_VCC_ON_PROGRESSING));
+
+        // verify notifyCallTerminated preserves extraCode and extraMessage
+        mImsCallSession = createImsCallSession("5", true);
+        mCallDetails.set(ImsCallSessionImpl.CallDetails.MO_PROGRESSING);
+        mCallDetails.set(ImsCallSessionImpl.CallDetails.MO_STARTED);
+        CallReasonInfo reasonInfoWithExtras = new CallReasonInfo(
+                CallReasonInfo.CODE_SIP_BUSY, 486, "Busy Here");
+        mImsCallSession.getCallListenerProxy().onCallTerminated(
+                mMockMtcCall, reasonInfoWithExtras);
+        verify(mMockImsCallSessionCallback).invokeTerminated(
+                eq(mImsCallSession),
+                argThat(r -> r.getCode() == ImsReasonInfo.CODE_SIP_BUSY
+                        && r.getExtraCode() == 486
+                        && "Busy Here".equals(r.getExtraMessage())));
+
+        // verify notifyCallTerminated overrides reasonInfo when local termination reason is present
+        mImsCallSession = createImsCallSession("6", true);
+        mCallDetails.set(ImsCallSessionImpl.CallDetails.MO_PROGRESSING);
+        mCallDetails.set(ImsCallSessionImpl.CallDetails.MO_STARTED);
+        mImsCallSession.terminate(ImsReasonInfo.CODE_USER_TERMINATED);
+        CallReasonInfo lateNetworkReason = new CallReasonInfo(
+                CallReasonInfo.CODE_SIP_BUSY, 486, "Busy Here");
+        mImsCallSession.getCallListenerProxy().onCallTerminated(
+                mMockMtcCall, lateNetworkReason);
+        verify(mMockImsCallSessionCallback).invokeTerminated(
+                eq(mImsCallSession),
+                argThat(r -> r.getCode() == ImsReasonInfo.CODE_USER_TERMINATED));
     }
 
     @Test
@@ -1471,6 +1653,79 @@ public class ImsCallSessionImplTest extends ImsStackTest {
         verify(mMockMtcCall, times(1)).resume(any(MediaInfo.class));
         assertTrue(mImsCallSession.getCallDetails().is(mCallDetails.ON_ECT));
         assertTrue(mImsCallSession.getCallDetails().is(mCallDetails.IMPLICIT_ON_HOLD));
+    }
+
+    @Test
+    public void testOnCallResumeFailedWithEct_nullCall() throws Exception {
+        CallReasonInfo mockCallReasonInfo = Mockito.mock(CallReasonInfo.class);
+        mImsCallSession.getCallDetails().set(mCallDetails.ON_ECT);
+        mImsCallSession.getCallDetails().set(mCallDetails.IMPLICIT_ON_HOLD);
+        when(mMockMtcCall.getCallInfo()).thenReturn(mMockCallInfo);
+        when(mMockMtcCall.getMediaInfo()).thenReturn(mMockMediaInfo);
+
+        mImsCallSession.getCallListenerProxy().onCallResumeFailed(mMockMtcCall, mockCallReasonInfo);
+
+        // Null out mCall before the delayed runnable runs
+        mImsCallSession.close();
+
+        // Process messages, should not crash with NPE
+        processAllFutureMessages();
+
+        // Verify that resume was NOT called (since mCall was null)
+        verify(mMockMtcCall, never()).resume(any(MediaInfo.class));
+    }
+
+    @Test
+    public void testOnCallResumeFailedWithEct_terminatedCall() throws Exception {
+        CallReasonInfo mockCallReasonInfo = Mockito.mock(CallReasonInfo.class);
+        mImsCallSession.getCallDetails().set(mCallDetails.ON_ECT);
+        mImsCallSession.getCallDetails().set(mCallDetails.IMPLICIT_ON_HOLD);
+        when(mMockMtcCall.getCallInfo()).thenReturn(mMockCallInfo);
+        when(mMockMtcCall.getMediaInfo()).thenReturn(mMockMediaInfo);
+
+        mImsCallSession.getCallListenerProxy().onCallResumeFailed(mMockMtcCall, mockCallReasonInfo);
+
+        // Simulate the call being terminated before the delayed runnable runs
+        when(mMockMtcCall.isTerminated()).thenReturn(true);
+
+        // Process messages, should not crash and should not resume
+        processAllFutureMessages();
+
+        // Verify that resume was NOT called (since mCall was terminated)
+        verify(mMockMtcCall, never()).resume(any(MediaInfo.class));
+    }
+
+    @Test
+    public void testOnCallResumedWithEctFailReason() throws Exception {
+        // 1st onCallResumed with ECT fail
+        mImsCallSession.getCallDetails().set(mCallDetails.ON_ECT);
+        mImsCallSession.getCallDetails().set(mCallDetails.IMPLICIT_ON_HOLD);
+
+        ImsReasonInfo mockReasonInfo =
+                new ImsReasonInfo(ImsReasonInfo.CODE_LOCAL_NETWORK_NO_SERVICE, 0);
+        replaceInstance(ImsCallSessionImpl.class, "mEctFailReason",
+                mImsCallSession, mockReasonInfo);
+
+        TestImsCallSessionImpl transferReqSession = createImsCallSession("transfer_req", true);
+        mImsCallSession.mTransferRequestedSession = transferReqSession;
+        transferReqSession.mIsEctConfirmationRequired = true;
+
+        mImsCallSession.getCallListenerProxy().onCallResumed(mMockMtcCall, mMockCallInfo,
+                mMockMediaInfo, Mockito.mock(SuppInfo.class));
+
+        // 2nd onCallResumed
+        mImsCallSession.getCallDetails().set(mCallDetails.ON_ECT);
+        mImsCallSession.getCallDetails().set(mCallDetails.IMPLICIT_ON_HOLD);
+
+        mImsCallSession.mTransferRequestedSession = transferReqSession;
+        transferReqSession.mIsEctConfirmationRequired = true;
+
+        mImsCallSession.getCallListenerProxy().onCallResumed(mMockMtcCall, mMockCallInfo,
+                mMockMediaInfo, Mockito.mock(SuppInfo.class));
+
+        // verify mEctFailReason is reset, reported once
+        verify(mMockImsCallSessionCallback, times(1))
+                .invokeCallSessionTransferFailed(eq(transferReqSession), eq(mockReasonInfo));
     }
 
     @Test
@@ -1911,6 +2166,16 @@ public class ImsCallSessionImplTest extends ImsStackTest {
     }
 
     @Test
+    public void testOnCallTransferred_nullTargetSession() {
+        mImsCallSession.mTransferTargetSession = null;
+        mImsCallSession.mIsEctConfirmationRequired = true;
+        // Should not throw NPE
+        mImsCallSession.getCallListenerProxy().onCallTransferred(mMockMtcCall);
+        verify(mMockImsCallSessionCallback).invokeCallSessionTransferred(
+                        any(ImsCallSessionImplBase.class));
+    }
+
+    @Test
     public void testOnCallTransferFailed() {
         mImsCallSession.mTransferTargetSession = createImsCallSession("1", true);
         ImsCallSessionImpl targetSession = mImsCallSession.mTransferTargetSession;
@@ -2169,6 +2434,44 @@ public class ImsCallSessionImplTest extends ImsStackTest {
     }
 
     @Test
+    public void testOnCallMergedAsFirstCallMergeInitiator_TransfersTelephonySessionId() {
+        MtcConference mockConference = Mockito.mock(MtcConference.class);
+        CallInfo mockCallInfo = Mockito.mock(CallInfo.class);
+        MediaInfo mockMediaInfo = Mockito.mock(MediaInfo.class);
+        SuppInfo mockSuppInfo = Mockito.mock(SuppInfo.class);
+        UsersInfo mockUsersInfo = Mockito.mock(UsersInfo.class);
+        ConferenceProxy mockConferenceProxy = Mockito.mock(ConferenceProxy.class);
+        ArgumentCaptor<MtcConference.Listener> captor =
+                ArgumentCaptor.forClass(MtcConference.Listener.class);
+        mImsCallSession.setConferenceProxy(mockConferenceProxy);
+        verify(mockConferenceProxy).addListener(any(), captor.capture());
+        MtcConference.Listener listener = captor.getValue();
+
+        TestImsCallSessionImpl mockConfSession = createImsCallSession("conf_id", true);
+        ImsConferenceHelper ich = ImsConferenceHelper.getInstance();
+
+        when(mMockMtcCall.isConference()).thenReturn(false);
+        ich.setTransientConferenceSession(mockConfSession);
+        when(mockConferenceProxy.isInitialConferenceExtension()).thenReturn(true);
+        when(mockConferenceProxy.isConferenceExtensionRequestor(mMockMtcCall)).thenReturn(true);
+        when(mockConference.isSameCall(MtcCall.getConference(mMockMtcCall))).thenReturn(true);
+
+        // Assign an arbitrary TelephonySessionId to the existing session
+        int expectedTelephonySessionId = 5;
+        mImsCallSession.setTelephonySessionId(expectedTelephonySessionId);
+
+        ((ImsCallSessionImpl.MtcConferenceListenerProxy) listener).onCallMerged(
+                mockConference, mockCallInfo, mockMediaInfo, mockSuppInfo, mockUsersInfo);
+        processAllMessages();
+
+        // Verify that the TelephonySessionId is copied to the transientConfSession correctly
+        assertEquals(expectedTelephonySessionId, mockConfSession.getTelephonySessionId());
+
+        // clean up
+        ich.setTransientConferenceSession(null);
+    }
+
+    @Test
     public void testOnCallMergedAsNonConferenceParticipant() {
         MtcConference mockConference = Mockito.mock(MtcConference.class);
         CallInfo mockCallInfo = Mockito.mock(CallInfo.class);
@@ -2224,6 +2527,57 @@ public class ImsCallSessionImplTest extends ImsStackTest {
                 .is(ImsCallSessionImpl.CallDetails.MERGED_N_DETACHED));
         verify(mMockImsCallSessionCallback).invokeMergeComplete(
                 eq(mImsCallSession), eq(null));
+    }
+
+    @Test
+    public void testOnCallMergeStartedSetsMediaQualityReporter() throws Exception {
+        MtcConference mockConference = Mockito.mock(MtcConference.class);
+        CallInfo mockCallInfo = new CallInfo();
+        MediaInfo mockMediaInfo = new MediaInfo();
+        SuppInfo mockSuppInfo = Mockito.mock(SuppInfo.class);
+        ConferenceProxy mockConferenceProxy = Mockito.mock(ConferenceProxy.class);
+        ArgumentCaptor<MtcConference.Listener> captor =
+                ArgumentCaptor.forClass(MtcConference.Listener.class);
+        mImsCallSession.setConferenceProxy(mockConferenceProxy);
+        verify(mockConferenceProxy).addListener(any(), captor.capture());
+        MtcConference.Listener listener = captor.getValue();
+
+        // Mock ImsServiceRegistry
+        SparseArray<ImsServiceRegistry> mockRegistrys = Mockito.mock(SparseArray.class);
+        replaceInstance(ImsServiceRegistry.class, "sImsServiceRegistrys", null, mockRegistrys);
+        ImsServiceRegistry mockRegistry = Mockito.mock(ImsServiceRegistry.class);
+        when(mockRegistrys.get(anyInt())).thenReturn(mockRegistry);
+        MmTelMediaQualityReporter mockReporter = Mockito.mock(MmTelMediaQualityReporter.class);
+        when(mockRegistry.createMediaQualityReporter(anyString())).thenReturn(mockReporter);
+
+        when(mMockCallContext.getApp()).thenReturn(mMockImsCallApp);
+        when(mMockImsCallApp.getCallManager()).thenReturn(mMockImsCallManager);
+        when(mMockCallTracker.createCallId()).thenReturn("conf_call_id");
+
+        replaceInstance(ImsCallManager.class, "mCallContext", mMockImsCallManager, mMockCallContext);
+        Mockito.doCallRealMethod().when(mMockImsCallManager).createImsCallSession(
+            any(), any(), any(), anyString(), any(), anyBoolean());
+
+        // Mock MtcConference and parent MtcCall for the new conference session
+        MtcConference mockNewConf = Mockito.mock(MtcConference.class);
+        MtcCall mockNewMtcCall = Mockito.mock(MtcCall.class);
+        MtcMediaSession mockNewMediaSession = Mockito.mock(MtcMediaSession.class);
+        when(mockNewConf.getParent()).thenReturn(mockNewMtcCall);
+        when(mockNewMtcCall.getMediaSession()).thenReturn(mockNewMediaSession);
+        when(mockConference.isSameCall(MtcCall.getConference(mMockMtcCall))).thenReturn(true);
+
+        // Trigger onCallMergeStarted
+        ((ImsCallSessionImpl.MtcConferenceListenerProxy) listener).onCallMergeStarted(
+                mockConference, mockNewConf, mockCallInfo, mockMediaInfo, mockSuppInfo);
+        processAllMessages();
+
+        // Verify that createMediaQualityReporter was called on registry
+        verify(mockRegistry).createMediaQualityReporter("conf_call_id");
+        // Verify that setMediaQualityReporter was called on the new MtcMediaSession
+        verify(mockNewMediaSession).setMediaQualityReporter(mockReporter);
+
+        // Clean up static mock
+        restoreInstance(ImsServiceRegistry.class, "sImsServiceRegistrys", null);
     }
 
     private TestImsCallSessionImpl createImsCallSession(String callId, boolean isMo) {

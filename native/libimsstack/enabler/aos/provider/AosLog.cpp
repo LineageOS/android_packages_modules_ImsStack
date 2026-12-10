@@ -89,6 +89,15 @@ PUBLIC GLOBAL const IMS_CHAR* AosLog::AppMessageToString(IN IMS_UINT32 nType)
         case ApplicationLog::MSG_SCSCF_RESTORATION:
             return "MSG_SCSCF_RESTORATION";
 
+        case ApplicationLog::MSG_PLMN_BLOCK_WITH_TIMEOUT:
+            return "MSG_PLMN_BLOCK_WITH_TIMEOUT";
+
+        case ApplicationLog::MSG_RETRY_COUNT_INCREASE:
+            return "MSG_RETRY_COUNT_INCREASE";
+
+        case ApplicationLog::MSG_CONNECTION_REQUEST:
+            return "MSG_CONNECTION_REQUEST";
+
         case ApplicationLog::MSG_OTHERS:
             return "MSG_OTHERS";
 
@@ -238,6 +247,9 @@ PUBLIC GLOBAL const IMS_CHAR* AosLog::AppTimerToString(IN IMS_UINT32 nType)
 
         case ApplicationLog::TIMER_RAT_BLOCK:
             return "TIMER_RAT_BLOCK";
+
+        case ApplicationLog::TIMER_FORCE_DEREG:
+            return "TIMER_FORCE_DEREG";
 
         default:
             return "__INVALID__";
@@ -532,6 +544,8 @@ PUBLIC GLOBAL const IMS_CHAR* AosLog::RegReasonForResultToString(IN IMS_UINT32 n
             return "FAILURE_USIM_AUTHENTICATION";
         case RegistrationLog::REASON_FAILURE_TERMINATED:
             return "FAILURE_TERMINATED";
+        case RegistrationLog::REASON_FAILURE_NETWORK_TERMINATED:
+            return "FAILURE_NETWORK_TERMINATED";
         case RegistrationLog::REASON_FAILURE_INTERNAL:
             return "FAILURE_INTERNAL";
         case RegistrationLog::REASON_FAILURE_BANNDED:

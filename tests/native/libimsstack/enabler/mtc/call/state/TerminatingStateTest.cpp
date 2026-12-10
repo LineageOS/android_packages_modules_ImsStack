@@ -16,9 +16,11 @@
 
 #include "CallReasonInfo.h"
 #include "CarrierConfig.h"
+#include "IMtcService.h"
 #include "INetworkWatcher.h"
 #include "ISession.h"
 #include "MockIMessage.h"
+#include "MockIMtcService.h"
 #include "MockISession.h"
 #include "call/IMtcCall.h"
 #include "call/MockIMtcCallContext.h"
@@ -59,6 +61,7 @@ public:
     }
 
     MockIMtcCallContext objCallContext;
+    MockIMtcService objMtcService;
     MockICallStateProxy objStateProxy;
     MockMtcConfigurationProxy objConfigurationProxy;
     MockIMtcUiNotifier objUiNotifier;
@@ -76,6 +79,7 @@ public:
 protected:
     virtual void SetUp() override
     {
+        ON_CALL(objCallContext, GetService).WillByDefault(ReturnRef(objMtcService));
         ON_CALL(objCallContext, GetCallStateProxy).WillByDefault(ReturnRef(objStateProxy));
         ON_CALL(objCallContext, GetConfigurationProxy)
                 .WillByDefault(ReturnRef(objConfigurationProxy));
@@ -84,7 +88,10 @@ protected:
         ON_CALL(objCallContext, GetTimer).WillByDefault(ReturnRef(objTimerWrapper));
         ON_CALL(objCallContext, GetCallInfo).WillByDefault(ReturnRef(objCallInfo));
         ON_CALL(objCallContext, GetSession()).WillByDefault(Return(&objMtcSession));
+        ON_CALL(objMtcService, GetRatType())
+                .WillByDefault(Return(INetworkWatcher::RADIOTECH_TYPE_LTE));
         ON_CALL(objMtcSession, GetISession).WillByDefault(ReturnRef(objSession));
+        ON_CALL(objMtcService, GetServiceType).WillByDefault(Return(ServiceType::NORMAL));
         ON_CALL(objSession, GetState).WillByDefault(Return(ISession::STATE_TERMINATING));
         ON_CALL(objSession, GetPreviousResponse(IMessage::SESSION_START))
                 .WillByDefault(Return(&objMessage));
@@ -110,7 +117,8 @@ TEST_F(TerminatingStateTest, OnEnterInvokesNotifyCallSessionReleasedIfSessionIsA
 {
     ON_CALL(objSession, GetState).WillByDefault(Return(ISession::STATE_TERMINATED));
 
-    EXPECT_CALL(objStateProxy, NotifyCallSessionReleased(ANY_CALL_KEY, IMS_FALSE, IMS_FALSE));
+    EXPECT_CALL(objStateProxy,
+            NotifyCallSessionReleased(ANY_CALL_KEY, IMS_FALSE, IMS_FALSE, ServiceType::NORMAL));
 
     objTerminatingState.OnEnter();
 }
@@ -186,24 +194,29 @@ TEST_F(TerminatingStateTest, NotifyCallSessionReleasedIsInvokedOnlyOnce)
 {
     ON_CALL(objSession, GetState).WillByDefault(Return(ISession::STATE_TERMINATED));
 
-    EXPECT_CALL(objStateProxy, NotifyCallSessionReleased(ANY_CALL_KEY, IMS_FALSE, IMS_FALSE));
+    EXPECT_CALL(objStateProxy,
+            NotifyCallSessionReleased(ANY_CALL_KEY, IMS_FALSE, IMS_FALSE, ServiceType::NORMAL));
 
     objTerminatingState.OnEnter();
 
-    EXPECT_CALL(objStateProxy, NotifyCallSessionReleased(ANY_CALL_KEY, IMS_FALSE, IMS_FALSE))
+    EXPECT_CALL(objStateProxy,
+            NotifyCallSessionReleased(ANY_CALL_KEY, IMS_FALSE, IMS_FALSE, ServiceType::NORMAL))
             .Times(0);
     objTerminatingState.OnEnter();
 }
 
 TEST_F(TerminatingStateTest, DestructorNotifyCallSessionReleased)
 {
-    EXPECT_CALL(objStateProxy, NotifyCallSessionReleased(ANY_CALL_KEY, IMS_FALSE, IMS_FALSE));
+    EXPECT_CALL(objStateProxy,
+            NotifyCallSessionReleased(ANY_CALL_KEY, IMS_FALSE, IMS_FALSE, ServiceType::NORMAL));
 }
 
 TEST_F(TerminatingStateTest, SessionStartFailedInvokesNotifyCallSessionReleased)
 {
     objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
-    EXPECT_CALL(objStateProxy, NotifyCallSessionReleased(ANY_CALL_KEY, IMS_TRUE, IMS_FALSE));
+    ON_CALL(objMtcService, GetServiceType).WillByDefault(Return(ServiceType::EMERGENCY));
+    EXPECT_CALL(objStateProxy,
+            NotifyCallSessionReleased(ANY_CALL_KEY, IMS_TRUE, IMS_FALSE, ServiceType::EMERGENCY));
     EXPECT_CALL(objUiNotifier, OnCallSessionReleased);
 
     objTerminatingState.SessionStartFailed(&objSession);
@@ -213,7 +226,9 @@ TEST_F(TerminatingStateTest, SessionStartFailedInvokesNotifyCallSessionReleased)
 TEST_F(TerminatingStateTest, SessionTerminatedInvokesNotifyCallSessionReleased)
 {
     objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
-    EXPECT_CALL(objStateProxy, NotifyCallSessionReleased(ANY_CALL_KEY, IMS_TRUE, IMS_FALSE));
+    ON_CALL(objMtcService, GetServiceType).WillByDefault(Return(ServiceType::EMERGENCY));
+    EXPECT_CALL(objStateProxy,
+            NotifyCallSessionReleased(ANY_CALL_KEY, IMS_TRUE, IMS_FALSE, ServiceType::EMERGENCY));
     EXPECT_CALL(objUiNotifier, OnCallSessionReleased);
 
     objTerminatingState.SessionTerminated(&objSession);
@@ -223,7 +238,9 @@ TEST_F(TerminatingStateTest, SessionTerminatedInvokesNotifyCallSessionReleased)
 TEST_F(TerminatingStateTest, OnTimerExpiredInvokesNotifyCallSessionReleased)
 {
     objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
-    EXPECT_CALL(objStateProxy, NotifyCallSessionReleased(ANY_CALL_KEY, IMS_TRUE, IMS_FALSE));
+    ON_CALL(objMtcService, GetServiceType).WillByDefault(Return(ServiceType::EMERGENCY));
+    EXPECT_CALL(objStateProxy,
+            NotifyCallSessionReleased(ANY_CALL_KEY, IMS_TRUE, IMS_FALSE, ServiceType::EMERGENCY));
     EXPECT_CALL(objUiNotifier, OnCallSessionReleased);
 
     objTerminatingState.OnTimerExpired(MtcCallState::TimerType::TIMER_E911_WAIT_SESSION_RELEASED);
@@ -244,6 +261,24 @@ TEST_F(TerminatingStateTest, OnEnterInvokesOnTerminatedBeforeCreatingSession)
 
     ON_CALL(objCallContext, GetSession()).WillByDefault(Return(IMS_NULL));
     EXPECT_CALL(objMtcRadioChecker, OnTerminatedBeforeCreatingSession(_)).Times(1);
+
+    objTerminatingState.OnEnter();
+}
+
+TEST_F(TerminatingStateTest, OnEnterCachesCurrentRat)
+{
+    const IMS_SINT32 eRatType = INetworkWatcher::RADIOTECH_TYPE_NR;
+    EXPECT_CALL(objMtcService, GetRatType()).WillOnce(Return(eRatType));
+    EXPECT_CALL(objCallContext, SetRatAtTermination(eRatType)).Times(1);
+
+    objTerminatingState.OnEnter();
+}
+
+TEST_F(TerminatingStateTest, OnEnterCachesCurrentRatWhenInvalid)
+{
+    const IMS_SINT32 eRatType = INetworkWatcher::RADIOTECH_TYPE_INVALID;
+    EXPECT_CALL(objMtcService, GetRatType()).WillOnce(Return(eRatType));
+    EXPECT_CALL(objCallContext, SetRatAtTermination(eRatType)).Times(1);
 
     objTerminatingState.OnEnter();
 }

@@ -43,22 +43,31 @@ import java.util.function.Predicate;
 /**
  * Provides utilities and assertions for call tests that use {@link ImsCallSessionWrapper}.
  */
-public class TestCall extends ServerFailureHandler {
+public class TestCall implements ServerFailureHandler.ServerFailureListener {
     private static final int TIMEOUT_DEFAULT_MS = 10000;
 
     private final @NonNull ImsMmTelFeatureWrapper mMmTelFeature;
     private final @NonNull CallSessionListener mCallSessionListener = new CallSessionListener();
     private final @NonNull IncomingCallListener mIncomingCallListener = new IncomingCallListener();
 
-    private @Nullable ImsCallSessionWrapper mCallSession = null;
+    private volatile @Nullable ImsCallSessionWrapper mCallSession = null;
+    private volatile @Nullable String mFailureDetail = null;
 
     private @NonNull CallEvent<?, ?, ?> mExpectedEvent = new CallEvent<>(CallEvent.Type.NONE);
     private final @NonNull EnumMap<CallEvent.Type, CallEvent.EventRecord> mEventRecords =
             new EnumMap<>(CallEvent.Type.class);
     private SingleLatch mLatch = null;
 
-    public TestCall(@NonNull ImsMmTelFeatureWrapper mmTelFeature) {
+
+    // Suppress this-escape warning: registering 'this' listener in the constructor is safe
+    // as TestCall has no subclass initialization dependencies.
+    @SuppressWarnings("this-escape")
+    public TestCall(@NonNull ImsMmTelFeatureWrapper mmTelFeature,
+            @Nullable ServerFailureHandler failureHandler) {
         mMmTelFeature = mmTelFeature;
+        if (failureHandler != null) {
+            failureHandler.registerListener(this);
+        }
     }
 
     /** Triggers {@link ImsCallSessionWrapper#start}. */
@@ -68,6 +77,17 @@ public class TestCall extends ServerFailureHandler {
         if (extras != null) {
             profile.getCallExtras().putAll(extras);
         }
+        mCallSession = mMmTelFeature.createCallSession(profile, mCallSessionListener);
+        if (mCallSession == null) {
+            fail("Failed to create call session");
+            return;
+        }
+
+        mCallSession.start(callee, profile);
+    }
+
+    /** Triggers {@link ImsCallSessionWrapper#start} with custom {@link ImsCallProfile}. */
+    public void start(@NonNull String callee, @NonNull ImsCallProfile profile) {
         mCallSession = mMmTelFeature.createCallSession(profile, mCallSessionListener);
         if (mCallSession == null) {
             fail("Failed to create call session");
@@ -211,7 +231,8 @@ public class TestCall extends ServerFailureHandler {
     }
 
     @Override
-    protected void handleServerFailure() {
+    public synchronized void onServerFailure(@Nullable String failureDetail) {
+        mFailureDetail = failureDetail;
         if (mLatch != null) {
             mLatch.countDown();
             mLatch = null;
@@ -223,7 +244,7 @@ public class TestCall extends ServerFailureHandler {
      * parameters match with the expected.
      */
     @SuppressWarnings("unchecked") // It verifies that the event type matches.
-    private <T1, T2, T3> void onCallEventReceived(
+    private synchronized <T1, T2, T3> void onCallEventReceived(
             @NonNull CallEvent.Type eventType, @NonNull CallEvent.EventRecord record) {
         if (eventType == CallEvent.Type.NONE) {
             Log.e(this, "Invalid event type NONE");
@@ -244,7 +265,7 @@ public class TestCall extends ServerFailureHandler {
         }
     }
 
-    private void resetExpectation() {
+    private synchronized void resetExpectation() {
         this.mExpectedEvent = new CallEvent<>(CallEvent.Type.NONE);
         this.mEventRecords.clear();
     }
@@ -316,6 +337,12 @@ public class TestCall extends ServerFailureHandler {
         }
 
         @Override
+        public void holdReceived(@NonNull Predicate<ImsCallProfile> profileMatcher) {
+            waitFor(new CallEvent<ImsCallProfile, Void, Void>(
+                    CallEvent.Type.SESSION_HOLD_RECEIVED, profileMatcher));
+        }
+
+        @Override
         public void resumed(@NonNull Predicate<ImsCallProfile> profileMatcher) {
             waitFor(new CallEvent<ImsCallProfile, Void, Void>(
                     CallEvent.Type.SESSION_RESUMED, profileMatcher));
@@ -325,6 +352,12 @@ public class TestCall extends ServerFailureHandler {
         public void resumeFailed(@NonNull Predicate<ImsReasonInfo> reasonMatcher) {
             waitFor(new CallEvent<ImsReasonInfo, Void, Void>(
                     CallEvent.Type.SESSION_RESUME_FAILED, reasonMatcher));
+        }
+
+        @Override
+        public void resumeReceived(@NonNull Predicate<ImsCallProfile> profileMatcher) {
+            waitFor(new CallEvent<ImsCallProfile, Void, Void>(
+                    CallEvent.Type.SESSION_RESUME_RECEIVED, profileMatcher));
         }
 
         @Override
@@ -415,15 +448,27 @@ public class TestCall extends ServerFailureHandler {
         }
 
         private void waitFor(@NonNull CallEvent<?, ?, ?> event) {
-            mExpectedEvent = event;
-
-            mLatch = new SingleLatch(event.toString());
-            if (isExpectToBeTriggered()) {
-                mLatch.await(mWaitingTimeInMillis);
-            } else {
-                mLatch.awaitTimeout(mWaitingTimeInMillis);
+            SingleLatch latch = new SingleLatch(event.toString());
+            synchronized (TestCall.this) {
+                mExpectedEvent = event;
+                mLatch = latch;
+                if (mFailureDetail != null) {
+                    mLatch = null;
+                    fail(mFailureDetail);
+                }
             }
-            mLatch = null;
+
+            if (isExpectToBeTriggered()) {
+                latch.await(mWaitingTimeInMillis);
+            } else {
+                latch.awaitTimeout(mWaitingTimeInMillis);
+            }
+
+            synchronized (TestCall.this) {
+                if (mLatch == latch) {
+                    mLatch = null;
+                }
+            }
 
             if (mFailureDetail != null) {
                 fail(mFailureDetail);  // Failure from the test server
@@ -479,6 +524,12 @@ public class TestCall extends ServerFailureHandler {
         }
 
         @Override
+        public void holdReceived(@NonNull Predicate<ImsCallProfile> profileMatcher) {
+            assertTriggered(CallEvent.Type.SESSION_HOLD_RECEIVED,
+                    (record) -> profileMatcher.test((ImsCallProfile) record.param1));
+        }
+
+        @Override
         public void resumed(@NonNull Predicate<ImsCallProfile> profileMatcher) {
             assertTriggered(CallEvent.Type.SESSION_RESUMED,
                     (record) -> profileMatcher.test((ImsCallProfile) record.param1));
@@ -488,6 +539,12 @@ public class TestCall extends ServerFailureHandler {
         public void resumeFailed(@NonNull Predicate<ImsReasonInfo> reasonMatcher) {
             assertTriggered(CallEvent.Type.SESSION_RESUME_FAILED,
                     (record) -> reasonMatcher.test((ImsReasonInfo) record.param1));
+        }
+
+        @Override
+        public void resumeReceived(@NonNull Predicate<ImsCallProfile> profileMatcher) {
+            assertTriggered(CallEvent.Type.SESSION_RESUME_RECEIVED,
+                    (record) -> profileMatcher.test((ImsCallProfile) record.param1));
         }
 
         @Override
@@ -593,7 +650,10 @@ public class TestCall extends ServerFailureHandler {
         private void assertTriggered(
                 @NonNull CallEvent.Type eventType,
                 @NonNull Predicate<CallEvent.EventRecord> parameterPredicate) {
-            final @Nullable CallEvent.EventRecord record = mEventRecords.get(eventType);
+            final @Nullable CallEvent.EventRecord record;
+            synchronized (TestCall.this) {
+                record = mEventRecords.get(eventType);
+            }
 
             if (isExpectToBeTriggered()) {
                 if (record == null) {
@@ -673,6 +733,13 @@ public class TestCall extends ServerFailureHandler {
         }
 
         @Override
+        public void callSessionHoldReceived(ImsCallProfile profile) {
+            Log.d(TestCall.this, "Received callSessionHoldReceived - profile: " + profile);
+            onCallEventReceived(
+                    CallEvent.Type.SESSION_HOLD_RECEIVED, new CallEvent.EventRecord(profile));
+        }
+
+        @Override
         public void callSessionResumed(ImsCallProfile profile) {
             Log.d(TestCall.this, "Received callSessionResumed - profile: " + profile);
             onCallEventReceived(CallEvent.Type.SESSION_RESUMED, new CallEvent.EventRecord(profile));
@@ -683,6 +750,13 @@ public class TestCall extends ServerFailureHandler {
             Log.d(TestCall.this, "Received callSessionResumeFailed - reason: " + reasonInfo);
             onCallEventReceived(CallEvent.Type.SESSION_RESUME_FAILED,
                     new CallEvent.EventRecord(reasonInfo));
+        }
+
+        @Override
+        public void callSessionResumeReceived(ImsCallProfile profile) {
+            Log.d(TestCall.this, "Received callSessionResumeReceived - profile: " + profile);
+            onCallEventReceived(
+                    CallEvent.Type.SESSION_RESUME_RECEIVED, new CallEvent.EventRecord(profile));
         }
 
         @Override

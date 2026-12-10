@@ -37,6 +37,8 @@ import android.telephony.imsmedia.MediaQualityThreshold;
 import android.telephony.imsmedia.RtpReceptionStats;
 import android.util.Pair;
 
+import androidx.annotation.VisibleForTesting;
+
 import com.android.imsstack.core.agents.AgentFactory;
 import com.android.imsstack.core.agents.ConfigInterface;
 import com.android.imsstack.core.agents.QosAgent;
@@ -44,8 +46,9 @@ import com.android.imsstack.core.agents.QosAgent.ImsQosCallback;
 import com.android.imsstack.core.config.CarrierConfig;
 import com.android.imsstack.enabler.IBaseContext;
 import com.android.imsstack.enabler.mtc.IMtcMediaInterface;
+import com.android.imsstack.internal.imsservice.ImsServiceRegistry;
+import com.android.imsstack.internal.imsservice.MmTelMediaRegistry;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -122,6 +125,7 @@ public class AudioSessionHandler extends MediaState {
         mAudioSessionCallback = new AudioSessionCallbackProxy();
         mAudioMessageHandler = new AudioMessageHandler(mMediaManager.getMediaLooper());
         mMediaConfig = new MediaConfig();
+        initializeMediaThresholdFromRegistry();
         createQosAgent(mContext.getSlotId());
         mAnbrEnabled = false;
         mDtmfToneGenerator = new DtmfToneGenerator(mContext);
@@ -139,6 +143,7 @@ public class AudioSessionHandler extends MediaState {
         mAudioSessionCallbackHandler = audioCallbackHandler;
         mAudioSession = audioSession;
         mMediaConfig = mediaConfig;
+        initializeMediaThresholdFromRegistry();
         mAudioQosAgent = audioQosAgent;
         mAudioSessionCallback = new AudioSessionCallbackProxy();
         mAudioMessageHandler = new AudioMessageHandler(looper);
@@ -960,6 +965,21 @@ public class AudioSessionHandler extends MediaState {
 
     private void handleAudioSetMediaQualityThreshold(
             MediaQualityThreshold mediaThreshold, Boolean needFwkTimer) {
+        // Sync with registry to get the latest framework thresholds before merging with
+        // native values
+        MediaThreshold frameworkThreshold = null;
+        if (mAudioSessionCallbackHandler != null) {
+            frameworkThreshold =
+                    mAudioSessionCallbackHandler.getMediaThreshold(
+                            ImsMediaSession.SESSION_TYPE_AUDIO);
+        }
+
+        if (frameworkThreshold == null) {
+            initializeMediaThresholdFromRegistry();
+        } else {
+            mMediaConfig.updateMediaQualityThreshold(frameworkThreshold);
+        }
+
         mMediaConfig.updateMediaQualityThreshold(mediaThreshold, needFwkTimer);
         setAudioQualityThreshold();
     }
@@ -980,6 +1000,21 @@ public class AudioSessionHandler extends MediaState {
     private void handleAudioSendHeaderExtension(List<RtpHeaderExtension> extensions) {
         if (mAudioSession != null) {
             mAudioSession.sendHeaderExtension(extensions);
+        }
+    }
+
+    private void initializeMediaThresholdFromRegistry() {
+        if (mMediaConfig == null || mContext == null) {
+            return;
+        }
+
+        MmTelMediaRegistry registry =
+                ImsServiceRegistry.getInstance(mContext.getSlotId()).getMmTelMediaRegistry();
+        MediaThreshold frameworkThreshold =
+                registry.getMediaThreshold(
+                        android.telephony.ims.MediaQualityStatus.MEDIA_SESSION_TYPE_AUDIO);
+        if (frameworkThreshold != null) {
+            mMediaConfig.updateMediaQualityThreshold(frameworkThreshold);
         }
     }
 
@@ -1017,9 +1052,15 @@ public class AudioSessionHandler extends MediaState {
 
         if (mAudioSessionCallbackHandler != null) {
             mAudioSessionCallbackHandler.openSessionResponse(result);
-            mMediaConfig.updateMediaQualityThreshold(
+            // Pull from callback handler first (maintains existing test coverage)
+            MediaThreshold frameworkThreshold =
                     mAudioSessionCallbackHandler.getMediaThreshold(
-                            ImsMediaSession.SESSION_TYPE_AUDIO));
+                            ImsMediaSession.SESSION_TYPE_AUDIO);
+            if (frameworkThreshold == null) {
+                initializeMediaThresholdFromRegistry();
+            } else {
+                mMediaConfig.updateMediaQualityThreshold(frameworkThreshold);
+            }
         }
     }
 
@@ -1043,6 +1084,15 @@ public class AudioSessionHandler extends MediaState {
     }
 
     private void handleModifySessionResponse(final AudioConfig audioConfig, final int result) {
+        if (result != ImsMediaSession.RESULT_SUCCESS && mMediaConfig.getRtpConfig() != null) {
+            int latestAccessNetwork = mMediaConfig.getRtpConfig().getAccessNetwork();
+            if (audioConfig.getAccessNetwork() != latestAccessNetwork) {
+                ImsLog.i("Cancelling obsolete modifySession response for accessNetwork: "
+                        + audioConfig.getAccessNetwork()
+                        + " (latest is " + latestAccessNetwork + ")");
+                return;
+            }
+        }
         if (mAudioSessionCallbackHandler != null) {
             mAudioSessionCallbackHandler.modifySessionResponse(audioConfig, result);
         }

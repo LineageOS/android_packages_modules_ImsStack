@@ -108,6 +108,7 @@ protected:
 
     void ResetBlock(IN BLOCK_REASON nReason);
     void NotifyDeregistered(IN AosReasonCode eReason);
+    void NotifyDeregisteredForWlan(IN AosReasonCode eReason);
     void NotifyDeregistering();
     void AddRatBlock();
     void ClearRatBlocks();
@@ -118,7 +119,7 @@ protected:
     IMS_BOOL IsEmergency() const;
     IMS_BOOL IsStateMessage(IN IMS_UINT32 nMsg) const;
     IMS_BOOL IsNotReady();
-    IMS_BOOL IsEqualOrLessState(IN IMS_UINT32 nState);
+    IMS_BOOL IsEqualOrLessState(IN IMS_UINT32 nState) const;
     IMS_BOOL IsRegRecoveryHeld() const;
     IMS_BOOL IsImsCall() const;
     IMS_BOOL IsPublished() const;
@@ -132,9 +133,13 @@ protected:
     IMS_BOOL IsBlockRat(IN IMS_UINT32 nRat) const;
     IMS_BOOL IsReasonBlockedForImsEstablishmentTimer() const;
     IMS_BOOL IsImsEstablishmentTimerStopRequired() const;
+    IMS_BOOL IsImsEstablishmentTimerStopRequiredForWlan() const;
     IMS_BOOL IsPdnDeactivationRequired() const;
+    IMS_BOOL IsRegStopRequiredInWifi() const;
+    IMS_BOOL IsPlmnBlockForWlanRequired() const;
 
     IMS_SINT32 GetImsEstablishmentTime() const;
+    IMS_SINT32 GetImsEstablishmentTimeForWlan() const;
 
     // Create
     virtual void CreateAosCondition();
@@ -175,6 +180,7 @@ protected:
     virtual void ProcessRegStop(IN IMSMSG& objMsg);
     virtual void ProcessRegReconfig(IN IMSMSG& objMsg);
     virtual void ProcessRegRecovery(IN IMSMSG& objMsg);
+    virtual void ProcessConnectionRequest(IN IMSMSG& objMsg);
     virtual void ProcessIpcanChanged(IN IMSMSG& objMsg);
     virtual void ProcessDestroy(IN IMSMSG& objMsg);
     virtual void ProcessImsEstablishmentControl(IN IMSMSG& objMsg);
@@ -234,6 +240,7 @@ protected:
     virtual void ProcessRegForbiddenInWifi();
     virtual void ProcessRegUsimAuthenticationFailed();
     virtual void ProcessRegTerminated();
+    virtual void ProcessRegNetworkTerminated();
     virtual void ProcessPingCommand();
     virtual void ProcessRegTerminating();
     virtual void ProcessPdnDisconnect();
@@ -243,6 +250,7 @@ protected:
     virtual void ProcessAppConnectedTimerExpired();
     virtual void ProcessAppTerminatedTimerExpired();
     virtual void ProcessReconfigTimerExpired();
+    virtual void ProcessForceDeregTimerExpired();
     virtual void ProcessRegBlockedTimerExpired();
     virtual void ProcessRegStopTimerExpired();
     virtual void ProcessPdnBlockedTimerExpired();
@@ -252,6 +260,8 @@ protected:
     virtual void ProcessPdnBlockWithTime();
 
     virtual void ProcessImsEstablishmentStart();
+    virtual void ProcessImsEstablishmentStartForWlan();
+
     virtual void ProcessPlmnBlock(IN AosReasonCode eReason);
 
     // Report to Handle
@@ -320,6 +330,7 @@ public:
     static const IMS_UINT32 RECONFIG_GUARD_TIME_MILLIS = 1000;
     static const IMS_UINT32 REG_STOP_WAITING_TIME_MILLIS = 1000;
     static const IMS_UINT32 APP_START_WAITING_TIME_MILLIS = 4000;
+    static const IMS_UINT32 FORCE_DEREG_WAITING_TIME_MILLIS = 3000;
     static const IMS_UINT32 DELAY_STOPPING_PDN_TO_KEEP_SESSION_TIME_SECONDS = 2;
     static const IMS_UINT32 UNEXPECTED_ERROR_APP_START_WAITING_TIME_MILLIS = 10000;
     static const IMS_UINT32 PLMN_BLOCK_PDN_STOP_WAITING_TIME_SECONDS = 5;
@@ -356,7 +367,8 @@ protected:
         MSG_SCSCF_RESTORATION,
         MSG_PLMN_BLOCK_WITH_TIMEOUT,
         MSG_RETRY_COUNT_INCREASE,
-        MSG_OTHERS
+        MSG_CONNECTION_REQUEST,
+        MSG_OTHERS,
     };
 
     // INTMSG CONNECTION wParam
@@ -396,7 +408,8 @@ protected:
         TIMER_APP_TERMINATED,
         TIMER_PDN_BLOCKED,
         TIMER_IMS_ESTABLISHMENT,
-        TIMER_RAT_BLOCK
+        TIMER_RAT_BLOCK,
+        TIMER_FORCE_DEREG
     };
 
     enum
@@ -444,6 +457,7 @@ protected:
     ITimer* m_piPdnBlockedTimer;
     ITimer* m_piImsEstablishmentTimer;
     ITimer* m_piRatBlockTimer;
+    ITimer* m_piForceDeregTimer;
 
     AString m_strAppId;
     IMS_UINT32 m_nAppType;
@@ -470,6 +484,7 @@ protected:
     IMS_BOOL m_bDataRoaming;
     IMS_BOOL m_bPdnDeactivationRequired;
     IMS_BOOL m_bClearIpsecBlockOnPdnDisconnect;
+    IMS_BOOL m_bPdnConnectingForWlan;
 
     AString m_strTag;
 };

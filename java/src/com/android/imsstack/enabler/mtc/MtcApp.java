@@ -23,6 +23,7 @@ import android.os.Parcel;
 import android.telephony.emergency.EmergencyNumber.EmergencyCallRouting;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.VisibleForTesting;
 
 import com.android.imsstack.core.agents.NativeStateInterface;
 import com.android.imsstack.enabler.IBaseContext;
@@ -34,7 +35,6 @@ import com.android.imsstack.jni.JniImsListener;
 import com.android.imsstack.jni.JniObjectId;
 import com.android.imsstack.util.ImsLog;
 import com.android.imsstack.util.IndentingPrintWriter;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.io.Closeable;
 
@@ -94,8 +94,7 @@ public class MtcApp implements Closeable {
     private MtcJniProxy mMtcJniProxy;
     protected MmtelFeatureListener mMmtelFeatureListener = null;
     private NativeStateInterface.Listener mNativeStateListener;
-    private long mPreIncomingNativeCallId = 0;
-    private long mIncomingCallKey = 0;
+
 
     public MtcApp(IBaseContext context) {
         mContext = context;
@@ -173,9 +172,6 @@ public class MtcApp implements Closeable {
             }
             mNativeStateListener = null;
         }
-
-        mPreIncomingNativeCallId = 0;
-        mIncomingCallKey = 0;
     }
 
     public IMtcCallManager getCallManager() {
@@ -277,16 +273,6 @@ public class MtcApp implements Closeable {
         }
 
         return call;
-    }
-
-    /**
-     * Clears information related to a incoming call.
-     */
-    public void onIncomingCallTaken(MtcCall mtcCall) {
-        if (mPreIncomingNativeCallId == mtcCall.getNativeCallId()) {
-            mPreIncomingNativeCallId = 0;
-            mIncomingCallKey = 0;
-        }
     }
 
     public void setCallListener(MtcApp.CallListener listener) {
@@ -506,32 +492,29 @@ public class MtcApp implements Closeable {
             if (msg == IUMtcService.PRE_INCOMING_CALL) {
                 long nativeCallKey = parcel.readLong();
 
-                if (mIncomingCallKey != 0 && mIncomingCallKey != nativeCallKey) {
+                if (mCM.hasDifferentPendingCall(nativeCallKey)) {
                     loge("Only one incoming call can be processed at a time");
                     return;
                 }
-
-                mIncomingCallKey = nativeCallKey;
 
                 MtcCall call = createMtcCallAndAttach(0, parcel.readString());
                 call.attach(nativeCallKey);
 
                 if (mCallListener != null) {
-                    mPreIncomingNativeCallId = call.getNativeCallId();
-                    mCallListener.onPreIncomingCallReceived(MtcApp.this, mPreIncomingNativeCallId);
+                    mCallListener.onPreIncomingCallReceived(
+                            MtcApp.this, call.getNativeCallId());
                 } else {
                     rejectAndCloseCall(call);
                 }
             } else if (msg == IUMtcService.AUTO_REJECTED_CALL) {
                 long nativeCallKey = parcel.readLong();
 
-                MtcCall call;
-                if (mIncomingCallKey == nativeCallKey) {
+                MtcCall call = (MtcCall) mCM.getPendingCallByKey(nativeCallKey);
+                if (call != null) {
                     // PRE_INCOMING_CALL and AUTO_REJECTED_CALL for a same incoming call.
                     parcel.readString();
-                    call = getPendingCall(mPreIncomingNativeCallId);
                 } else {
-                    // only AUTO_REJECTED_CALL for a differencet incoming call.
+                    // only AUTO_REJECTED_CALL for a different incoming call.
                     call = createMtcCallAndAttach(0, parcel.readString());
                     call.attach(nativeCallKey);
 

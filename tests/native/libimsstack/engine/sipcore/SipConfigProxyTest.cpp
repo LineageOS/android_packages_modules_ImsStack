@@ -95,12 +95,15 @@ TEST_F(SipConfigProxyTest, GetAndIsConfiguredMethods)
     EXPECT_FALSE(
             SipConfigProxy::IsSipInstanceParamRequiredInContactForNonRegisterRequest(IMS_SLOT_0));
     EXPECT_FALSE(SipConfigProxy::IsUdpTransportParameterIgnoredForOutgoingRequest(IMS_SLOT_0));
+    EXPECT_FALSE(SipConfigProxy::IsImplicitRouteUsedForOutgoingRequest(IMS_SLOT_0));
     EXPECT_FALSE(SipConfigProxy::IsSessionIdHeaderSupported(IMS_SLOT_0));
     EXPECT_EQ(
             SipConfigProxy::GetHideMacInPaniHeaderPolicy(IMS_SLOT_0), ISipConfig::HIDE_MAC_IN_PANI);
     EXPECT_FALSE(SipConfigProxy::IsLocalTimezoneParameterSupportedInPaniHeader(IMS_SLOT_0));
+    EXPECT_FALSE(SipConfigProxy::IsTransportParameterIgnoredForContactUriComparison(IMS_SLOT_0));
+    EXPECT_TRUE(SipConfigProxy::ShouldAddContentLengthForSdpInMultipartBody(IMS_SLOT_0));
 
-    EXPECT_EQ(SipConfigProxy::GetTimerValue100Trying(IMS_SLOT_0), 200);
+    EXPECT_EQ(SipConfigProxy::GetTimerValue100Trying(IMS_SLOT_0), 0);
     EXPECT_EQ(SipConfigProxy::GetTimerValueT1(IMS_SLOT_0), 2000);
     EXPECT_EQ(SipConfigProxy::GetTimerValueT2(IMS_SLOT_0), 16000);
 
@@ -281,6 +284,7 @@ TEST_F(SipConfigProxyTest, GetAndIsConfiguredMethods)
             IMS_SLOT_0, &objSipProfile));
     EXPECT_TRUE(SipConfigProxy::IsUdpTransportParameterIgnoredForOutgoingRequest(
             IMS_SLOT_0, &objSipProfile));
+    EXPECT_TRUE(SipConfigProxy::IsImplicitRouteUsedForOutgoingRequest(IMS_SLOT_0, &objSipProfile));
     EXPECT_TRUE(SipConfigProxy::IsSessionIdHeaderSupported(IMS_SLOT_0, &objSipProfile));
     EXPECT_EQ(SipConfigProxy::GetHideMacInPaniHeaderPolicy(IMS_SLOT_0, &objSipProfile),
             ISipConfig::HIDE_MAC_IN_PANI);

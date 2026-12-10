@@ -44,7 +44,7 @@
 #include "SubscriberState.h"
 #include "base/Ims.h"
 #include "base/ImsError.h"
-#include "util/DialogMethodManager.h"
+#include "util/IDialogMethodManager.h"
 // NOTIFY_REQUEST_HANDLING_AFTER_DE_REG
 #include "util/ISipConnectionNotifierManager.h"
 #include "util/UserAgentHeader.h"
@@ -112,7 +112,12 @@ PUBLIC VIRTUAL RegSubscription::~RegSubscription()
     ImsCoreContext::GetInstance()->GetRegInfoManager()->DestroyRegInfo(m_objRegKey);
     m_objRegKey.Invalidate();
 
-    DialogMethodManager::GetInstance()->RemoveMethod(GetName());
+    IDialogMethodManager* piDmm =
+            ImsCoreContext::GetInstance()->GetDialogMethodManager(GetSlotId());
+    if (piDmm != IMS_NULL)
+    {
+        piDmm->RemoveMethod(GetName());
+    }
 
     if (m_pRefreshHelper != IMS_NULL)
     {
@@ -192,7 +197,12 @@ PUBLIC VIRTUAL void RegSubscription::DestroyEx()
     ImsCoreContext::GetInstance()->GetRegInfoManager()->DestroyRegInfo(m_objRegKey);
     m_objRegKey.Invalidate();
 
-    DialogMethodManager::GetInstance()->RemoveMethod(GetName());
+    IDialogMethodManager* piDmm =
+            ImsCoreContext::GetInstance()->GetDialogMethodManager(GetSlotId());
+    if (piDmm != IMS_NULL)
+    {
+        piDmm->RemoveMethod(GetName());
+    }
 
     // NOTIFY_REQUEST_HANDLING_AFTER_DE_REG
     ImsCoreContext::GetInstance()->GetSipConnectionNotifierManager()->ReleaseConnectionNotifier(
@@ -579,7 +589,12 @@ PRIVATE VIRTUAL IMS_BOOL RegSubscription::InitInstance()
         }
     }
 
-    DialogMethodManager::GetInstance()->AddMethod(GetName(), this);
+    IDialogMethodManager* piDmm =
+            ImsCoreContext::GetInstance()->GetDialogMethodManager(GetSlotId());
+    if (piDmm != IMS_NULL)
+    {
+        piDmm->AddMethod(GetName(), this);
+    }
 
     IRegInfoManager* piRegInfoManager = ImsCoreContext::GetInstance()->GetRegInfoManager();
     piRegInfoManager->CreateRegInfo(m_objRegKey);
@@ -1627,8 +1642,7 @@ IMS_BOOL RegSubscription::ValidateRequestUri(
                 }
             }
 
-            IMS_TRACE_D(
-                    "Request-URI contains a 'gr' parameter & GRUU ids are not matched", 0, 0, 0);
+            IMS_TRACE_D("R-URI contains a 'gr' parameter & GRUU ids are not matched", 0, 0, 0);
 
             return IMS_FALSE;
         }
@@ -1668,7 +1682,7 @@ IMS_BOOL RegSubscription::ValidateRequestUri(
 
     if (objContact.Equals(objRequestUri))
     {
-        IMS_TRACE_D("Request-URI matches the contact address for REGISTER", 0, 0, 0);
+        IMS_TRACE_D("R-URI matches the contact address for REGISTER", 0, 0, 0);
         return IMS_TRUE;
     }
 
@@ -1677,11 +1691,20 @@ IMS_BOOL RegSubscription::ValidateRequestUri(
 
     if ((pContact != IMS_NULL) && pContact->Equals(objRequestUri))
     {
-        IMS_TRACE_D("Request-URI matches the contact address for outgoing message", 0, 0, 0);
+        IMS_TRACE_D("R-URI matches the contact address for outgoing message", 0, 0, 0);
         return IMS_TRUE;
     }
 
-    IMS_TRACE_D("Request-URI in mid-dialog request is not matched", 0, 0, 0);
+    // Some carriers or TE script case:
+    //  - Validate the hostport field only for the mid-dialog requests.
+    // R-URI is verified loosely because extra validation is handled via SIP dialog matching.
+    if (objContact.IsSameIpAndPort(objRequestUri))
+    {
+        IMS_TRACE_D("R-URI matches the hostport field", 0, 0, 0);
+        return IMS_TRUE;
+    }
+
+    IMS_TRACE_D("R-URI in mid-dialog request is not matched", 0, 0, 0);
 
     return IMS_FALSE;
 }

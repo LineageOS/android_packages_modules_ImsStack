@@ -730,6 +730,32 @@ IMS_BOOL AosUtil::IsSupportedNetworkTypeForCellular(IN IMS_UINT32 nType) const
 }
 
 PUBLIC
+IMS_BOOL AosUtil::IsRatMatched(
+        IN const ImsVector<IMS_SINT32>& objConfigRats, IN IMS_UINT32 nRat) const
+{
+    if (objConfigRats.IsEmpty())
+    {
+        return IMS_FALSE;
+    }
+
+    IMS_SINT32 nAccessNetworkType = GetAccessNetworkType(nRat);
+    if (nAccessNetworkType == -1)
+    {
+        return IMS_FALSE;
+    }
+
+    for (IMS_UINT32 i = 0; i < objConfigRats.GetSize(); i++)
+    {
+        if (nAccessNetworkType == objConfigRats.GetAt(i))
+        {
+            return IMS_TRUE;
+        }
+    }
+
+    return IMS_FALSE;
+}
+
+PUBLIC
 IMS_BOOL AosUtil::IsWifiTest() const
 {
     return m_bIsWifiTest;
@@ -765,12 +791,44 @@ AosNetworkType AosUtil::GetAosNetworkType(IN IMS_UINT32 nNetworkType) const
             return AosNetworkType::LTE;
         case NW_REPORT_RADIO_NR:
             return AosNetworkType::NR;
+        case NW_REPORT_RADIO_GSM:    // FALL-THROUGH
+        case NW_REPORT_RADIO_EDGE:   // FALL-THROUGH
+        case NW_REPORT_RADIO_EHRPD:  // FALL-THROUGH
         case NW_REPORT_RADIO_WCDMA:  // FALL-THROUGH
         case NW_REPORT_RADIO_HSPA:
             return AosNetworkType::UTRAN;
 
         default:
             return AosNetworkType::NONE;
+    }
+}
+
+PUBLIC
+IMS_SINT32 AosUtil::GetAccessNetworkType(IN IMS_UINT32 nNetworkType) const
+{
+    switch (nNetworkType)
+    {
+        case NW_REPORT_RADIO_NR:
+            return CarrierConfig::Ims::ACCESS_NETWORK_TYPE_NGRAN;
+
+        case NW_REPORT_RADIO_LTE:
+            return CarrierConfig::Ims::ACCESS_NETWORK_TYPE_EUTRAN;
+
+        case NW_REPORT_RADIO_EHRPD:  // FALL-THROUGH
+        case NW_REPORT_RADIO_WCDMA:  // FALL-THROUGH
+        case NW_REPORT_RADIO_HSPA:
+            return CarrierConfig::Ims::ACCESS_NETWORK_TYPE_UTRAN;
+
+        case NW_REPORT_RADIO_GSM:   // FALL-THROUGH
+        case NW_REPORT_RADIO_EDGE:  // FALL-THROUGH
+        case NW_REPORT_RADIO_AMPS:
+            return CarrierConfig::Ims::ACCESS_NETWORK_TYPE_GERAN;
+
+        case NW_REPORT_RADIO_WLAN:
+            return CarrierConfig::Ims::ACCESS_NETWORK_TYPE_IWLAN;
+
+        default:
+            return -1;
     }
 }
 

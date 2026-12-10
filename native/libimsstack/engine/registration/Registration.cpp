@@ -169,6 +169,11 @@ PUBLIC VIRTUAL const RegInfo* Registration::GetRegInfo() const
     return ImsCoreContext::GetInstance()->GetRegInfoManager()->GetRegInfo(m_pRegFlow->GetRegKey());
 }
 
+PUBLIC VIRTUAL void Registration::RestoreSecurityHeaders()
+{
+    RestoreSecurityHeaders(IMS_TRUE);
+}
+
 PUBLIC
 IMS_BOOL Registration::Create(IN IMS_UINT32 nFlowId, IN const SipAddress& objAor,
         IN IMS_BOOL bEmergency, IN const AString& strSubsId /*= AString::ConstNull()*/,
@@ -357,7 +362,7 @@ PRIVATE VIRTUAL IMS_BOOL Registration::DispatchMessage(IN ImsMessage& objMsg)
 
             if (!RespondToPendingChallenge(m_objActiveCredential))
             {
-                RestoreSecurityHeaders();
+                RestoreSecurityHeaders(IMS_FALSE);
             }
             return IMS_TRUE;
         case AMSG_REGISTRATION_BINDING_STATE_CHANGED:
@@ -425,7 +430,7 @@ PRIVATE VIRTUAL void Registration::ClientConnection_NotifyResponse(
         // Respond to the authentication challenge
         if (!RespondToChallenge(piScc))
         {
-            RestoreSecurityHeaders();
+            RestoreSecurityHeaders(IMS_FALSE);
         }
 
         if (GetSubState() == SUB_STATE_IDLE)
@@ -554,6 +559,9 @@ PRIVATE VIRTUAL void Registration::Error_NotifyError(
 
     IMS_SINT32 nPrevState = GetState();
     IMS_SINT32 nPrevSubState = GetSubState();
+
+    // For future use, increase the sequence number even if the transaction timeout occurs.
+    (void)m_pRegFlow->IncreaseNGetCSeqValue(1);
 
     SetSubState(SUB_STATE_IDLE);
 
@@ -1464,7 +1472,7 @@ PRIVATE VIRTUAL void Registration::Refreshable_RefreshCompleted(
             // Respond to the authentication challenge
             if (!RespondToChallenge(piScc))
             {
-                RestoreSecurityHeaders();
+                RestoreSecurityHeaders(IMS_FALSE);
             }
 
             if (GetSubState() == SUB_STATE_IDLE)
@@ -2143,7 +2151,9 @@ IMS_BOOL Registration::CreateSa(IN const Credential& objCredential, IN const Ims
         // If the result of AKA is not OK, clear the Security-Server headers
         if (!bResultOfSa || (objCredential.GetAkaResponse().m_nStatus != ImsAkaParam::RESULT_OK))
         {
-            RestoreSecurityHeaders();
+            // If AKA result is not OK during re-registration,
+            // the new Security-Client headers should be maintained as-is.
+            RestoreSecurityHeaders(IMS_FALSE);
         }
 
         // Updates the transport extension rules for SIP layer
@@ -2420,6 +2430,22 @@ IMS_BOOL Registration::RespondToChallenge(IN ISipClientConnection* piScc)
                     ((nAlgorithm == Credential::TYPE_AKAv1_MD5) ||
                             (nAlgorithm == Credential::TYPE_AKAv2_MD5))))
         {
+            // Decoding base64 encoded nonce value and pass the decoded value to the ISIM
+            AString strNonce = AString::FromBase64(pChallenge->GetNonce());
+            if (strNonce.GetLength() < 32)
+            {
+                IMS_TRACE_E(0, "AKA challenge nonce too short:%d < 32", strNonce.GetLength(), 0, 0);
+                if (nPrevState == STATE_INIT)
+                {
+                    SetState(STATE_CREATED);
+                }
+
+                UpdateBindingState(BINDING_RESULT_NOK);
+
+                CallListener(nPrevState, nPrevSubState, REASON_STATUS_CODE);
+                return IMS_FALSE;
+            }
+
             // Update the 'realm' parameter from WWW-Authenticate header
             objCredential.SetRealm(pChallenge->GetRealm());
 
@@ -2444,8 +2470,6 @@ IMS_BOOL Registration::RespondToChallenge(IN ISipClientConnection* piScc)
 
             m_piDigestAka->SetListener(this);
 
-            // Decoding base64 encoded nonce value and pass the decoded value to the ISIM
-            AString strNonce = AString::FromBase64(pChallenge->GetNonce());
             const IMS_BYTE* pbyNonce = reinterpret_cast<const IMS_BYTE*>(strNonce.GetStr());
             ByteArray objChallenge;
 
@@ -2866,21 +2890,6 @@ IMS_BOOL Registration::RespondToPendingChallenge(IN const Credential& objCredent
     return IMS_TRUE;
 }
 
-PRIVATE
-void Registration::RestoreSecurityHeaders()
-{
-    m_pRegParam->RemoveSecurityServers();
-
-    if (GetState() == STATE_INIT)
-    {
-        m_pRegParam->RemovePreferredSecurityHeaders();
-    }
-    else
-    {
-        m_pRegParam->RestoreSecurityHeaders();
-    }
-}
-
 // IMS_AUTH_NONCE_REUSE {
 PRIVATE
 void Registration::SetAuthenticationChallenge(IN const ISipGenericChallenge* piChallenge)
@@ -2906,6 +2915,21 @@ void Registration::SetAuthenticationChallenge(IN const ISipGenericChallenge* piC
     m_piGenericChallenge = piChallenge->Clone();
 }
 // }
+
+PRIVATE
+void Registration::RestoreSecurityHeaders(IN IMS_BOOL bClearNewSecurityClients)
+{
+    m_pRegParam->RemoveSecurityServers();
+
+    if (GetState() == STATE_INIT)
+    {
+        m_pRegParam->RemovePreferredSecurityHeaders();
+    }
+    else
+    {
+        m_pRegParam->RestoreSecurityHeaders(bClearNewSecurityClients);
+    }
+}
 
 PRIVATE
 IMS_RESULT Registration::SetContactNExpiresHeader(

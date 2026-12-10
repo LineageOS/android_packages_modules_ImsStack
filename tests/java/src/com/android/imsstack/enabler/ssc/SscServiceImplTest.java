@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
@@ -51,6 +52,7 @@ import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 import android.text.TextUtils;
 
+import com.android.dx.mockito.inline.extended.ExtendedMockito;
 import com.android.imsstack.ContextFixture;
 import com.android.imsstack.base.AppContext;
 import com.android.imsstack.core.agents.AgentFactory;
@@ -80,6 +82,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.mockito.MockitoSession;
+import org.mockito.quality.Strictness;
 import org.w3c.dom.Document;
 import org.xml.sax.InputSource;
 
@@ -127,6 +131,7 @@ public class SscServiceImplTest {
     // test configurations
     private boolean mIsCfRuleSetExist = true;
     private boolean mIsIcbRulesExist = true;
+    private boolean mIsOcbRulesExist = true;
     private boolean mIsCfnlRuleExist = false;
     private boolean mIsCfbRuleExist = true;
     private boolean mIsTimerInCfnr = false;
@@ -158,7 +163,9 @@ public class SscServiceImplTest {
             CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC,
             CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
             CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BIC_ROAM,
-            CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ACR
+            CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ACR,
+            CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_OBS,
+            CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_IBS
     };
 
     @Before
@@ -170,16 +177,9 @@ public class SscServiceImplTest {
 
         AgentFactory.getInstance()
                 .setAgent(PhoneStateInterface.class, mMockPhoneStateInterface, SLOT_0);
+        AgentFactory.getInstance()
+                .setAgent(ConfigInterface.class, mMockConfigInterface, SLOT_0);
 
-        mQueryCount = 1;
-        mUpdateCount = 1;
-        mSscServiceImpl = new SscServiceImpl(SLOT_0);
-        mSscServiceImpl.start(mContext);
-        mSscServiceImpl.setListener(mMockUtListener);
-        mSscServiceImpl.setSscTransactionFactory(mMockSscTransactionFactory);
-
-        // mMockConfigInterface should be set after starting SscServiceImpl
-        SscConfig.setConfigInterface(SLOT_0, mMockConfigInterface);
         when(mMockConfigInterface.getCarrierConfig()).thenReturn(mMockCarrierConfig);
         when(mMockCarrierConfig.getIntArray(
             CarrierConfigManager.ImsSs.KEY_UT_SERVER_BASED_SERVICES_INT_ARRAY))
@@ -191,6 +191,13 @@ public class SscServiceImplTest {
                 .thenReturn(mMockSharedPreferences);
         when(mMockSharedPreferences.getString(eq(KEY_WIFI_TEST), anyString()))
                 .thenReturn(String.valueOf(0));
+
+        mQueryCount = 1;
+        mUpdateCount = 1;
+        mSscServiceImpl = new SscServiceImpl(SLOT_0);
+        mSscServiceImpl.start(mContext);
+        mSscServiceImpl.setListener(mMockUtListener);
+        mSscServiceImpl.setSscTransactionFactory(mMockSscTransactionFactory);
 
         HandlerThread serviceThreadHandler = mSscServiceImpl.getServiceHandlerThread();
         mLooper = new TestableLooper(serviceThreadHandler.getLooper());
@@ -210,12 +217,76 @@ public class SscServiceImplTest {
         SscConfig.clear(SLOT_0);
 
         AgentFactory.getInstance().setAgent(PhoneStateInterface.class, null, SLOT_0);
+        AgentFactory.getInstance().setAgent(ConfigInterface.class, null, SLOT_0);
 
         AppContext.deinit();
     }
 
     @Test
+    public void testStart_registerCarrierConfigListener() {
+        verify(mMockConfigInterface).addListener(any(ConfigInterface.Listener.class));
+    }
+
+    @Test
+    public void testClose_unregisterCarrierConfigListener() {
+        mSscServiceImpl.close();
+
+        verify(mMockConfigInterface).removeListener(any(ConfigInterface.Listener.class));
+    }
+
+    @Test
+    public void testStart_idempotent() {
+        // Already started in setup()
+        reset(mMockConfigInterface);
+        when(mMockConfigInterface.getCarrierConfig()).thenReturn(mMockCarrierConfig);
+
+        mSscServiceImpl.start(mContext);
+
+        // Should not add listener again
+        verify(mMockConfigInterface, never()).addListener(any(ConfigInterface.Listener.class));
+    }
+
+    @Test
+    public void testClose_idempotent() {
+        mSscServiceImpl.close();
+        reset(mMockConfigInterface);
+
+        mSscServiceImpl.close();
+
+        // Should not remove listener again
+        verify(mMockConfigInterface, never()).removeListener(any(ConfigInterface.Listener.class));
+    }
+
+    @Test
+    public void testOnCarrierConfigChanged() {
+        int subId = 1;
+        ArgumentCaptor<ConfigInterface.Listener> listenerCaptor =
+                ArgumentCaptor.forClass(ConfigInterface.Listener.class);
+        verify(mMockConfigInterface).addListener(listenerCaptor.capture());
+        ConfigInterface.Listener listener = listenerCaptor.getValue();
+
+        // Default APN type is XCAP.
+        ISscNetConnection netConn = ((SscNetConnectionGov) SscNetConnectionGov.getInstance())
+                .getSscNetConnection(SLOT_0);
+        assertEquals(EApnType.XCAP, ((SscNetConnection) netConn).mApnType);
+
+        // Set WiFI test to initialize with WiFi APN type.
+        when(mMockSharedPreferences.getString(eq(KEY_WIFI_TEST), anyString()))
+                .thenReturn(String.valueOf(1));
+        listener.onCarrierConfigChanged(SLOT_0, subId);
+
+        // Verify SscServiceStateAgent is notified.
+        verify(mMockSscServiceState).onCarrierConfigChanged();
+
+        netConn = ((SscNetConnectionGov) SscNetConnectionGov.getInstance())
+                .getSscNetConnection(SLOT_0);
+        // APN type should be changed to WiFi.
+        assertEquals(EApnType.WIFI, ((SscNetConnection) netConn).mApnType);
+    }
+
+    @Test
     public void testInitConnection_wifiTestOn() {
+        mSscServiceImpl.close();
         when(mMockSharedPreferences.getString(eq(KEY_WIFI_TEST), anyString()))
                 .thenReturn(String.valueOf(1));
 
@@ -425,6 +496,108 @@ public class SscServiceImplTest {
     }
 
     @Test
+    public void testBasicOperation_dnsQueryFailure() {
+        mHttpErrorResponse = ISscHttpConnection.HTTP_REQUEST_FAILED_BY_DNS;
+        int tId = 1;
+
+        mSscServiceImpl.queryCallForward(tId, SscConstant.CONDITION_CFU, "");
+        processEntireXmlDocQueryAsFailure();
+        mLooper.processAllMessages();
+
+        verify(mMockSscServiceState).setDnsQueryFailed(true);
+        verify(mMockUtListener).utConfigurationQueryFailed(eq(tId), any());
+        verify(mMockSscTransaction).close();
+    }
+
+    @Test
+    public void testBasicOperation_requestTimeoutFailure() {
+        mHttpErrorResponse = ISscHttpConnection.HTTP_REQUEST_FAILED_BY_TIMEOUT;
+        int tId = 1;
+
+        mSscServiceImpl.queryCallForward(tId, SscConstant.CONDITION_CFU, "");
+        processEntireXmlDocQueryAsFailure();
+        mLooper.processAllMessages();
+
+        verify(mMockSscServiceState).setSocketConnectionExpired(true);
+        verify(mMockUtListener).utConfigurationQueryFailed(eq(tId), any());
+        verify(mMockSscTransaction).close();
+    }
+
+    @Test
+    public void testBasicOperation_retryToAlternateServer() {
+        MockitoSession mockitoSession = ExtendedMockito.mockitoSession()
+                .mockStatic(SscDnsQueryHelper.class)
+                .strictness(Strictness.LENIENT)
+                .startMocking();
+        try {
+            SscDnsQueryHelper mockDnsHelper = mock(SscDnsQueryHelper.class);
+            ExtendedMockito.doReturn(mockDnsHelper)
+                    .when(() -> SscDnsQueryHelper.getInstance(SLOT_0));
+            when(mockDnsHelper.moveToNextAddress()).thenReturn(true);
+
+            int[] errorCodes = new int[]{503};
+            when(mMockCarrierConfig.getIntArray(eq(CarrierConfig.ImsSs
+                    .KEY_UT_RETRY_TO_ALTERNATE_SERVER_ON_ERROR_CODES_INT_ARRAY)))
+                    .thenReturn(errorCodes);
+
+            mHttpErrorResponse = 503;
+            int tId = 1;
+
+            mSscServiceImpl.queryCallForward(tId, SscConstant.CONDITION_CFU, "");
+
+            // 1st attempt: Fail with 503
+            processEntireXmlDocQueryAsFailure();
+            mLooper.processAllMessages();
+
+            // 2nd attempt: Success
+            processEntireXmlDocQueryAsSuccess();
+            processGetTransactionAsSuccess(ESsType.CF, SscConstant.EVENT_SSC_QUERY_CF,
+                    SscConstant.CONDITION_CFU);
+            mLooper.processAllMessages();
+
+            verify(mMockUtListener).utConfigurationCallForwardQueried(eq(tId), any());
+            verify(mMockSscTransaction).close();
+        } finally {
+            mockitoSession.finishMocking();
+        }
+    }
+
+    @Test
+    public void testBasicOperation_retryToAlternateServer_noMoreServers() {
+        MockitoSession mockitoSession = ExtendedMockito.mockitoSession()
+                .mockStatic(SscDnsQueryHelper.class)
+                .strictness(Strictness.LENIENT)
+                .startMocking();
+        try {
+            SscDnsQueryHelper mockDnsHelper = mock(SscDnsQueryHelper.class);
+            ExtendedMockito.doReturn(mockDnsHelper)
+                    .when(() -> SscDnsQueryHelper.getInstance(SLOT_0));
+            when(mockDnsHelper.moveToNextAddress()).thenReturn(false);
+
+            int[] errorCodes = new int[]{503};
+            when(mMockCarrierConfig.getIntArray(eq(CarrierConfig.ImsSs
+                    .KEY_UT_RETRY_TO_ALTERNATE_SERVER_ON_ERROR_CODES_INT_ARRAY)))
+                    .thenReturn(errorCodes);
+            when(mMockCarrierConfig.getInt(eq(CarrierConfig.ImsSs.KEY_UT_MAX_RETRY_COUNT_INT)))
+                    .thenReturn(0);
+
+            mHttpErrorResponse = 503;
+            int tId = 1;
+
+            mSscServiceImpl.queryCallForward(tId, SscConstant.CONDITION_CFU, "");
+
+            // 1st attempt: Fail with 503
+            processEntireXmlDocQueryAsFailure();
+            mLooper.processAllMessages();
+
+            verify(mMockUtListener).utConfigurationQueryFailed(eq(tId), any());
+            verify(mMockSscTransaction).close();
+        } finally {
+            mockitoSession.finishMocking();
+        }
+    }
+
+    @Test
     public void testBasicOperation_errorReasonCsfb() {
         when(mMockCarrierConfig.getBoolean(
                 eq(CarrierConfigManager.ImsSs.KEY_USE_CSFB_ON_XCAP_OVER_UT_FAILURE_BOOL)))
@@ -467,6 +640,204 @@ public class SscServiceImplTest {
 
         int xmlStatus = mIsCbRuleActivated ? SscConstant.STATUS_ENABLE : SscConstant.STATUS_DISABLE;
         assertEquals(cbInfos[0].mStatus, xmlStatus);
+
+        verify(mMockSscTransaction).close();
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testQueryCallBarringForServiceClass_obs() {
+        mIsCbRuleActivated = false;
+        int queryCondition = SscConstant.CONDITION_OBS;
+        int tId = 1;
+
+        mSscServiceImpl.queryCallBarringForServiceClass(tId, queryCondition,
+                SscServiceClassUtil.SERVICE_CLASS_VOICE);
+        processEntireXmlDocQueryAsSuccess();
+        processGetTransactionAsSuccess(ESsType.OCB, SscConstant.EVENT_SSC_QUERY_CB,
+                queryCondition);
+
+        mLooper.processAllMessages();
+        verify(mMockUtListener).utConfigurationCallBarringQueried(eq(tId), captorSsInfos.capture());
+
+        ImsSsInfo[] cbInfos = captorSsInfos.getValue();
+        assertNotNull(cbInfos);
+        assertEquals(1, cbInfos.length);
+        assertEquals(SscConstant.STATUS_DISABLE, cbInfos[0].mStatus); // Combined
+
+        verify(mMockSscTransaction).close();
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testQueryCallBarringForServiceClass_ibs() {
+        mIsCbRuleActivated = false;
+        int queryCondition = SscConstant.CONDITION_IBS;
+        int tId = 1;
+
+        mSscServiceImpl.queryCallBarringForServiceClass(tId, queryCondition,
+                SscServiceClassUtil.SERVICE_CLASS_VOICE);
+        processEntireXmlDocQueryAsSuccess();
+        processGetTransactionAsSuccess(ESsType.ICB, SscConstant.EVENT_SSC_QUERY_CB,
+                queryCondition);
+
+        mLooper.processAllMessages();
+        verify(mMockUtListener).utConfigurationCallBarringQueried(eq(tId), captorSsInfos.capture());
+
+        ImsSsInfo[] cbInfos = captorSsInfos.getValue();
+        assertNotNull(cbInfos);
+        assertEquals(1, cbInfos.length);
+        assertEquals(SscConstant.STATUS_DISABLE, cbInfos[0].mStatus); // Combined
+
+        verify(mMockSscTransaction).close();
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+
+
+    @Test
+    public void testQueryCallBarringForServiceClass_cbAll() {
+        int tId = 1;
+        int queryCondition = SscConstant.CONDITION_CBA;
+
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_SERVER_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ALL,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BIC_ROAM,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ACR,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC
+                });
+
+        mSscServiceImpl.queryCallBarringForServiceClass(tId, queryCondition,
+                SscServiceClassUtil.SERVICE_CLASS_VOICE);
+        processEntireXmlDocQueryAsSuccess();
+        processGetTransactionAsSuccess(ESsType.CB, SscConstant.EVENT_SSC_QUERY_CB, queryCondition);
+
+        mLooper.processAllMessages();
+        verify(mMockUtListener).utConfigurationCallBarringQueried(eq(tId), captorSsInfos.capture());
+
+        ImsSsInfo[] cbInfos = captorSsInfos.getValue();
+        assertNotNull(cbInfos);
+        assertEquals(1, cbInfos.length);
+        assertEquals(SscConstant.STATUS_DISABLE, cbInfos[0].mStatus); // Combined (all disabled)
+
+        verify(mMockSscTransaction).close();
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testQueryCallBarringForServiceClass_cbAll_enabled() {
+        int tId = 1;
+        int queryCondition = SscConstant.CONDITION_CBA;
+        mIsCbRuleActivated = true;
+
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_SERVER_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ALL,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BIC_ROAM,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ACR,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC
+                });
+
+        mSscServiceImpl.queryCallBarringForServiceClass(tId, queryCondition,
+                SscServiceClassUtil.SERVICE_CLASS_VOICE);
+        processEntireXmlDocQueryAsSuccess();
+        processGetTransactionAsSuccess(ESsType.CB, SscConstant.EVENT_SSC_QUERY_CB, queryCondition);
+
+        mLooper.processAllMessages();
+        verify(mMockUtListener).utConfigurationCallBarringQueried(eq(tId), captorSsInfos.capture());
+
+        ImsSsInfo[] cbInfos = captorSsInfos.getValue();
+        assertNotNull(cbInfos);
+        assertEquals(1, cbInfos.length);
+        assertEquals(SscConstant.STATUS_ENABLE, cbInfos[0].mStatus); // Combined (all enabled)
+
+        verify(mMockSscTransaction).close();
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testQueryCallBarringForServiceClass_cbAll_emptyRuleSetAndInsertNewRuleFalse() {
+        int tId = 1;
+        int queryCondition = SscConstant.CONDITION_CBA;
+        mIsIcbRulesExist = false;
+        mIsOcbRulesExist = false;
+
+        when(mMockCarrierConfig.getBoolean(eq(CarrierConfig.ImsSs.KEY_UT_INSERT_NEW_RULE_BOOL)))
+                .thenReturn(false);
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_SERVER_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ALL,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BIC_ROAM,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ACR,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC
+                });
+
+        mSscServiceImpl.queryCallBarringForServiceClass(tId, queryCondition,
+                SscServiceClassUtil.SERVICE_CLASS_VOICE);
+        processEntireXmlDocQueryAsSuccess();
+        processGetTransactionAsSuccess(ESsType.CB, SscConstant.EVENT_SSC_QUERY_CB,
+                queryCondition);
+
+        mLooper.processAllMessages();
+
+        verify(mMockUtListener).utConfigurationQueryFailed(eq(tId), captorReasonInfo.capture());
+
+        ImsReasonInfo reasonInfo = captorReasonInfo.getValue();
+        assertNotNull(reasonInfo);
+        assertEquals(ImsReasonInfo.CODE_UT_OPERATION_NOT_ALLOWED, reasonInfo.getCode());
+
+        verify(mMockSscTransaction).close();
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testQueryCallBarringForServiceClass_cbAll_emptyRuleSetAndInsertNewRule() {
+        int tId = 1;
+        int queryCondition = SscConstant.CONDITION_CBA;
+        mIsIcbRulesExist = false;
+        mIsOcbRulesExist = false;
+
+        when(mMockCarrierConfig.getBoolean(eq(CarrierConfig.ImsSs.KEY_UT_INSERT_NEW_RULE_BOOL)))
+                .thenReturn(true);
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_SERVER_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ALL,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BIC_ROAM,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ACR,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC
+                });
+
+        mSscServiceImpl.queryCallBarringForServiceClass(tId, queryCondition,
+                SscServiceClassUtil.SERVICE_CLASS_VOICE);
+        processEntireXmlDocQueryAsSuccess();
+        processGetTransactionAsSuccess(ESsType.CB, SscConstant.EVENT_SSC_QUERY_CB,
+                queryCondition);
+
+        mLooper.processAllMessages();
+
+        verify(mMockUtListener).utConfigurationCallBarringQueried(eq(tId), captorSsInfos.capture());
+
+        ImsSsInfo[] cbInfos = captorSsInfos.getValue();
+        assertNotNull(cbInfos);
+        assertEquals(1, cbInfos.length);
+        assertEquals(SscConstant.STATUS_DISABLE, cbInfos[0].mStatus);
 
         verify(mMockSscTransaction).close();
         verifyNoMoreInteractions(mMockSscTransaction);
@@ -705,6 +1076,101 @@ public class SscServiceImplTest {
         assertNotNull(capturedSsInfos);
         assertEquals(1, capturedSsInfos.length);
         assertEquals(SscConstant.STATUS_ENABLE, capturedSsInfos[0].getStatus());
+
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testQueryCallBarringTb_cbAll() {
+        int tId = 35;
+        int condition = SscConstant.CONDITION_CBA;
+        int serviceClass = SscServiceClassUtil.SERVICE_CLASS_VOICE;
+
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_TERMINAL_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ALL,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BIC_ROAM,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ACR,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC
+                });
+        when(mMockSscPreferenceHelper.queryCb(anyInt(), eq(serviceClass)))
+                .thenReturn(SscConstant.STATUS_ENABLE);
+        mSscServiceImpl.setSscPreferenceHelper(mMockSscPreferenceHelper);
+
+        mSscServiceImpl.queryCallBarringForServiceClass(tId, condition, serviceClass);
+        mLooper.processAllMessages();
+
+        verify(mMockUtListener).utConfigurationCallBarringQueried(eq(tId), captorSsInfos.capture());
+
+        ImsSsInfo[] capturedSsInfos = captorSsInfos.getValue();
+        assertNotNull(capturedSsInfos);
+        assertEquals(1, capturedSsInfos.length);
+        assertEquals(SscConstant.STATUS_ENABLE, capturedSsInfos[0].getStatus());
+
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testQueryCallBarringTb_obs() {
+        int tId = 36;
+        int condition = SscConstant.CONDITION_OBS;
+        int serviceClass = SscServiceClassUtil.SERVICE_CLASS_VOICE;
+
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_TERMINAL_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_OBS,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC
+                });
+        when(mMockSscPreferenceHelper.queryCb(anyInt(), eq(serviceClass)))
+                .thenReturn(SscConstant.STATUS_ENABLE);
+        mSscServiceImpl.setSscPreferenceHelper(mMockSscPreferenceHelper);
+
+        mSscServiceImpl.queryCallBarringForServiceClass(tId, condition, serviceClass);
+        mLooper.processAllMessages();
+
+        verify(mMockUtListener).utConfigurationCallBarringQueried(eq(tId), captorSsInfos.capture());
+
+        ImsSsInfo[] capturedSsInfos = captorSsInfos.getValue();
+        assertNotNull(capturedSsInfos);
+        assertEquals(1, capturedSsInfos.length);
+        assertEquals(SscConstant.STATUS_ENABLE, capturedSsInfos[0].getStatus()); // Combined
+
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testQueryCallBarringTb_ibs() {
+        int tId = 37;
+        int condition = SscConstant.CONDITION_IBS;
+        int serviceClass = SscServiceClassUtil.SERVICE_CLASS_VOICE;
+
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_TERMINAL_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_IBS,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BIC_ROAM
+                });
+        when(mMockSscPreferenceHelper.queryCb(anyInt(), eq(serviceClass)))
+                .thenReturn(SscConstant.STATUS_ENABLE);
+        mSscServiceImpl.setSscPreferenceHelper(mMockSscPreferenceHelper);
+
+        mSscServiceImpl.queryCallBarringForServiceClass(tId, condition, serviceClass);
+        mLooper.processAllMessages();
+
+        verify(mMockUtListener).utConfigurationCallBarringQueried(eq(tId), captorSsInfos.capture());
+
+        ImsSsInfo[] capturedSsInfos = captorSsInfos.getValue();
+        assertNotNull(capturedSsInfos);
+        assertEquals(1, capturedSsInfos.length);
+        assertEquals(SscConstant.STATUS_ENABLE, capturedSsInfos[0].getStatus()); // Combined
 
         verifyNoMoreInteractions(mMockSscTransaction);
     }
@@ -1494,6 +1960,118 @@ public class SscServiceImplTest {
     }
 
     @Test
+    public void testUpdateCallBarringWithPassword_obs() {
+        int tId = 1;
+        int updateCond = SscConstant.CONDITION_OBS;
+        int[] expectedConditions = {
+                SscConstant.CONDITION_BOIC, SscConstant.CONDITION_BOIC_EXHC,
+                SscConstant.CONDITION_BAOC
+        };
+
+        mIsOcbRulesExist = true;
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_SERVER_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ALL,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BIC_ROAM,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ACR,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_OBS
+                });
+
+        mSscServiceImpl.updateCallBarringWithPassword(tId, updateCond,
+                SscConstant.STATUS_ENABLE, null, SscServiceClassUtil.SERVICE_CLASS_VOICE, null);
+        processEntireXmlDocQueryAsSuccess();
+
+        for (int cond : expectedConditions) {
+            processPutTransactionAsSuccess(ESsType.OCB, SscConstant.EVENT_SSC_UPDATE_CB, cond);
+        }
+
+        mLooper.processAllMessages();
+        verify(mMockUtListener).utConfigurationUpdated(eq(tId));
+        verify(mMockSscTransaction).close();
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testUpdateCallBarringWithPassword_ibs() {
+        int tId = 1;
+        int updateCond = SscConstant.CONDITION_IBS;
+        int[] expectedConditions = {
+                SscConstant.CONDITION_BIC_WR, SscConstant.CONDITION_BAIC
+        };
+
+        mIsIcbRulesExist = true;
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_SERVER_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ALL,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BIC_ROAM,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ACR,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_IBS
+                });
+
+        mSscServiceImpl.updateCallBarringWithPassword(tId, updateCond,
+                SscConstant.STATUS_ENABLE, null, SscServiceClassUtil.SERVICE_CLASS_VOICE, null);
+        processEntireXmlDocQueryAsSuccess();
+
+        for (int cond : expectedConditions) {
+            processPutTransactionAsSuccess(ESsType.ICB, SscConstant.EVENT_SSC_UPDATE_CB, cond);
+        }
+
+        mLooper.processAllMessages();
+        verify(mMockUtListener).utConfigurationUpdated(eq(tId));
+        verify(mMockSscTransaction).close();
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testUpdateCallBarringWithPassword_cbAll() {
+        int tId = 1;
+        int updateCond = SscConstant.CONDITION_CBA;
+        int[] expectedConditions = {
+                SscConstant.CONDITION_BIC_WR, SscConstant.CONDITION_BAIC,
+                SscConstant.CONDITION_BOIC, SscConstant.CONDITION_BOIC_EXHC,
+                SscConstant.CONDITION_BAOC
+        };
+
+        mIsIcbRulesExist = true;
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_SERVER_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ALL,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BIC_ROAM,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ACR,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC
+                });
+
+        mSscServiceImpl.updateCallBarringWithPassword(tId, updateCond,
+                SscConstant.STATUS_ENABLE, null, SscServiceClassUtil.SERVICE_CLASS_VOICE, null);
+        processEntireXmlDocQueryAsSuccess();
+
+        for (int cond : expectedConditions) {
+            final ESsType ssType = (cond == SscConstant.CONDITION_BOIC
+                    || cond == SscConstant.CONDITION_BOIC_EXHC
+                    || cond == SscConstant.CONDITION_BAOC) ? ESsType.OCB : ESsType.ICB;
+            processPutTransactionAsSuccess(ssType, SscConstant.EVENT_SSC_UPDATE_CB, cond);
+        }
+
+        mLooper.processAllMessages();
+        verify(mMockUtListener).utConfigurationUpdated(eq(tId));
+        verify(mMockSscTransaction).close();
+    }
+
+    @Test
     public void testUpdateCallBarringWithPassword_insertNewRule() {
         mIsIcbRulesExist = false;
 
@@ -1511,6 +2089,47 @@ public class SscServiceImplTest {
         verify(mMockUtListener).utConfigurationUpdated(eq(tId));
         verify(mMockSscTransaction).close();
         verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testUpdateCallBarringWithPassword_insertNewRuleWhenRuleWasRemovedAfterInsertion() {
+        mIsIcbRulesExist = false;
+        mIsCbRuleActivated = true;
+
+        when(mMockCarrierConfig.getBoolean(eq(CarrierConfig.ImsSs.KEY_UT_INSERT_NEW_RULE_BOOL)))
+                .thenReturn(true);
+        int tId = 1;
+
+        // Inserts BAIC and updates Rule ID.
+        mSscServiceImpl.updateCallBarringWithPassword(tId, SscConstant.CONDITION_BAIC,
+                SscConstant.STATUS_ENABLE, null, SscServiceClassUtil.SERVICE_CLASS_VOICE, null);
+        processEntireXmlDocQueryAsSuccess();
+        processPutTransactionAsSuccess(ESsType.ICB, SscConstant.EVENT_SSC_INSERT_CB,
+                SscConstant.CONDITION_BAIC);
+        mLooper.processAllMessages();
+        verify(mMockUtListener).utConfigurationUpdated(eq(tId));
+
+        // Queries BAIC, and XCAP server doesn't have it.
+        tId = 2;
+        mSscServiceImpl.queryCallBarringForServiceClass(tId, SscConstant.CONDITION_BAIC,
+                SscServiceClassUtil.SERVICE_CLASS_VOICE);
+        processGetTransactionAsSuccess(ESsType.ICB, SscConstant.EVENT_SSC_QUERY_CB,
+                SscConstant.CONDITION_BAIC);
+        mLooper.processAllMessages();
+
+        verify(mMockUtListener).utConfigurationCallBarringQueried(eq(tId), captorSsInfos.capture());
+        ImsSsInfo[] cbInfos = captorSsInfos.getValue();
+        assertNotNull(cbInfos);
+        assertEquals(SscConstant.STATUS_DISABLE, cbInfos[0].mStatus); // Disabled since no ICB rule.
+
+        // Inserts BAIC again. It should be INSERT instead of UPDATE.
+        tId = 3;
+        mSscServiceImpl.updateCallBarringWithPassword(tId, SscConstant.CONDITION_BAIC,
+                SscConstant.STATUS_ENABLE, null, SscServiceClassUtil.SERVICE_CLASS_VOICE, null);
+        processPutTransactionAsSuccess(ESsType.ICB, SscConstant.EVENT_SSC_INSERT_CB,
+                SscConstant.CONDITION_BAIC);
+        mLooper.processAllMessages();
+        verify(mMockUtListener).utConfigurationUpdated(eq(tId));
     }
 
     @Test
@@ -1699,6 +2318,190 @@ public class SscServiceImplTest {
     }
 
     @Test
+    public void testUpdateCallBarringTb_cbAll() {
+        int tId = 75;
+        int condition = SscConstant.CONDITION_CBA;
+        int serviceClass = SscServiceClassUtil.SERVICE_CLASS_VOICE;
+        int action = SscConstant.ACTION_DEACTIVATION; // STATUS_DISABLE.
+        int expectedStatus = SscConstant.STATUS_DISABLE;
+        int[] expectedConditions = {
+                SscConstant.CONDITION_BAIC, SscConstant.CONDITION_BIC_WR,
+                SscConstant.CONDITION_BAOC, SscConstant.CONDITION_BOIC,
+                SscConstant.CONDITION_BOIC_EXHC
+        };
+
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_TERMINAL_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ALL,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BIC_ROAM,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ACR,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC
+                });
+        when(mMockSscPreferenceHelper.updateCb(anyInt(), eq(serviceClass), eq(expectedStatus)))
+                .thenReturn(true);
+        mSscServiceImpl.setSscPreferenceHelper(mMockSscPreferenceHelper);
+        mSscServiceImpl.addTbSscChangeListener(mMockTbSscChangeListener);
+        mLooper.processAllMessages();
+        reset(mMockTbSscChangeListener);
+
+        mSscServiceImpl.updateCallBarringForServiceClass(
+                tId, condition, action, null, serviceClass);
+        mLooper.processAllMessages();
+
+        for (int cond : expectedConditions) {
+            verify(mMockSscPreferenceHelper)
+                    .updateCb(eq(cond), eq(serviceClass), eq(expectedStatus));
+        }
+        verify(mMockUtListener).utConfigurationUpdated(eq(tId));
+        verify(mMockTbSscChangeListener)
+                .onSupplementaryServiceConfigurationChanged(mCaptorSscs.capture());
+
+        List<SupplementaryServiceConfiguration> capturedList = mCaptorSscs.getValue();
+        assertEquals(expectedConditions.length, capturedList.size());
+
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testUpdateCallBarringTb_cbAll_partialSupport() {
+        int tId = 76;
+        int condition = SscConstant.CONDITION_CBA;
+        int serviceClass = SscServiceClassUtil.SERVICE_CLASS_VOICE;
+        int action = SscConstant.ACTION_DEACTIVATION; // STATUS_ENABLE.
+        int expectedStatus = SscConstant.STATUS_DISABLE;
+        int[] expectedConditions = {
+                SscConstant.CONDITION_BAIC, SscConstant.CONDITION_BAOC
+        };
+        // partial supported: BAIC, BAOC
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_TERMINAL_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ALL,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC
+                });
+        when(mMockSscPreferenceHelper.updateCb(anyInt(), eq(serviceClass), eq(expectedStatus)))
+                .thenReturn(true);
+        mSscServiceImpl.setSscPreferenceHelper(mMockSscPreferenceHelper);
+        mSscServiceImpl.addTbSscChangeListener(mMockTbSscChangeListener);
+        mLooper.processAllMessages();
+        reset(mMockTbSscChangeListener);
+
+        mSscServiceImpl.updateCallBarringForServiceClass(
+                tId, condition, action, null, serviceClass);
+        mLooper.processAllMessages();
+
+        for (int cond : expectedConditions) {
+            verify(mMockSscPreferenceHelper)
+                    .updateCb(eq(cond), eq(serviceClass), eq(expectedStatus));
+        }
+
+        verify(mMockSscPreferenceHelper, never())
+                .updateCb(eq(SscConstant.CONDITION_BOIC), anyInt(), anyInt());
+
+        verify(mMockUtListener).utConfigurationUpdated(eq(tId));
+        verify(mMockTbSscChangeListener)
+                .onSupplementaryServiceConfigurationChanged(mCaptorSscs.capture());
+
+        List<SupplementaryServiceConfiguration> capturedList = mCaptorSscs.getValue();
+        assertEquals(expectedConditions.length, capturedList.size());
+
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testUpdateCallBarringTb_obs() {
+        int tId = 77;
+        int condition = SscConstant.CONDITION_OBS;
+        int serviceClass = SscServiceClassUtil.SERVICE_CLASS_VOICE;
+        int action = SscConstant.ACTION_DEACTIVATION; // STATUS_DISABLE.
+        int expectedStatus = SscConstant.STATUS_DISABLE;
+        int[] expectedConditions = {
+                SscConstant.CONDITION_BAOC, SscConstant.CONDITION_BOIC,
+                SscConstant.CONDITION_BOIC_EXHC
+        };
+
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_TERMINAL_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_OBS,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC
+                });
+        when(mMockSscPreferenceHelper.updateCb(anyInt(), eq(serviceClass), eq(expectedStatus)))
+                .thenReturn(true);
+        mSscServiceImpl.setSscPreferenceHelper(mMockSscPreferenceHelper);
+        mSscServiceImpl.addTbSscChangeListener(mMockTbSscChangeListener);
+        mLooper.processAllMessages();
+        reset(mMockTbSscChangeListener);
+
+        mSscServiceImpl.updateCallBarringForServiceClass(
+                tId, condition, action, null, serviceClass);
+        mLooper.processAllMessages();
+
+        for (int cond : expectedConditions) {
+            verify(mMockSscPreferenceHelper)
+                    .updateCb(eq(cond), eq(serviceClass), eq(expectedStatus));
+        }
+        verify(mMockUtListener).utConfigurationUpdated(eq(tId));
+        verify(mMockTbSscChangeListener)
+                .onSupplementaryServiceConfigurationChanged(mCaptorSscs.capture());
+
+        List<SupplementaryServiceConfiguration> capturedList = mCaptorSscs.getValue();
+        assertEquals(expectedConditions.length, capturedList.size());
+
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
+    public void testUpdateCallBarringTb_ibs() {
+        int tId = 78;
+        int condition = SscConstant.CONDITION_IBS;
+        int serviceClass = SscServiceClassUtil.SERVICE_CLASS_VOICE;
+        int action = SscConstant.ACTION_DEACTIVATION; // STATUS_DISABLE.
+        int expectedStatus = SscConstant.STATUS_DISABLE;
+        int[] expectedConditions = {
+                SscConstant.CONDITION_BAIC, SscConstant.CONDITION_BIC_WR
+        };
+
+        when(mMockCarrierConfig.getIntArray(
+                CarrierConfigManager.ImsSs.KEY_UT_TERMINAL_BASED_SERVICES_INT_ARRAY))
+                .thenReturn(new int[]{
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_IBS,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC,
+                        CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BIC_ROAM
+                });
+        when(mMockSscPreferenceHelper.updateCb(anyInt(), eq(serviceClass), eq(expectedStatus)))
+                .thenReturn(true);
+        mSscServiceImpl.setSscPreferenceHelper(mMockSscPreferenceHelper);
+        mSscServiceImpl.addTbSscChangeListener(mMockTbSscChangeListener);
+        mLooper.processAllMessages();
+        reset(mMockTbSscChangeListener);
+
+        mSscServiceImpl.updateCallBarringForServiceClass(
+                tId, condition, action, null, serviceClass);
+        mLooper.processAllMessages();
+
+        for (int cond : expectedConditions) {
+            verify(mMockSscPreferenceHelper)
+                    .updateCb(eq(cond), eq(serviceClass), eq(expectedStatus));
+        }
+        verify(mMockUtListener).utConfigurationUpdated(eq(tId));
+        verify(mMockTbSscChangeListener)
+                .onSupplementaryServiceConfigurationChanged(mCaptorSscs.capture());
+
+        List<SupplementaryServiceConfiguration> capturedList = mCaptorSscs.getValue();
+        assertEquals(expectedConditions.length, capturedList.size());
+
+        verifyNoMoreInteractions(mMockSscTransaction);
+    }
+
+    @Test
     public void testUpdateCallBarringTb_failure_doNotNotifySscChanged() {
         int condition = SscConstant.CONDITION_BOIC;
         int serviceClass = SscServiceClassUtil.SERVICE_CLASS_VOICE;
@@ -1881,24 +2684,6 @@ public class SscServiceImplTest {
         verifyNoMoreInteractions(mMockSscTransaction);
     }
 
-    @Test
-    public void testUpdateCallForward_Cfnr_CfnrTimerNotSupported() {
-        mIsTimerInCfnr = false;
-        int tId = 1;
-        when(mMockCarrierConfig.getInt(eq(CarrierConfig.ImsSs.KEY_UT_CFNR_TIMER_UPDATE_METHOD_INT)))
-                .thenReturn(SscConfig.CFNR_TIMER_UPDATE_METHOD_NOT_SUPPORT);
-
-        mSscServiceImpl.updateCallForward(tId, SscConstant.ACTION_ACTIVATION,
-                SscConstant.CONDITION_CFNR, null, 0, 20);
-        processEntireXmlDocQueryAsSuccess();
-        processPutTransactionAsSuccess(ESsType.CF, SscConstant.EVENT_SSC_UPDATE_CF,
-                SscConstant.CONDITION_CFNR);
-
-        mLooper.processAllMessages();
-        verify(mMockUtListener).utConfigurationUpdated(eq(tId));
-        verify(mMockSscTransaction).close();
-        verifyNoMoreInteractions(mMockSscTransaction);
-    }
 
     @Test
     public void testUpdateCallForward_CfnrWithTimer() {
@@ -1917,24 +2702,6 @@ public class SscServiceImplTest {
         verifyNoMoreInteractions(mMockSscTransaction);
     }
 
-    @Test
-    public void testUpdateCallForward_CfnrWithTimer_CfnrTimerNotSupported() {
-        mIsTimerInCfnr = true;
-        int tId = 1;
-        when(mMockCarrierConfig.getInt(eq(CarrierConfig.ImsSs.KEY_UT_CFNR_TIMER_UPDATE_METHOD_INT)))
-                .thenReturn(SscConfig.CFNR_TIMER_UPDATE_METHOD_NOT_SUPPORT);
-
-        mSscServiceImpl.updateCallForward(tId, SscConstant.ACTION_ACTIVATION,
-                SscConstant.CONDITION_CFNR, null, 0, 20);
-        processEntireXmlDocQueryAsSuccess();
-        processPutTransactionAsSuccess(ESsType.CF, SscConstant.EVENT_SSC_UPDATE_CF,
-                SscConstant.CONDITION_CFNR);
-
-        mLooper.processAllMessages();
-        verify(mMockUtListener).utConfigurationUpdated(eq(tId));
-        verify(mMockSscTransaction).close();
-        verifyNoMoreInteractions(mMockSscTransaction);
-    }
 
     @Test
     public void testUpdateCallForward_CfAll() {
@@ -3060,7 +3827,7 @@ public class SscServiceImplTest {
                 //OCB
                 + "<ss:outgoing-communication-barring active=\"true\">"
                 + "<cp:ruleset xmlns:cp=\"urn:ietf:params:xml:ns:common-policy\">"
-                + "<cp:rule id=\"call-barring-all-outgoing\">"
+                + (!mIsOcbRulesExist ? "" : "<cp:rule id=\"call-barring-all-outgoing\">"
                 + "<cp:conditions>"
                 + (mIsCbRuleActivated ? "" : "<ss:rule-deactivated/>")
                 + "</cp:conditions>"
@@ -3085,7 +3852,7 @@ public class SscServiceImplTest {
                 + "<cp:actions>"
                 + "<ss:allow>false</ss:allow>"
                 + "</cp:actions>"
-                + "</cp:rule>"
+                + "</cp:rule>")
                 + "</cp:ruleset>"
                 + "</ss:outgoing-communication-barring>"
                 // CW

@@ -63,8 +63,8 @@
 #include "media/Media.h"
 #include "media/MediaFactory.h"
 #include "util/CallerPreferenceManager.h"
-#include "util/CancellableMethodManager.h"
-#include "util/DialogMethodManager.h"
+#include "util/ICancellableMethodManager.h"
+#include "util/IDialogMethodManager.h"
 #include "util/OperatorFeatureResolver.h"
 #include "util/UserAgentHeader.h"
 
@@ -271,15 +271,11 @@ IMS_RESULT Session::Accept()
             SetState(STATE_TERMINATED);
             CleanupMedia();
 
-            CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+            RemoveCancellableMethod();
 
             PostMessage(AMSG_SESSION_START_FAILED, 0, 0);
             return IMS_FAILURE;
         }
-
-        // CANCEL_HANDLING_AFTER_200_OK_TO_INVITE
-        // INVITE_TXN_HANDLING_CORRECTION
-        // CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
 
         // Update the call state
         UpdateCallStateOnMessageSent(piSsc->GetMessage());
@@ -368,16 +364,12 @@ IMS_RESULT Session::Accept()
             CleanupMedia();
 
             // CANCEL for re-INVITE
-            CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+            RemoveCancellableMethod();
 
             PostMessage(AMSG_SESSION_UPDATE_FAILED, 0, 0);
 
             return IMS_FAILURE;
         }
-
-        // CANCEL_HANDLING_AFTER_200_OK_TO_INVITE
-        // INVITE_TXN_HANDLING_CORRECTION
-        // CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
 
         // Update the call state
         UpdateCallStateOnMessageSent(piSsc->GetMessage());
@@ -951,14 +943,14 @@ IMS_RESULT Session::Reject()
             Ims::SetLastError(ImsError::GENERAL_ERROR);
             SetState(STATE_TERMINATED);
             CleanupMedia();
-            CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+            RemoveCancellableMethod();
 
             PostMessage(AMSG_SESSION_START_FAILED, 0, 0);
 
             return IMS_FAILURE;
         }
 
-        CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+        RemoveCancellableMethod();
 
         // Update the call state
         UpdateCallStateOnMessageSent(piSsc->GetMessage());
@@ -982,7 +974,7 @@ IMS_RESULT Session::Reject()
             CleanupMedia();
 
             // CANCEL for re-INVITE
-            CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+            RemoveCancellableMethod();
 
             PostMessage(AMSG_SESSION_UPDATE_FAILED, 0, 0);
 
@@ -990,7 +982,7 @@ IMS_RESULT Session::Reject()
         }
 
         // CANCEL for re-INVITE
-        CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+        RemoveCancellableMethod();
 
         // Update the call state
         UpdateCallStateOnMessageSent(piSsc->GetMessage());
@@ -1070,14 +1062,14 @@ IMS_RESULT Session::Reject(IN IMS_SINT32 nStatusCode)
         Ims::SetLastError(ImsError::GENERAL_ERROR);
         SetState(STATE_TERMINATED);
         CleanupMedia();
-        CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+        RemoveCancellableMethod();
 
         PostMessage(AMSG_SESSION_START_FAILED, 0, 0);
 
         return IMS_FAILURE;
     }
 
-    CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+    RemoveCancellableMethod();
 
     // Update the call state
     UpdateCallStateOnMessageSent(piSsc->GetMessage());
@@ -1149,14 +1141,14 @@ IMS_RESULT Session::RejectEx(
             Ims::SetLastError(ImsError::GENERAL_ERROR);
             SetState(STATE_TERMINATED);
             CleanupMedia();
-            CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+            RemoveCancellableMethod();
 
             PostMessage(AMSG_SESSION_START_FAILED, 0, 0);
 
             return IMS_FAILURE;
         }
 
-        CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+        RemoveCancellableMethod();
 
         // Update the call state
         UpdateCallStateOnMessageSent(piSsc->GetMessage());
@@ -1180,7 +1172,7 @@ IMS_RESULT Session::RejectEx(
             CleanupMedia();
 
             // CANCEL for re-INVITE
-            CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+            RemoveCancellableMethod();
 
             PostMessage(AMSG_SESSION_UPDATE_FAILED, 0, 0);
 
@@ -1188,7 +1180,7 @@ IMS_RESULT Session::RejectEx(
         }
 
         // CANCEL for re-INVITE
-        CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+        RemoveCancellableMethod();
 
         // Update the call state
         UpdateCallStateOnMessageSent(piSsc->GetMessage());
@@ -1269,14 +1261,14 @@ IMS_RESULT Session::RejectWithDiversion(IN const AString& strAlternativeUserAddr
         Ims::SetLastError(ImsError::GENERAL_ERROR);
         SetState(STATE_TERMINATED);
         CleanupMedia();
-        CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+        RemoveCancellableMethod();
 
         PostMessage(AMSG_SESSION_START_FAILED, 0, 0);
 
         return IMS_FAILURE;
     }
 
-    CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+    RemoveCancellableMethod();
 
     // Update the call state
     UpdateCallStateOnMessageSent(piSsc->GetMessage());
@@ -2427,7 +2419,8 @@ PROTECTED VIRTUAL IMS_BOOL Session::InitInstance()
         }
     }
 
-    m_pOaState = new SdpOaState(bSdpVersionCheck, IMS_TRUE);
+    m_pOaState = new SdpOaState(bSdpVersionCheck, IMS_TRUE,
+            SdpProfile::GetInstance()->ShouldSkipDirectionValidation(GetSlotId()));
 
     if (m_pOaState == IMS_NULL)
     {
@@ -2452,10 +2445,15 @@ PROTECTED VIRTUAL IMS_BOOL Session::InitInstance()
     // Session : MT
     else
     {
-        CancellableMethodManager::GetInstance()->AddMethod(GetName(), this);
+        AddCancellableMethod();
     }
 
-    DialogMethodManager::GetInstance()->AddMethod(GetName(), this);
+    IDialogMethodManager* piDmm =
+            ImsCoreContext::GetInstance()->GetDialogMethodManager(GetSlotId());
+    if (piDmm != IMS_NULL)
+    {
+        piDmm->AddMethod(GetName(), this);
+    }
 
     // CALLER_PREFERENCE_MANAGER
     ImsCoreContext::GetInstance()->GetCallerPreferenceManager()->CreatePreferenceWrapper(
@@ -4024,7 +4022,8 @@ PROTECTED VIRTUAL IMS_RESULT Session::HandleRequestToUpdate(IN ISipServerConnect
             // 140818, CONDITION_ACK_WAITING_STATE
             // It needs to properly handle UPDATE request(session refresh) before receiving ACK.
             if ((piResponse == IMS_NULL) || (piResponse->GetStatusCode() < SipStatusCode::SC_200) ||
-                    (GetState() == STATE_REESTABLISHING))
+                    ((GetState() == STATE_REESTABLISHING) && (piSsc->GetMessage() != IMS_NULL) &&
+                            (piSsc->GetMessage()->GetSdpBodyPart() == IMS_NULL)))
             {
                 // 4 check SDP presentity
                 IMS_TRACE_D("re-INVITE transaction is in progress; do implicitly answer "
@@ -4041,6 +4040,48 @@ PROTECTED VIRTUAL IMS_RESULT Session::HandleRequestToUpdate(IN ISipServerConnect
                 return IMS_SUCCESS;
             }
         }
+    }
+
+    // [b/494796864] SDP-less UPDATE in STATE_ESTABLISHING / STATE_REESTABLISHING is a session
+    // refresh before ACK. Answer with 200 OK without triggering early ACK or changing establishing
+    // state.
+    const ISipMessage* piSipMsg = piSsc->GetMessage();
+    if ((piSipMsg != IMS_NULL) && (piSipMsg->GetSdpBodyPart() == IMS_NULL))
+    {
+        if ((GetState() == STATE_ESTABLISHING) || (GetState() == STATE_REESTABLISHING))
+        {
+            IMS_TRACE_D("SDP-less UPDATE received in ESTABLISHING/REESTABLISHING state; answer as "
+                        "session refresh",
+                    0, 0, 0);
+
+            if (SendResponseToRefreshUpdate(piSsc) != IMS_SUCCESS)
+            {
+                piSsc->Close();
+                return IMS_FAILURE;
+            }
+
+            piSsc->Close();
+            return IMS_SUCCESS;
+        }
+    }
+
+    // [b/494796864] MT Call: UPDATE received before ACK to initial 200 OK or re-INVITE 200 OK.
+    // Act as if real ACK was received: stop 2xx retransmission, notify MTC
+    // with AMSG_SESSION_STARTED or AMSG_SESSION_UPDATED, and close connection.
+    if (GetState() == STATE_ESTABLISHING)
+    {
+        Stop2xxRetransmission();
+        AddSessionToCallControlHelperIfNotPresent();
+        SetState(STATE_ESTABLISHED);
+        PostMessage(AMSG_SESSION_STARTED, 0, 0);
+        CloseConnection(IMessage::SESSION_START);
+    }
+    else if (GetState() == STATE_REESTABLISHING)
+    {
+        Stop2xxRetransmission();
+        SetState(STATE_ESTABLISHED);
+        PostMessage(AMSG_SESSION_UPDATED, 0, 0);
+        CloseConnection(IMessage::SESSION_UPDATE);
     }
 
     // Update the Offer/Answer state
@@ -4376,12 +4417,15 @@ IMS_BOOL Session::CheckNSetSdpBodyPart(IN_OUT ISipMessage*& piSipMsg)
     piBodyPart->SetHeader(ISipMessageBodyPart::CONTENT_TYPE, Sip::STR_APPLICATION_SDP);
     piBodyPart->SetContent(objSdp);
 
-    // Set the Content-Length header
-    AString strCLen;
-    strCLen.SetNumber(objSdp.GetLength());
+    if (SipConfigProxy::ShouldAddContentLengthForSdpInMultipartBody(GetSlotId()))
+    {
+        // Set the Content-Length header
+        AString strCLen;
+        strCLen.SetNumber(objSdp.GetLength());
 
-    piBodyPart->SetHeader(
-            ISipMessageBodyPart::CONTENT_UNKNOWN, strCLen, SipHeaderName::CONTENT_LENGTH);
+        piBodyPart->SetHeader(
+                ISipMessageBodyPart::CONTENT_UNKNOWN, strCLen, SipHeaderName::CONTENT_LENGTH);
+    }
 
     IMS_TRACE_D("SDP is formed by SDP offer/answer context", 0, 0, 0);
 
@@ -5091,6 +5135,28 @@ IMS_RESULT Session::SendRequestToByeInternal()
     return IMS_SUCCESS;
 }
 
+PROTECTED
+void Session::AddCancellableMethod()
+{
+    ICancellableMethodManager* piCmm =
+            ImsCoreContext::GetInstance()->GetCancellableMethodManager(GetSlotId());
+    if (piCmm != IMS_NULL)
+    {
+        piCmm->AddMethod(GetName(), this);
+    }
+}
+
+PROTECTED
+void Session::RemoveCancellableMethod()
+{
+    ICancellableMethodManager* piCmm =
+            ImsCoreContext::GetInstance()->GetCancellableMethodManager(GetSlotId());
+    if (piCmm != IMS_NULL)
+    {
+        piCmm->RemoveMethod(GetName());
+    }
+}
+
 // REMOVE_RECORD_ROUTE_HEADERS
 PROTECTED GLOBAL void Session::RemoveRecordRouteHeaders(IN ISipMessage* piSipMsg)
 {
@@ -5180,9 +5246,14 @@ void Session::CleanupOnDestroy()
     }
 
     // Guard code for Cancellable & Dialog
-    CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+    RemoveCancellableMethod();
 
-    DialogMethodManager::GetInstance()->RemoveMethod(GetName());
+    IDialogMethodManager* piDmm =
+            ImsCoreContext::GetInstance()->GetDialogMethodManager(GetSlotId());
+    if (piDmm != IMS_NULL)
+    {
+        piDmm->RemoveMethod(GetName());
+    }
 
     // CALLER_PREFERENCE_MANAGER
     ImsCoreContext::GetInstance()->GetCallerPreferenceManager()->DestroyPreferenceWrapper(
@@ -5226,14 +5297,18 @@ IMS_RESULT Session::HandleRequestToAck(IN ISipServerConnection* piSsc)
 
     // CANCEL_HANDLING_AFTER_200_OK_TO_INVITE
     // INVITE_TXN_HANDLING_CORRECTION
-    CancellableMethodManager::GetInstance()->RemoveMethod(GetName());
+    RemoveCancellableMethod();
 
     UpdateRequestOnReceived(IMessage::SESSION_ACK, piSsc);
     // ACK transaction will be closed by the caller
     ClearConnection(IMessage::SESSION_ACK);
 
     // Update the Offer/Answer state
-    UpdateOfferAnswerStateOnMessageReceived(piSipMsg);
+    // [b/494796864] Only update OA state if not in RENEGOTIATING with in-flight UPDATE
+    if (nState != STATE_RENEGOTIATING)
+    {
+        UpdateOfferAnswerStateOnMessageReceived(piSipMsg);
+    }
 
     // Check the termination pending & do the termination procedure
     if (CheckNTerminateSession(piSipMsg))
@@ -5241,7 +5316,8 @@ IMS_RESULT Session::HandleRequestToAck(IN ISipServerConnection* piSsc)
         return IMS_SUCCESS;
     }
 
-    IMS_SINT32 nOaResult = HandleSdpOfferAnswer(piSipMsg);
+    IMS_SINT32 nOaResult = (nState == STATE_RENEGOTIATING) ? SdpOfferAnswer::RESULT_NOT_CHANGED
+                                                           : HandleSdpOfferAnswer(piSipMsg);
 
     if ((nOaResult == SdpOfferAnswer::RESULT_NOT_CHANGED) ||
             (nOaResult == SdpOfferAnswer::RESULT_SUCCESS) ||
@@ -5297,33 +5373,15 @@ IMS_RESULT Session::HandleRequestToAck(IN ISipServerConnection* piSsc)
         // Cease the 2xx retransmission
         Stop2xxRetransmission();
 
-        IMS_BOOL bInitialSession = IMS_TRUE;
-        const IMessage* piMessage = GetPreviousRequest(IMessage::SESSION_UPDATE);
-
-        if ((piMessage != IMS_NULL && piMessage->GetMethod().Equals(SipMethod::INVITE) &&
-                    piMessage->GetState() == IMessage::STATE_RECEIVED) ||
-                ((m_nCompletedListenerCalls & LISTENER_CALL_STARTED) != 0))
+        // [b/494796864] If SessionStarted has not been posted yet, post it now.
+        // SESSION_START was already closed upon receiving UPDATE in HandleRequestToUpdate.
+        // Keep SESSION_UPDATE and keep STATE_RENEGOTIATING so that in-flight UPDATE can be
+        // answered with 200 OK.
+        if ((m_nCompletedListenerCalls & LISTENER_CALL_STARTED) == 0)
         {
-            bInitialSession = IMS_FALSE;
-        }
-
-        // Handle the ACK according to the state
-        if (bInitialSession)
-        {
-            // 'Replaces' header handling..
-            // RACE_CONDITION: ACK & re-INVITE in MT
             AddSessionToCallControlHelperIfNotPresent();
-
             PostMessage(AMSG_SESSION_STARTED, 0, 0);
-
             CloseConnection(IMessage::SESSION_START);
-        }
-        else
-        {
-            SetSessionUpdateNotificationInProgress(IMS_TRUE);
-            PostMessage(AMSG_SESSION_UPDATED, 0, 0);
-
-            CloseConnection(IMessage::SESSION_UPDATE);
         }
     }
     else if (nState == STATE_TERMINATING)
@@ -5549,12 +5607,14 @@ IMS_RESULT Session::HandleRequestToInvite(IN ISipServerConnection* piSsc)
         if (CreateResponse(piSsc, SipStatusCode::SC_400) == IMS_FALSE)
         {
             IMS_TRACE_E(0, "Rejecting SDP OA failed", 0, 0, 0);
+            ClearConnection(IMessage::SESSION_START);
             return IMS_FAILURE;
         }
 
         if (!SendNUpdateResponse(IMessage::SESSION_START, piSsc))
         {
             IMS_TRACE_E(0, "Sending a response message failed", 0, 0, 0);
+            ClearConnection(IMessage::SESSION_START);
             return IMS_FAILURE;
         }
 
@@ -5570,6 +5630,7 @@ IMS_RESULT Session::HandleRequestToInvite(IN ISipServerConnection* piSsc)
         if (CreateResponse(piSsc, SipStatusCode::SC_400) == IMS_FALSE)
         {
             IMS_TRACE_E(0, "Rejecting SDP OA failed", 0, 0, 0);
+            ClearConnection(IMessage::SESSION_START);
             return IMS_FAILURE;
         }
 
@@ -5578,6 +5639,7 @@ IMS_RESULT Session::HandleRequestToInvite(IN ISipServerConnection* piSsc)
         if (!SendNUpdateResponse(IMessage::SESSION_START, piSsc))
         {
             IMS_TRACE_E(0, "Sending a response message failed", 0, 0, 0);
+            ClearConnection(IMessage::SESSION_START);
             return IMS_FAILURE;
         }
 
@@ -5802,7 +5864,7 @@ IMS_RESULT Session::HandleRequestToInviteWithinDialog(IN ISipServerConnection* p
     PostMessage(AMSG_SESSION_UPDATE_RECEIVED, 0, 0);
 
     // To cancel re-INVITE request when it is received in the mid-dialog
-    CancellableMethodManager::GetInstance()->AddMethod(GetName(), this);
+    AddCancellableMethod();
 
     return IMS_SUCCESS;
 }
@@ -7591,6 +7653,13 @@ PRIVATE
 IMS_BOOL Session::UpdateMediaOnOfferReceived(IN IMS_SINT32 nTrigger)
 {
     const SessionParameter* pSessionParam = m_pOaState->GetProposalView();
+
+    if (pSessionParam == IMS_NULL)
+    {
+        IMS_TRACE_E(0, "Getting proposal view failed", 0, 0, 0);
+        return IMS_FALSE;
+    }
+
     IMS_SINT32 nMediaCount = pSessionParam->GetMediaCount();
 
     if (nMediaCount != 0)

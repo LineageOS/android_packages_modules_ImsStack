@@ -41,10 +41,11 @@ TEST_F(SipMsgBodyListTest, GetEncodedMessageBody)
     SIP_CHAR aBuffer[BUFFER_SIZE] = {
             0,
     };
-    SIP_CHAR* pBuff = &(aBuffer[0]);
 
     /* No message body, success */
-    EXPECT_EQ(SIP_TRUE, pList->GetEncodedMessageBody(&pBuff, nLen, nullptr));
+    SipBuffer objSipBuffer1(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pList->GetEncodedMessageBody(objSipBuffer1, nullptr));
+    nLen = objSipBuffer1.GetLength();
 
     SipMsgBody* pMessageBody = new SipMsgBody();
     ASSERT_TRUE(pMessageBody != nullptr);
@@ -54,9 +55,12 @@ TEST_F(SipMsgBodyListTest, GetEncodedMessageBody)
 
     pMessageBody->SipDelete();
 
-    EXPECT_EQ(SIP_TRUE, pList->GetEncodedMessageBody(&pBuff, nLen));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer2(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pList->GetEncodedMessageBody(objSipBuffer2));
+    nLen = objSipBuffer2.GetLength();
 
-    EXPECT_STREQ("This is body1", &(aBuffer[0]));
+    EXPECT_STREQ("This is body1", objSipBuffer2.GetCharBuffer());
     EXPECT_EQ(13, nLen);
 
     pMessageBody = new SipMsgBody();
@@ -68,10 +72,11 @@ TEST_F(SipMsgBodyListTest, GetEncodedMessageBody)
     pMessageBody->SipDelete();
 
     nLen = 0;
-    pBuff = &(aBuffer[0]);
-    memset(pBuff, 0, BUFFER_SIZE);
+    memset(aBuffer, 0, BUFFER_SIZE);
 
-    EXPECT_EQ(SIP_TRUE, pList->GetEncodedMessageBody(&pBuff, nLen, "unique-boundary-1"));
+    SipBuffer objSipBuffer3(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pList->GetEncodedMessageBody(objSipBuffer3, "unique-boundary-1"));
+    nLen = objSipBuffer3.GetLength();
 
     const SIP_CHAR* pMsg = "--unique-boundary-1\r\n\
 \r\n\
@@ -81,7 +86,7 @@ This is body1\r\n\
 This is body2\r\n\
 --unique-boundary-1--\r\n";
 
-    EXPECT_STREQ(pMsg, &(aBuffer[0]));
+    EXPECT_STREQ(pMsg, objSipBuffer3.GetCharBuffer());
     EXPECT_EQ(nLen, SipPf_Strlen(pMsg));
 
     pList->SipDelete();
@@ -107,13 +112,17 @@ This is body2\r\n\
 
     pMessageBody->SipDelete();
 
-    EXPECT_EQ(SIP_TRUE, pList->GetEncodedMessageBody(&pBuff, nLen));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer4(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pList->GetEncodedMessageBody(objSipBuffer4));
+    nLen = objSipBuffer4.GetLength();
 
     nLen = 0;
-    pBuff = &(aBuffer[0]);
-    memset(pBuff, 0, BUFFER_SIZE);
+    memset(aBuffer, 0, BUFFER_SIZE);
 
-    EXPECT_EQ(SIP_TRUE, pList->GetEncodedMessageBody(&pBuff, nLen, "unique-boundary-1"));
+    SipBuffer objSipBuffer5(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pList->GetEncodedMessageBody(objSipBuffer5, "unique-boundary-1"));
+    nLen = objSipBuffer5.GetLength();
 
     const SIP_CHAR* pNullCharMsg = "--unique-boundary-1\r\n\
 \r\n\
@@ -124,9 +133,8 @@ This is \0body2\r\n\
 --unique-boundary-1--\r\n";
 
     // pNullCharMsg length = pMsg + 1 (extra '\0' character)
-    EXPECT_TRUE(memcmp(pNullCharMsg, &(aBuffer[0]), SipPf_Strlen(pMsg) + 1) == 0);
+    EXPECT_TRUE(memcmp(pNullCharMsg, objSipBuffer5.GetCharBuffer(), SipPf_Strlen(pMsg) + 1) == 0);
     EXPECT_EQ(nLen, SipPf_Strlen(pMsg) + 1);
-    EXPECT_TRUE(nLen > SipPf_Strlen(&(aBuffer[0])));  // null character present check
 
     pList->SipDelete();
 }
@@ -242,6 +250,52 @@ Test body 2\r\n\
     nLen = SipPf_Strlen(pMsg);
 
     EXPECT_EQ(SIP_FALSE, pList->DecodeMIMEBody(pMsg, pMsg + nLen, "unique-boundary"));
+
+    pList->SipDelete();
+}
+
+TEST_F(SipMsgBodyListTest, DecodeMIMEBody_BoundarySafety)
+{
+    SipMsgBodyList* pList = new SipMsgBodyList();
+    ASSERT_TRUE(pList != nullptr);
+    const SIP_CHAR* pszBoundary = "boundary";
+    const SIP_CHAR* pMsg = SIP_NULL;
+
+    // Case 1: Input ends immediately after CRLF (length 2)
+    pMsg = "\r\n";
+    EXPECT_EQ(SIP_FALSE, pList->DecodeMIMEBody(pMsg, pMsg + 2, pszBoundary));
+
+    // Case 2: Input has only partial boundary marker (length 3)
+    pMsg = "\r\n-";
+    EXPECT_EQ(SIP_FALSE, pList->DecodeMIMEBody(pMsg, pMsg + 3, pszBoundary));
+
+    // Case 3: Input has consecutive CRLFs but ends before boundary (length 4)
+    pMsg = "\r\n\r\n";
+    EXPECT_EQ(SIP_FALSE, pList->DecodeMIMEBody(pMsg, pMsg + 4, pszBoundary));
+
+    // Case 4: Incomplete CRLF at the end of SkipConsecutiveCrlf
+    pMsg = "\r\n\r";
+    EXPECT_EQ(SIP_FALSE, pList->DecodeMIMEBody(pMsg, pMsg + 3, pszBoundary));
+
+    // Case 5: Incomplete CRLF after boundary
+    pMsg = "\r\n--boundary\r";
+    EXPECT_EQ(SIP_FALSE, pList->DecodeMIMEBody(pMsg, pMsg + 13, pszBoundary));
+
+    // Case 6: No CRLF after boundary
+    pMsg = "\r\n--boundary";
+    EXPECT_EQ(SIP_FALSE, pList->DecodeMIMEBody(pMsg, pMsg + 12, pszBoundary));
+
+    // Case 7: Incomplete CRLF in headers
+    pMsg = "\r\n--boundary\r\nHeader: value\r--boundary--\r\n";
+    EXPECT_EQ(SIP_FALSE, pList->DecodeMIMEBody(pMsg, pMsg + SipPf_Strlen(pMsg), pszBoundary));
+
+    // Case 8: Empty input
+    pMsg = "";
+    EXPECT_EQ(SIP_FALSE, pList->DecodeMIMEBody(pMsg, pMsg, pszBoundary));
+
+    // Case 9: 1 byte input
+    pMsg = "-";
+    EXPECT_EQ(SIP_FALSE, pList->DecodeMIMEBody(pMsg, pMsg + 1, pszBoundary));
 
     pList->SipDelete();
 }

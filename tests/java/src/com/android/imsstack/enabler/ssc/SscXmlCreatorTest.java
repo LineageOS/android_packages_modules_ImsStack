@@ -578,6 +578,41 @@ public class SscXmlCreatorTest {
     }
 
     @Test
+    public void createXml_updateCfActivationWhenRuleDeactivatedIsNotDirectChild() {
+        String xmlData = "<ss:simservs>"
+                + "<ss:communication-diversion active=\"true\">"
+                + "<cp:ruleset>"
+                + "<cp:rule id=\"call-diversion-no-reply\">"
+                + "<cp:conditions>"
+                + "<ss:nested-dummy>"
+                + "<ss:rule-deactivated/>"
+                + "</ss:nested-dummy>"
+                + "<ss:no-answer/>"
+                + "</cp:conditions>"
+                + "<cp:actions>"
+                + "<ss:forward-to>"
+                + "<ss:target>tel:+1234567890</ss:target>"
+                + "</ss:forward-to>"
+                + "</cp:actions>"
+                + "</cp:rule>"
+                + "</cp:ruleset>"
+                + "</ss:communication-diversion>"
+                + "</ss:simservs>";
+
+        SscServiceData updateData = getCfUpdateData(ESsType.CF, SscConstant.ACTION_ACTIVATION,
+                SscConstant.CONDITION_CFNR, null, SscServiceClassUtil.SERVICE_CLASS_NONE, 0);
+
+        Element xml = mSscXmlCreator.createXml(getDocumentFromString(xmlData), updateData);
+
+        assertNotNull(xml);
+        assertEquals(SscXmlFormat.getSsElement(SLOT_0, SscXmlFormat.CONDITIONS), xml.getTagName());
+
+        NodeList nodeList = xml.getElementsByTagName(
+                SscXmlFormat.getSsElement(SLOT_0, SscXmlFormat.RULE_DEACTIVATED));
+        assertEquals(1, nodeList.getLength());
+    }
+
+    @Test
     public void createXml_updateCfActivationForVideo() {
         SscServiceData updateData = getCfUpdateData(ESsType.CF, SscConstant.ACTION_ACTIVATION,
                 SscConstant.CONDITION_CFNR, null, SscServiceClassUtil.SERVICE_CLASS_VIDEO, 0);
@@ -899,6 +934,49 @@ public class SscXmlCreatorTest {
     }
 
     @Test
+    public void createXml_updateCfRegistrationWithXcapAndUrnNamespace() {
+        String target = "+1234567890";
+        String xmlData = "<xcap:simservs xmlns:xcap=\"http://uri.etsi.org/ngn/params/xml/simservs/xcap\""
+                + " xmlns:urn=\"urn:ietf:params:xml:ns:common-policy\">"
+                + "<xcap:communication-diversion active=\"true\">"
+                + "<urn:ruleset>"
+                + "<urn:rule id=\"call-diversion-no-reply\">"
+                + "<urn:conditions>"
+                + "<xcap:rule-deactivated/>"
+                + "<xcap:no-answer/>"
+                + "</urn:conditions>"
+                + "<urn:actions>"
+                + "<xcap:forward-to>"
+                + "<xcap:target>tel:+1234567890</xcap:target>"
+                + "</xcap:forward-to>"
+                + "</urn:actions>"
+                + "</urn:rule>"
+                + "</urn:ruleset>"
+                + "</xcap:communication-diversion>"
+                + "</xcap:simservs>";
+
+        Document doc = getDocumentFromString(xmlData);
+        updateTagsAndRules(doc);
+
+        when(mMockSscUtils.getUriFromNumber(SLOT_0, target)).thenReturn(target);
+
+        SscServiceData updateData = getCfUpdateData(ESsType.CF, SscConstant.ACTION_REGISTRATION,
+                SscConstant.CONDITION_CFNR, target, SscServiceClassUtil.SERVICE_CLASS_NONE, 0);
+
+        Element xml = mSscXmlCreator.createXml(doc, updateData);
+
+        assertNotNull(xml);
+        assertEquals("urn:rule", xml.getTagName());
+
+        NodeList forwardToList = xml.getElementsByTagName("xcap:forward-to");
+        assertEquals(1, forwardToList.getLength());
+
+        Element targetElement = (Element) forwardToList.item(0).getFirstChild();
+        assertEquals("xcap:target", targetElement.getTagName());
+        assertEquals(target, targetElement.getTextContent());
+    }
+
+    @Test
     public void createXml_updateCfErasure() {
         SscServiceData updateData = getCfUpdateData(ESsType.CF, SscConstant.ACTION_ERASURE,
                 SscConstant.CONDITION_CFB, null, SscServiceClassUtil.SERVICE_CLASS_NONE, 0);
@@ -1022,6 +1100,46 @@ public class SscXmlCreatorTest {
         NodeList nodeList = xml.getElementsByTagName(
                 SscXmlFormat.getSsElement(SLOT_0, SscXmlFormat.RULE_DEACTIVATED));
         assertEquals(1, nodeList.getLength());
+    }
+
+    @Test
+    public void createXml_updateIcbWithXcapAndUrnNamespace() {
+        String xmlData = "<xcap:simservs xmlns:xcap=\"http://uri.etsi.org/ngn/params/xml/simservs/xcap\""
+                + " xmlns:urn=\"urn:ietf:params:xml:ns:common-policy\">"
+                + "<xcap:incoming-communication-barring active=\"true\">"
+                + "<urn:ruleset>"
+                + "<urn:rule id=\"call-barring-all-incoming\">"
+                + "<urn:conditions>"
+                + "</urn:conditions>"
+                + "<urn:actions>"
+                + "<xcap:allow>false</xcap:allow>"
+                + "</urn:actions>"
+                + "</urn:rule>"
+                + "</urn:ruleset>"
+                + "</xcap:incoming-communication-barring>"
+                + "</xcap:simservs>";
+
+        Document doc = getDocumentFromString(xmlData);
+        SscXmlFormat.init(SLOT_0);
+        updateTagsAndRules(doc);
+
+        when(mMockCarrierConfig.getBoolean(
+                CarrierConfig.ImsSs.KEY_UT_UPDATE_CB_WITH_CONDITIONS_ELEMENT_BOOL))
+                .thenReturn(false);
+
+        SscServiceData updateData = getCbUpdateData(ESsType.ICB, SscConstant.ACTION_DEACTIVATION,
+                SscConstant.CONDITION_BAIC, SscServiceClassUtil.SERVICE_CLASS_NONE);
+
+        Element xml = mSscXmlCreator.createXml(doc, updateData);
+
+        assertNotNull(xml);
+        assertEquals(SscXmlFormat.getSsElement(SLOT_0, SscXmlFormat.RULE), xml.getTagName());
+        assertEquals("call-barring-all-incoming", xml.getAttribute(SscXmlFormat.ID));
+
+        NodeList nodeList = xml.getElementsByTagName(
+                SscXmlFormat.getSsElement(SLOT_0, SscXmlFormat.RULE_DEACTIVATED));
+        assertEquals(1, nodeList.getLength()); // Deactivation.
+        assertEquals("xcap:rule-deactivated", nodeList.item(0).getNodeName());
     }
 
     @Test
@@ -1685,6 +1803,100 @@ public class SscXmlCreatorTest {
                 SscXmlFormat.getSsElement(SLOT_0, SscXmlFormat.ALLOW));
         assertEquals(1, allowNodeList.getLength());
         assertEquals("false", allowNodeList.item(0).getTextContent());
+    }
+
+    @Test
+    public void createXml_doNotRemoveNonStandardElement() {
+        String xmlData = "<ss:simservs>"
+                + "<ss:outgoing-communication-barring active=\"true\">"
+                + "<cp:ruleset>"
+                + "<cp:rule id=\"call-barring-all-outgoing-audio\">"
+                + "<cp:conditions/>"
+                + "<cp:actions>"
+                + "<ss:allow>false</ss:allow>"
+                + "<mmt-serv:play-announcement/>"
+                + "</cp:actions>"
+                + "</cp:rule>"
+                + "</cp:ruleset>"
+                + "</ss:outgoing-communication-barring>"
+                + "</ss:simservs>";
+
+        when(mMockCarrierConfig.getBoolean(
+                CarrierConfig.ImsSs.KEY_UT_OMIT_UNRECOGNIZED_ELEMENTS_IN_CB_ACTION_BOOL))
+                .thenReturn(false);
+        SscServiceData updateData = getCbUpdateData(ESsType.OCB, SscConstant.ACTION_ACTIVATION,
+                SscConstant.CONDITION_BAOC, SscServiceClassUtil.SERVICE_CLASS_NONE);
+        Element xml = mSscXmlCreator.createXml(getDocumentFromString(xmlData), updateData);
+
+        assertNotNull(xml);
+        assertEquals(SscXmlFormat.getSsElement(SLOT_0, SscXmlFormat.RULE), xml.getTagName());
+        assertEquals("call-barring-all-outgoing-audio", xml.getAttribute(SscXmlFormat.ID));
+
+        NodeList playAnnList = xml.getElementsByTagName("mmt-serv:play-announcement");
+        assertEquals(1, playAnnList.getLength());
+    }
+
+    @Test
+    public void createXml_removeNonStandardElementForOcbWhenAllowOnlyIsTrue() {
+        String xmlData = "<ss:simservs>"
+                + "<ss:outgoing-communication-barring active=\"true\">"
+                + "<cp:ruleset>"
+                + "<cp:rule id=\"call-barring-all-outgoing-audio\">"
+                + "<cp:conditions/>"
+                + "<cp:actions>"
+                + "<ss:allow>false</ss:allow>"
+                + "<mmt-serv:play-announcement/>"
+                + "</cp:actions>"
+                + "</cp:rule>"
+                + "</cp:ruleset>"
+                + "</ss:outgoing-communication-barring>"
+                + "</ss:simservs>";
+
+        when(mMockCarrierConfig.getBoolean(
+                CarrierConfig.ImsSs.KEY_UT_OMIT_UNRECOGNIZED_ELEMENTS_IN_CB_ACTION_BOOL))
+                .thenReturn(true);
+        SscServiceData updateData = getCbUpdateData(ESsType.OCB, SscConstant.ACTION_ACTIVATION,
+                SscConstant.CONDITION_BAOC, SscServiceClassUtil.SERVICE_CLASS_NONE);
+        Element xml = mSscXmlCreator.createXml(getDocumentFromString(xmlData), updateData);
+
+        assertNotNull(xml);
+        assertEquals(SscXmlFormat.getSsElement(SLOT_0, SscXmlFormat.RULE), xml.getTagName());
+        assertEquals("call-barring-all-outgoing-audio", xml.getAttribute(SscXmlFormat.ID));
+
+        assertNull(SscUtils.getElementByName(xml, "play-announcement"));
+    }
+
+    @Test
+    public void createXml_removeNonStandardElementForIcbWhenAllowOnlyIsTrue() {
+        String xmlData = "<ss:simservs>"
+                + "<ss:incoming-communication-barring active=\"true\">"
+                + "<cp:ruleset>"
+                + "<cp:rule id=\"call-barring-anonymous-incoming\">"
+                + "<cp:conditions>"
+                + "<ss:rule-deactivated/>"
+                + "<ss:anonymous/>"
+                + "</cp:conditions>"
+                + "<cp:actions>"
+                + "<mmt-serv:play-announcement/>"
+                + "<ss:allow>false</ss:allow>"
+                + "</cp:actions>"
+                + "</cp:rule>"
+                + "</cp:ruleset>"
+                + "</ss:incoming-communication-barring>"
+                + "</ss:simservs>";
+
+        when(mMockCarrierConfig.getBoolean(
+                CarrierConfig.ImsSs.KEY_UT_OMIT_UNRECOGNIZED_ELEMENTS_IN_CB_ACTION_BOOL))
+                .thenReturn(true);
+        SscServiceData updateData = getCbUpdateData(ESsType.ICB, SscConstant.ACTION_ACTIVATION,
+                SscConstant.CONDITION_ACR, SscServiceClassUtil.SERVICE_CLASS_NONE);
+        Element xml = mSscXmlCreator.createXml(getDocumentFromString(xmlData), updateData);
+
+        assertNotNull(xml);
+        assertEquals(SscXmlFormat.getSsElement(SLOT_0, SscXmlFormat.RULE), xml.getTagName());
+        assertEquals("call-barring-anonymous-incoming", xml.getAttribute(SscXmlFormat.ID));
+
+        assertNull(SscUtils.getElementByName(xml, "play-announcement"));
     }
 
     private void updateTagsAndRules(Document doc) {

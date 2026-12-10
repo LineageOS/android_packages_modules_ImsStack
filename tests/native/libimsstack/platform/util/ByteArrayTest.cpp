@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include "ByteArray.h"
+#include "ImsLib.h"
 #include "ImsNew.h"
 #include "ImsStrLib.h"
 
@@ -283,6 +284,50 @@ TEST_F(ByteArrayTest, AttachAndAssignment)
     EXPECT_EQ(objNewBa, objExpectedBa);
 }
 
+TEST_F(ByteArrayTest, AttachBuffer)
+{
+    const IMS_SINT32 nBufferLength = 10;
+    IMS_BYTE baBuffer[nBufferLength];
+    ByteArray objBa;
+
+    objBa.AttachBuffer(baBuffer, nBufferLength);
+
+    const ByteArray& objConstBa = objBa;
+    EXPECT_EQ(objConstBa.GetLength(), 0);
+    EXPECT_EQ(objConstBa.GetData(), baBuffer);
+
+    const IMS_BYTE byte = 'A';
+    objBa.Append(byte);
+
+    EXPECT_EQ(objBa.GetLength(), 1);
+    EXPECT_EQ(baBuffer[0], byte);
+}
+
+TEST_F(ByteArrayTest, AttachBuffer_PreventOneByteOutOfBoundWrite)
+{
+    IMS_BYTE baBuffer[1];
+    ByteArray objBa;
+    objBa.AttachBuffer(baBuffer, 1);
+
+    const ByteArray& objConstBa = objBa;
+    EXPECT_EQ(objConstBa.GetLength(), 0);
+    // External buffer will not be used after appending because the internal memory is re-allocated
+    EXPECT_NE(objConstBa.GetData(), baBuffer);
+
+    IMS_BYTE baBuffer2[2];
+    objBa.AttachBuffer(baBuffer2, 2);
+
+    const IMS_BYTE byte = 'a';
+    objBa.Append(byte);
+    EXPECT_EQ(objConstBa.GetLength(), 1);
+    EXPECT_EQ(baBuffer2[0], byte);
+
+    // The array size will be 2, and the internal memory is re-allocated
+    objBa.Append(byte);
+    EXPECT_EQ(objConstBa.GetLength(), 2);
+    EXPECT_NE(objConstBa.GetData(), baBuffer2);
+}
+
 TEST_F(ByteArrayTest, GetSubData)
 {
     const IMS_BYTE baValue[] = {'H', 'e', 'l', 'l', 'o', ',', 'w', 'o', 'r', 'l', 'd', '~', '!'};
@@ -367,6 +412,24 @@ TEST_F(ByteArrayTest, ByteRef)
     ByteArray::ByteRef objByteRef3(objBa, objBa.GetLength() + 1);
 
     EXPECT_EQ(static_cast<IMS_BYTE>(objByteRef3), 0);
+}
+
+TEST_F(ByteArrayTest, Append_OverflowAndAllocationFailureProtection)
+{
+    ByteArray objBa;
+    objBa.Append('A');  // size = 1
+
+    const IMS_BYTE* pTempPtr = reinterpret_cast<const IMS_BYTE*>(0x1234);
+
+    // Case 1: Overflow. 1 + IMS_INT_MAX overflows.
+    // Should trigger overflow check and return early without crashing.
+    objBa.Append(pTempPtr, IMS_INT_MAX);
+    EXPECT_EQ(objBa.GetLength(), 1);
+
+    // Case 2: Allocation failure. 1 + 0x7ffffff0 does not overflow, but allocation should fail.
+    // Should trigger Realloc failure check and return early without crashing.
+    objBa.Append(pTempPtr, 0x7ffffff0);
+    EXPECT_EQ(objBa.GetLength(), 1);
 }
 
 }  // namespace android

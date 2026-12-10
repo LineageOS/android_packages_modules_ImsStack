@@ -58,7 +58,7 @@ SipNameValue::~SipNameValue()
     }
     while (m_objValueList.IsEmpty() != SIP_TRUE)
     {
-        delete m_objValueList.Top();
+        delete[] m_objValueList.Top();
         m_objValueList.Pop();
     }
 }
@@ -83,8 +83,18 @@ SIP_BOOL SipNameValue::Encode(
                                 (pParameterComponent->IsValidComponent(m_pszName) == SIP_TRUE))))
         {
             SIP_CHAR* pszValue = m_objValueList.GetAt(SIP_ZERO);
-            SIP_CHAR* pszTempValue =
-                    SipPercentEncoding::DoPercentEncoding_Param(m_pszName, pszValue);
+            SIP_CHAR* pszTempValue;
+
+            if (pParameterComponent->GetComponentType() == IParameterComponent::HEADER)
+            {
+                pszTempValue =
+                        SipPercentEncoding::DoPercentEncoding_UserAndHeader(pszValue, SIP_HEADERS);
+            }
+            else
+            {
+                pszTempValue = SipPercentEncoding::DoPercentEncoding_Param(m_pszName, pszValue);
+            }
+
             objBuffer += pszTempValue;
             delete[] pszTempValue;
         }
@@ -130,19 +140,18 @@ SIP_BOOL SipNameValue::Encode(
 }
 
 SIP_BOOL SipNameValue::Encode(
-        SIP_CHAR** ppCurrPos, IParameterComponent* pParameterComponent /*= SIP_NULL*/) const
+        SipBuffer& objBuffer, IParameterComponent* pParameterComponent /*= SIP_NULL*/) const
 {
     if (m_pszName == SIP_NULL)
     {
         return SIP_FALSE;
     }
 
-    SipAbnfUtil::Append(*ppCurrPos, m_pszName);
+    objBuffer.Append(m_pszName);
 
     if (m_objValueList.IsEmpty() != SIP_TRUE)
     {
-        **ppCurrPos = EQUAL;
-        (*ppCurrPos)++;
+        objBuffer.Append(EQUAL);
 
         if ((pParameterComponent != SIP_NULL) &&
                 ((pParameterComponent->GetComponentType() == IParameterComponent::HEADER) ||
@@ -150,17 +159,26 @@ SIP_BOOL SipNameValue::Encode(
                                 (pParameterComponent->IsValidComponent(m_pszName) == SIP_TRUE))))
         {
             SIP_CHAR* pszValue = m_objValueList.GetAt(SIP_ZERO);
-            SIP_CHAR* pszTempValue =
-                    SipPercentEncoding::DoPercentEncoding_Param(m_pszName, pszValue);
-            SipAbnfUtil::Append(*ppCurrPos, pszTempValue);
+            SIP_CHAR* pszTempValue;
+
+            if (pParameterComponent->GetComponentType() == IParameterComponent::HEADER)
+            {
+                pszTempValue =
+                        SipPercentEncoding::DoPercentEncoding_UserAndHeader(pszValue, SIP_HEADERS);
+            }
+            else
+            {
+                pszTempValue = SipPercentEncoding::DoPercentEncoding_Param(m_pszName, pszValue);
+            }
+
+            objBuffer.Append(pszTempValue);
             delete[] pszTempValue;
         }
         else
         {
             if (m_eParamType == SipParameters::FEATURE)
             {
-                **ppCurrPos = DQUOTE;
-                (*ppCurrPos)++;
+                objBuffer.Append(DQUOTE);
             }
 
             SIP_UINT32 nCount = m_objValueList.GetSize();
@@ -176,21 +194,19 @@ SIP_BOOL SipNameValue::Encode(
                     return SIP_FALSE;
                 }
 
-                SipAbnfUtil::Append(*ppCurrPos, pszVal);
+                objBuffer.Append(pszVal);
 
                 /*Condition to prevent last put of separator*/
                 if (sLocalCount < (nCount - SIP_ONE))
                 {
-                    **ppCurrPos = m_Separator;
-                    (*ppCurrPos)++;
+                    objBuffer.Append(m_Separator);
                 }
                 sLocalCount++;
             }
 
             if (m_eParamType == SipParameters::FEATURE)
             {
-                **ppCurrPos = DQUOTE;
-                (*ppCurrPos)++;
+                objBuffer.Append(DQUOTE);
             }
         }
     }
@@ -314,7 +330,19 @@ SipParameters::SipParameters(const SipParameters& objParameters) :
     }
 }
 
-SipParameters::~SipParameters() {}
+SipParameters::~SipParameters()
+{
+    SIP_UINT32 nSize = m_objNameValueList.GetSize();
+    for (SIP_UINT32 nIndex = 0; nIndex < nSize; nIndex++)
+    {
+        SipNameValue* pNameValue = m_objNameValueList.GetAt(nIndex);
+        if (pNameValue != SIP_NULL)
+        {
+            pNameValue->SipDelete();
+        }
+    }
+    m_objNameValueList.Clear();
+}
 
 SIP_BOOL SipParameters::Encode(AStringBuffer& objBuffer, SIP_CHAR cDelimiter,
         IParameterComponent* pParameterComponent) const
@@ -342,7 +370,7 @@ SIP_BOOL SipParameters::Encode(AStringBuffer& objBuffer, SIP_CHAR cDelimiter,
 }
 
 SIP_BOOL SipParameters::Encode(
-        SIP_CHAR** ppCurrPos, SIP_CHAR cDelimiter, IParameterComponent* pParameterComponent) const
+        SipBuffer& objBuffer, SIP_CHAR cDelimiter, IParameterComponent* pParameterComponent) const
 {
     SIP_UINT32 nCount = m_objNameValueList.GetSize();
     SIP_UINT32 nIndex = SIP_ZERO;
@@ -351,10 +379,9 @@ SIP_BOOL SipParameters::Encode(
     {
         const SipNameValue* pNameValue = m_objNameValueList.GetAt(nIndex);
 
-        *(*ppCurrPos) = cDelimiter;
-        (*ppCurrPos)++;
+        objBuffer.Append(cDelimiter);
 
-        if (pNameValue->Encode(ppCurrPos, pParameterComponent) == SIP_FALSE)
+        if (pNameValue->Encode(objBuffer, pParameterComponent) == SIP_FALSE)
         {
             SIP_DEBUG_WARNING(ESIPTRACE_MODENCODER, "EncodeList: Encoding parameter is failed",
                     SIP_ZERO, SIP_ZERO);
@@ -522,13 +549,13 @@ SIP_BOOL SipParameters::SetParam(const SIP_CHAR* pszName, const SIP_CHAR* pszVal
         /*If the new value is NULL, remove the existing value*/
         if ((pszValue == SIP_NULL) || (SipPf_Strlen(pszValue) == SIP_ZERO))
         {
-            delete pNameValue->m_objValueList.GetAt(nPos);
+            delete[] pNameValue->m_objValueList.GetAt(nPos);
             pNameValue->m_objValueList.RemoveAt(nPos);
         }
         else
         {
             SIP_CHAR* pszVal = SipPf_Strdup(pszValue);
-            delete pNameValue->m_objValueList.GetAt(nPos);
+            delete[] pNameValue->m_objValueList.GetAt(nPos);
             pNameValue->m_objValueList.RemoveAt(nPos);
             pNameValue->m_objValueList.InsertAt(pszVal, nPos);
         }

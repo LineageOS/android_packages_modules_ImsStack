@@ -85,12 +85,17 @@ public:
     void NotifyAllowedNetworkTypesChanged(IN IMS_ULONG nNetworkTypesBitMask) override;
     void NotifyEmergencyRegistrationStateChanged(IN IMS_UINT32 nIsEmergencyAttached) override;
     void NotifySimStateChanged(IN IMS_SINT32 nState) override;
+    void NotifyPreciseDataConnectionState(IN IMS_SINT32 nState) override;
 
     // Native -> Java
     IMS_BOOL NotifyRegistered(IN IMS_SINT32 nRegType, IN AosNetworkType eNetworkType,
-            IN IMS_UINT32 nFeatureTagBits, IN const ImsList<AString>& objFeatureTags) override;
+            IN IMS_UINT32 nFeatureTagBits, IN const ImsList<AString>& objFeatureTags,
+            IN const AString& strPcscfAddress) override;
+
     IMS_BOOL NotifyRegistering(IN IMS_SINT32 nRegType, IN AosNetworkType eNetworkType,
-            IN IMS_UINT32 nFeatureTagBits, IN const ImsList<AString>& objFeatureTags) override;
+            IN IMS_UINT32 nFeatureTagBits, IN const ImsList<AString>& objFeatureTags,
+            IN const AString& strPcscfAddress) override;
+
     IMS_BOOL NotifyDeregistered(IN IMS_SINT32 nRegType, IN AosNetworkType eNetworkType,
             IN AosReasonCode eReason, IN IMS_SINT32 nDataFailureReason) override;
     IMS_BOOL NotifyDeregistering(IN IMS_SINT32 nRegType) override;

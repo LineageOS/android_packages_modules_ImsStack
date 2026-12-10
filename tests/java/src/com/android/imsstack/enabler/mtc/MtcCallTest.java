@@ -21,15 +21,16 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.any;
-import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 import android.os.Looper;
 import android.os.Parcel;
@@ -61,7 +62,6 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
-import java.util.Random;
 import java.util.Set;
 
 @RunWith(AndroidTestingRunner.class)
@@ -75,6 +75,7 @@ public class MtcCallTest extends ImsStackTest {
     @Mock private CallTracker mCT;
     @Mock private MtcConference mMtcConference;
     @Mock private MtcMediaSession mMtcMediaSession;
+    @Mock private MtcMediaSession mAnotherMtcMediaSession;
     @Mock private MtcCall.Listener mListener;
     @Mock private MtcCall.IEmergencyCallFailureListener mEmergencyCallFailureListener;
     @Mock private CallInfo mCallInfo;
@@ -130,6 +131,10 @@ public class MtcCallTest extends ImsStackTest {
                 MtcJniProxy mtcJniProxy, CallInfo callInfo, MediaInfo mediaInfo) {
             super(context, ct, index, logTag, looper, mtcConference, mtcMediaSession, mtcJniProxy,
                     callInfo, mediaInfo);
+        }
+
+        void setOldCallTypeOnUpdateAccept(int callType) {
+            mOldCallTypeOnUpdateAccept = callType;
         }
 
         @Override
@@ -189,98 +194,21 @@ public class MtcCallTest extends ImsStackTest {
         AppContext.deinit();
     }
 
-    public void sendMessageToJniListener(int command) {
-        mTestMtcCallWithMockJniProxy.createNativeCallObject();
-        mTestMtcCallWithMockJniProxy.setListener(mListener);
-
-        verify(mMtcJniProxy, atLeastOnce()).getJniInterfaceAndSetListener(anyInt(), anyInt(),
-                mJNIImsListenerCaptor.capture());
-
-        Parcel parcel = Parcel.obtain();
-        parcel.writeInt(command);
-        fillInfo(parcel);
-        parcel.setDataPosition(0);
-        mJNIImsListenerCaptor.getValue().onMessage(parcel);
-        processAllMessages();
-        parcel.recycle();
-    }
-
-    private void fillInfo(Parcel parcel) {
-        Random randomGenerator = new Random();
-        parcel.writeInt(randomGenerator.ints(IUMtcCall.SERVICETYPE_NORMAL,
-                IUMtcCall.SERVICETYPE_NORMAL + 1).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(IUMtcCall.CALLTYPE_VOIP,
-                IUMtcCall.CALLTYPE_VIDEO_RTT + 1).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(0, 2).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(0, 2).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(0, 2).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(0, 2).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(0, 2).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(0, 2).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(0, 2).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(0, 2).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(0, 2).findFirst().getAsInt());
-
-        parcel.writeInt(randomGenerator.ints(MediaInfo.AUDIO_QUALITY_AMR_NB,
-                MediaInfo.AUDIO_QUALITY_MAX).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(MediaInfo.VIDEO_QUALITY_QCIF,
-                MediaInfo.VIDEO_QUALITY_NOTUSED).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(MediaInfo.DIRECTION_RECEIVE,
-                MediaInfo.DIRECTION_SEND_RECEIVE + 1).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(MediaInfo.DIRECTION_RECEIVE,
-                MediaInfo.DIRECTION_SEND_RECEIVE + 1).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(MediaInfo.DIRECTION_RECEIVE,
-                MediaInfo.DIRECTION_SEND_RECEIVE + 1).findFirst().getAsInt());
-        parcel.writeInt(randomGenerator.ints(MediaInfo.GTTMODE_FULL,
-                MediaInfo.GTTMODE_VCO + 1).findFirst().getAsInt());
-
-        parcel.writeInt(2);
-        parcel.writeInt(SuppInfo.SUPP_TYPE_CALLERID);
-        parcel.writeString("");
-        parcel.writeInt(randomGenerator.ints(SuppInfo.CALLERID_NETWORK,
-                SuppInfo.CALLERID_IDENTITY + 1).findFirst().getAsInt());
-        parcel.writeInt(0);
-        parcel.writeInt(SuppInfo.SUPP_TYPE_CNAP);
-        parcel.writeString("test");
-        parcel.writeInt(0);
-        parcel.writeInt(0);
-    }
-
-    public void sendMessageToJniListener(int command, int send) {
-        mTestMtcCallWithMockJniProxy.createNativeCallObject();
-        mTestMtcCallWithMockJniProxy.setListener(mListener);
-
-        verify(mMtcJniProxy, atLeastOnce()).getJniInterfaceAndSetListener(anyInt(), anyInt(),
-                mJNIImsListenerCaptor.capture());
-
-        Parcel parcel = Parcel.obtain();
-        parcel.writeInt(command);
-        parcel.writeInt(send);
-        parcel.setDataPosition(0);
-        mJNIImsListenerCaptor.getValue().onMessage(parcel);
-        processAllMessages();
-        parcel.recycle();
-    }
-
-    private void sendMessageToJniListener(int command, long longValue, int intValue) {
-        mTestMtcCallWithMockJniProxy.createNativeCallObject();
-        mTestMtcCallWithMockJniProxy.setListener(mListener);
-
-        verify(mMtcJniProxy, atLeastOnce()).getJniInterfaceAndSetListener(anyInt(), anyInt(),
-                mJNIImsListenerCaptor.capture());
-
-        Parcel parcel = Parcel.obtain();
-        parcel.writeInt(command);
-        fillInfo(parcel);
-        parcel.writeLong(longValue);
-        parcel.writeInt(intValue);
-        parcel.setDataPosition(0);
-        mJNIImsListenerCaptor.getValue().onMessage(parcel);
-        processAllMessages();
-        parcel.recycle();
-    }
-
-    private void sendMessageToJniListener(int command, CallReasonInfo callReasonInfo) {
+    /**
+     * Helper method to simulate receiving a JNI message from the native layer.
+     *
+     * This method constructs a {@link Parcel} with the specified command and arguments, captures
+     * the registered {@link JniImsListener}, and triggers its {@code onMessage} method to
+     * simulate an event originating from the native IMS stack.
+     *
+     * @param command The integer command representing
+     *                the JNI event(e.g., {@link IUMtcCall#STARTED}).
+     * @param args    A variable number of arguments to be written into the parcel. Supported types
+     *                include {@link CallInfo}, {@link MediaInfo}, {@link SuppInfo},
+     *                {@link CallReasonInfo}, {@link UsersInfo}, {@link Integer}, {@link Long},
+     *                {@link String}, and {@link Boolean}.
+     */
+    public void sendMessageToJniListener(int command, Object... args) {
         mTestMtcCallWithMockJniProxy.createNativeCallObject();
         mTestMtcCallWithMockJniProxy.setListener(mListener);
         mTestMtcCallWithMockJniProxy.setEmergencyCallFailureListener(mEmergencyCallFailureListener);
@@ -290,11 +218,206 @@ public class MtcCallTest extends ImsStackTest {
 
         Parcel parcel = Parcel.obtain();
         parcel.writeInt(command);
-        callReasonInfo.writeToParcel(parcel, 0);
+
+        if (args != null) {
+            for (Object arg : args) {
+                if (arg instanceof CallInfo) {
+                    ((CallInfo) arg).writeToParcel(parcel, 0);
+                } else if (arg instanceof MediaInfo) {
+                    ((MediaInfo) arg).writeToParcel(parcel, 0);
+                } else if (arg instanceof SuppInfo) {
+                    ((SuppInfo) arg).writeToParcel(parcel, 0);
+                } else if (arg instanceof CallReasonInfo) {
+                    ((CallReasonInfo) arg).writeToParcel(parcel, 0);
+                } else if (arg instanceof UsersInfo) {
+                    ((UsersInfo) arg).writeToParcel(parcel, 0);
+                } else if (arg instanceof Integer) {
+                    parcel.writeInt((Integer) arg);
+                } else if (arg instanceof Long) {
+                    parcel.writeLong((Long) arg);
+                } else if (arg instanceof String) {
+                    parcel.writeString((String) arg);
+                } else if (arg instanceof Boolean) {
+                    parcel.writeInt((Boolean) arg ? 1 : 0);
+                }
+            }
+        }
+
         parcel.setDataPosition(0);
         mJNIImsListenerCaptor.getValue().onMessage(parcel);
         processAllMessages();
         parcel.recycle();
+    }
+
+    @Test
+    public void testJniListenerUpdatedForHoldStateRestore() {
+        MediaInfo mediaInfo = new MediaInfo();
+        mediaInfo.audioDir = MediaInfo.DIRECTION_INACTIVE;
+
+        // Case#1: Request dowgrade from RTT to voice
+        mTestMtcCallWithMockJniProxy.createNativeCallObject();
+        mTestMtcCallWithMockJniProxy.setCallType(IUMtcCall.CALLTYPE_RTT);
+        mTestMtcCallWithMockJniProxy.setCallState(CallTracker.CALL_STATE_OFFHOOK);
+        mTestMtcCallWithMockJniProxy.setUpdateState(MtcCall.UPDATE_STATE_SENT);
+        mTestMtcCallWithMockJniProxy.setOnHold(false);
+        mTestMtcCallWithMockJniProxy.setOnHeld(false);
+
+        CallInfo callInfo1 = new CallInfo();
+        callInfo1.callType = IUMtcCall.CALLTYPE_VOIP;
+        sendMessageToJniListener(IUMtcCall.UPDATED, callInfo1, mediaInfo, new SuppInfo());
+
+        assertEquals(IUMtcCall.CALLTYPE_VOIP, mTestMtcCallWithMockJniProxy.getCallType());
+        assertTrue(mTestMtcCallWithMockJniProxy.isOnHold());
+        assertTrue(mTestMtcCallWithMockJniProxy.isOnHeld());
+
+        // Case#2: Request update for VT call without call type change
+        mTestMtcCallWithMockJniProxy.createNativeCallObject();
+        mTestMtcCallWithMockJniProxy.setCallType(IUMtcCall.CALLTYPE_VT);
+        mTestMtcCallWithMockJniProxy.setCallState(CallTracker.CALL_STATE_OFFHOOK);
+        mTestMtcCallWithMockJniProxy.setUpdateState(MtcCall.UPDATE_STATE_SENT);
+        mTestMtcCallWithMockJniProxy.setOnHold(false);
+        mTestMtcCallWithMockJniProxy.setOnHeld(false);
+        mediaInfo.videoDir = MediaInfo.DIRECTION_SEND_RECEIVE;
+
+        CallInfo callInfo2 = new CallInfo();
+        callInfo2.callType = IUMtcCall.CALLTYPE_VT;
+        sendMessageToJniListener(IUMtcCall.UPDATED, callInfo2, mediaInfo, new SuppInfo());
+
+        assertEquals(IUMtcCall.CALLTYPE_VT, mTestMtcCallWithMockJniProxy.getCallType());
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHold());
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHeld());
+
+        // Case#3: Received upgrade from voice to RTT
+        mTestMtcCallWithMockJniProxy.createNativeCallObject();
+        mTestMtcCallWithMockJniProxy.setCallType(IUMtcCall.CALLTYPE_RTT);
+        mTestMtcCallWithMockJniProxy.setOldCallTypeOnUpdateAccept(IUMtcCall.CALLTYPE_VOIP);
+        mTestMtcCallWithMockJniProxy.setCallState(CallTracker.CALL_STATE_OFFHOOK);
+        mTestMtcCallWithMockJniProxy.setUpdateState(MtcCall.UPDATE_STATE_ACCEPTED);
+        mTestMtcCallWithMockJniProxy.setOnHold(false);
+        mTestMtcCallWithMockJniProxy.setOnHeld(false);
+        mediaInfo.videoDir = MediaInfo.DIRECTION_INVALID;
+
+        CallInfo callInfo3 = new CallInfo();
+        callInfo3.callType = IUMtcCall.CALLTYPE_RTT;
+        sendMessageToJniListener(IUMtcCall.UPDATED, callInfo3, mediaInfo, new SuppInfo());
+
+        assertEquals(IUMtcCall.CALLTYPE_RTT, mTestMtcCallWithMockJniProxy.getCallType());
+        assertTrue(mTestMtcCallWithMockJniProxy.isOnHold());
+        assertTrue(mTestMtcCallWithMockJniProxy.isOnHeld());
+
+        // Case#4: Received update for VT call without call type change
+        mTestMtcCallWithMockJniProxy.createNativeCallObject();
+        mTestMtcCallWithMockJniProxy.setCallType(IUMtcCall.CALLTYPE_VT);
+        mTestMtcCallWithMockJniProxy.setOldCallTypeOnUpdateAccept(IUMtcCall.CALLTYPE_VT);
+        mTestMtcCallWithMockJniProxy.setCallState(CallTracker.CALL_STATE_OFFHOOK);
+        mTestMtcCallWithMockJniProxy.setUpdateState(MtcCall.UPDATE_STATE_ACCEPTED);
+        mTestMtcCallWithMockJniProxy.setOnHold(false);
+        mTestMtcCallWithMockJniProxy.setOnHeld(false);
+        mediaInfo.videoDir = MediaInfo.DIRECTION_SEND_RECEIVE;
+
+        CallInfo callInfo4 = new CallInfo();
+        callInfo4.callType = IUMtcCall.CALLTYPE_VT;
+        sendMessageToJniListener(IUMtcCall.UPDATED, callInfo4, mediaInfo, new SuppInfo());
+
+        assertEquals(IUMtcCall.CALLTYPE_VT, mTestMtcCallWithMockJniProxy.getCallType());
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHold());
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHeld());
+    }
+
+    @Test
+    public void testSetNonVideoHoldState() {
+        CallInfo callInfo = new CallInfo();
+        MediaInfo mediaInfo = new MediaInfo();
+        SuppInfo suppInfo = new SuppInfo();
+
+        mTestMtcCallWithMockJniProxy.setCallState(CallTracker.CALL_STATE_OFFHOOK);
+
+        // Case#1: Restore Voice call's OnHold state only
+        mTestMtcCallWithMockJniProxy.setCallType(IUMtcCall.CALLTYPE_VT);
+        mTestMtcCallWithMockJniProxy.setUpdateState(MtcCall.UPDATE_STATE_SENT);
+        mTestMtcCallWithMockJniProxy.setOnHold(false);
+        mTestMtcCallWithMockJniProxy.setOnHeld(false);
+
+        callInfo.callType = IUMtcCall.CALLTYPE_VOIP;
+        mediaInfo.audioDir = MediaInfo.DIRECTION_SEND;
+
+        sendMessageToJniListener(IUMtcCall.UPDATED, callInfo, mediaInfo, suppInfo);
+
+        assertTrue(mTestMtcCallWithMockJniProxy.isOnHold());
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHeld());
+
+        // Case#2: Restore RTT call's OnHeld state only
+        mTestMtcCallWithMockJniProxy.setCallType(IUMtcCall.CALLTYPE_VT);
+        mTestMtcCallWithMockJniProxy.setUpdateState(MtcCall.UPDATE_STATE_SENT);
+        mTestMtcCallWithMockJniProxy.setOnHold(false);
+        mTestMtcCallWithMockJniProxy.setOnHeld(false);
+
+        callInfo.callType = IUMtcCall.CALLTYPE_RTT;
+        mediaInfo.audioDir = MediaInfo.DIRECTION_RECEIVE ;
+
+        sendMessageToJniListener(IUMtcCall.UPDATED, callInfo, mediaInfo, suppInfo);
+
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHold());
+        assertTrue(mTestMtcCallWithMockJniProxy.isOnHeld());
+
+        // Case#3: Do nothing for VT call
+        mTestMtcCallWithMockJniProxy.setCallType(IUMtcCall.CALLTYPE_VOIP);
+        mTestMtcCallWithMockJniProxy.setUpdateState(MtcCall.UPDATE_STATE_SENT);
+        mTestMtcCallWithMockJniProxy.setOnHold(false);
+        mTestMtcCallWithMockJniProxy.setOnHeld(false);
+
+        callInfo.callType = IUMtcCall.CALLTYPE_VT;
+        mediaInfo.audioDir = MediaInfo.DIRECTION_INACTIVE;
+
+        sendMessageToJniListener(IUMtcCall.UPDATED, callInfo, mediaInfo, suppInfo);
+
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHold());
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHeld());
+    }
+
+    @Test
+    public void testSetHoldStateOnCallStarted() {
+        CallInfo callInfo = new CallInfo();
+        MediaInfo mediaInfo = new MediaInfo();
+        SuppInfo suppInfo = new SuppInfo();
+
+        callInfo.callType = IUMtcCall.CALLTYPE_VOIP;
+
+        // Case 1: Voice call - Local hold (should not set onHeld)
+        mTestMtcCallWithMockJniProxy.setOnHold(false);
+        mTestMtcCallWithMockJniProxy.setOnHeld(false);
+        mediaInfo.audioDir = MediaInfo.DIRECTION_SEND;
+        sendMessageToJniListener(IUMtcCall.STARTED, callInfo, mediaInfo, suppInfo);
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHold());
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHeld());
+
+        // Case 2: Voice call - Remote hold (should set onHeld)
+        mTestMtcCallWithMockJniProxy.setOnHold(false);
+        mTestMtcCallWithMockJniProxy.setOnHeld(false);
+        mediaInfo.audioDir = MediaInfo.DIRECTION_RECEIVE;
+        sendMessageToJniListener(IUMtcCall.STARTED, callInfo, mediaInfo, suppInfo);
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHold());
+        assertTrue(mTestMtcCallWithMockJniProxy.isOnHeld());
+
+        callInfo.callType = IUMtcCall.CALLTYPE_VT;
+
+        // Case 3: Video call - Local hold (should not set onHeld)
+        mTestMtcCallWithMockJniProxy.setOnHold(false);
+        mTestMtcCallWithMockJniProxy.setOnHeld(false);
+        mediaInfo.audioDir = MediaInfo.DIRECTION_SEND;
+        mediaInfo.videoDir = MediaInfo.DIRECTION_SEND;
+        sendMessageToJniListener(IUMtcCall.STARTED, callInfo, mediaInfo, suppInfo);
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHold());
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHeld());
+
+        // Case 4: Video call - Remote hold (should set onHeld)
+        mTestMtcCallWithMockJniProxy.setOnHold(false);
+        mTestMtcCallWithMockJniProxy.setOnHeld(false);
+        mediaInfo.audioDir = MediaInfo.DIRECTION_RECEIVE;
+        mediaInfo.videoDir = MediaInfo.DIRECTION_RECEIVE;
+        sendMessageToJniListener(IUMtcCall.STARTED, callInfo, mediaInfo, suppInfo);
+        assertFalse(mTestMtcCallWithMockJniProxy.isOnHold());
+        assertTrue(mTestMtcCallWithMockJniProxy.isOnHeld());
     }
 
     @Test
@@ -847,7 +970,8 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testJniListenerStarted() {
-        sendMessageToJniListener(IUMtcCall.STARTED);
+        sendMessageToJniListener(IUMtcCall.STARTED,
+                new CallInfo(), new MediaInfo(), new SuppInfo());
 
         assertEquals(CallTracker.CALL_STATE_OFFHOOK, mTestMtcCallWithMockJniProxy.getCallState());
         verify(mCT, times(1)).updateCallState(
@@ -859,7 +983,7 @@ public class MtcCallTest extends ImsStackTest {
     @Test
     public void testJniListenerStartFailed() {
         mTestMtcCallWithMockJniProxy.setCallState(CallTracker.CALL_STATE_RINGBACK);
-        sendMessageToJniListener(IUMtcCall.START_FAILED);
+        sendMessageToJniListener(IUMtcCall.START_FAILED, new CallReasonInfo());
 
         assertEquals(CallTracker.CALL_STATE_IDLE, mTestMtcCallWithMockJniProxy.getCallState());
         verify(mCT, times(1)).updateCallState(
@@ -867,7 +991,7 @@ public class MtcCallTest extends ImsStackTest {
         verify(mListener, times(1)).onCallStartFailed(eq(mTestMtcCallWithMockJniProxy), any());
 
         mTestMtcCallWithMockJniProxy.setDetails(Call.Details.ON_PRE_INCOMING, true);
-        sendMessageToJniListener(IUMtcCall.START_FAILED);
+        sendMessageToJniListener(IUMtcCall.START_FAILED, new CallReasonInfo());
 
         verify(mCT, times(1)).updateCallState(
                 eq(mTestMtcCallWithMockJniProxy), eq(CallTracker.CALL_EVENT_TERMINATED), eq(null));
@@ -1001,7 +1125,7 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testJniListenerInitiating() {
-        sendMessageToJniListener(IUMtcCall.INITIATING);
+        sendMessageToJniListener(IUMtcCall.INITIATING, new CallInfo(), new MediaInfo());
 
         assertEquals(CallTracker.CALL_STATE_IDLE, mTestMtcCallWithMockJniProxy.getCallState());
         verify(mListener, times(1)).onCallInitiating(
@@ -1010,7 +1134,8 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testJniListenerProgressing() {
-        sendMessageToJniListener(IUMtcCall.PROGRESSING);
+        sendMessageToJniListener(IUMtcCall.PROGRESSING,
+                new CallInfo(), new MediaInfo(), new SuppInfo());
 
         assertEquals(CallTracker.CALL_STATE_RINGBACK, mTestMtcCallWithMockJniProxy.getCallState());
         verify(mListener, times(1)).onCallProgressing(
@@ -1020,7 +1145,7 @@ public class MtcCallTest extends ImsStackTest {
     @Test
     public void testJniListenerHeld() {
         mTestMtcCallWithMockJniProxy.setCallState(CallTracker.CALL_STATE_OFFHOOK);
-        sendMessageToJniListener(IUMtcCall.HELD);
+        sendMessageToJniListener(IUMtcCall.HELD, new CallInfo(), new MediaInfo(), new SuppInfo());
 
         assertTrue(mTestMtcCallWithMockJniProxy.isOnHold());
         verify(mCT, times(1)).updateCallState(
@@ -1031,7 +1156,7 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testJniListenerHoldFailed() {
-        sendMessageToJniListener(IUMtcCall.HOLD_FAILED);
+        sendMessageToJniListener(IUMtcCall.HOLD_FAILED, new CallReasonInfo());
 
         verify(mListener, times(1)).onCallHoldFailed(eq(mTestMtcCallWithMockJniProxy), any());
     }
@@ -1039,7 +1164,8 @@ public class MtcCallTest extends ImsStackTest {
     @Test
     public void testJniListenerHeldBy() {
         mTestMtcCallWithMockJniProxy.setCallState(CallTracker.CALL_STATE_OFFHOOK);
-        sendMessageToJniListener(IUMtcCall.HELD_BY);
+        sendMessageToJniListener(IUMtcCall.HELD_BY,
+                new CallInfo(), new MediaInfo(), new SuppInfo());
 
         assertTrue(mTestMtcCallWithMockJniProxy.isOnHeld());
 
@@ -1051,7 +1177,8 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testJniListenerResumed() {
-        sendMessageToJniListener(IUMtcCall.RESUMED);
+        sendMessageToJniListener(IUMtcCall.RESUMED,
+                new CallInfo(), new MediaInfo(), new SuppInfo());
 
         verify(mCT, times(1)).updateCallState(
                 eq(mTestMtcCallWithMockJniProxy), eq(CallTracker.CALL_EVENT_UPDATED), eq(null));
@@ -1061,7 +1188,7 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testJniListenerResumeFailed() {
-        sendMessageToJniListener(IUMtcCall.RESUME_FAILED);
+        sendMessageToJniListener(IUMtcCall.RESUME_FAILED, new CallReasonInfo());
 
         verify(mListener, times(1)).onCallResumeFailed(eq(mTestMtcCallWithMockJniProxy), any());
     }
@@ -1070,7 +1197,8 @@ public class MtcCallTest extends ImsStackTest {
     public void testJniListenerResumedBy() {
         mTestMtcCallWithMockJniProxy.setUpdateState(mTestMtcCall.UPDATE_STATE_RESUME_ACCEPTED);
 
-        sendMessageToJniListener(IUMtcCall.RESUMED_BY);
+        sendMessageToJniListener(IUMtcCall.RESUMED_BY,
+                new CallInfo(), new MediaInfo(), new SuppInfo());
 
         assertEquals(mTestMtcCall.UPDATE_STATE_IDLE,
                 mTestMtcCallWithMockJniProxy.getUpdateState());
@@ -1082,7 +1210,7 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testJniListenerTerminated() {
-        sendMessageToJniListener(IUMtcCall.TERMINATED);
+        sendMessageToJniListener(IUMtcCall.TERMINATED, new CallReasonInfo());
 
         verify(mCT, times(1)).updateCallState(
                 eq(mTestMtcCallWithMockJniProxy), eq(CallTracker.CALL_EVENT_TERMINATED), eq(null));
@@ -1091,7 +1219,8 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testJniListenerIncomingUpdate() {
-        sendMessageToJniListener(IUMtcCall.INCOMING_UPDATE);
+        sendMessageToJniListener(IUMtcCall.INCOMING_UPDATE,
+                new CallInfo(), new MediaInfo(), new SuppInfo());
 
         assertEquals(mTestMtcCall.UPDATE_STATE_RECEIVED,
                 mTestMtcCallWithMockJniProxy.getUpdateState());
@@ -1101,14 +1230,16 @@ public class MtcCallTest extends ImsStackTest {
 
         mTestMtcCallWithMockJniProxy.setUpdateState(mTestMtcCallWithMockJniProxy.UPDATE_STATE_SENT);
 
-        sendMessageToJniListener(IUMtcCall.INCOMING_UPDATE);
+        sendMessageToJniListener(IUMtcCall.INCOMING_UPDATE,
+                new CallInfo(), new MediaInfo(), new SuppInfo());
 
         verify(mMtcJniProxy, times(1)).sendDataToNative(anyLong(), any());
     }
 
     @Test
     public void testJniListenerUpdated() {
-        sendMessageToJniListener(IUMtcCall.UPDATED);
+        sendMessageToJniListener(IUMtcCall.UPDATED,
+                new CallInfo(), new MediaInfo(), new SuppInfo());
 
         verify(mCT, times(1)).updateCallState(
                 eq(mTestMtcCallWithMockJniProxy), eq(CallTracker.CALL_EVENT_UPDATED), eq(null));
@@ -1116,7 +1247,8 @@ public class MtcCallTest extends ImsStackTest {
                 eq(mTestMtcCallWithMockJniProxy), any(), any(), any());
 
         mTestMtcCallWithMockJniProxy.setUpdateState(MtcCall.UPDATE_STATE_ACCEPTED);
-        sendMessageToJniListener(IUMtcCall.UPDATED);
+        sendMessageToJniListener(IUMtcCall.UPDATED,
+                new CallInfo(), new MediaInfo(), new SuppInfo());
 
         verify(mCT, times(2)).updateCallState(
                 eq(mTestMtcCallWithMockJniProxy), eq(CallTracker.CALL_EVENT_UPDATED), eq(null));
@@ -1126,14 +1258,15 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testJniListenerUpdateFailed() {
-        sendMessageToJniListener(IUMtcCall.UPDATE_FAILED);
+        sendMessageToJniListener(IUMtcCall.UPDATE_FAILED, new CallReasonInfo());
 
         verify(mListener, times(1)).onCallUpdateFailed(eq(mTestMtcCallWithMockJniProxy), any());
     }
 
     @Test
     public void testJniListenerUpdatedBy() {
-        sendMessageToJniListener(IUMtcCall.UPDATED_BY);
+        sendMessageToJniListener(IUMtcCall.UPDATED_BY,
+                new CallInfo(), new MediaInfo(), new SuppInfo());
 
         verify(mCT, times(1)).updateCallState(
                 eq(mTestMtcCallWithMockJniProxy), eq(CallTracker.CALL_EVENT_UPDATED), eq(null));
@@ -1143,26 +1276,27 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testJniListenerNotifyInfo() {
-        sendMessageToJniListener(IUMtcCall.NOTIFY_INFO, 110);
+        sendMessageToJniListener(IUMtcCall.NOTIFY_INFO, 110, "test", 0, false);
 
         verify(mMtcMediaSession, times(1)).notifyMediaInfoChanged(eq(110), anyInt(), any());
 
-        sendMessageToJniListener(IUMtcCall.NOTIFY_INFO);
+        sendMessageToJniListener(IUMtcCall.NOTIFY_INFO, 1, "test", 0, false);
 
         verify(mListener, times(1)).onCallInfoUpdated(
-                eq(mTestMtcCallWithMockJniProxy), anyInt(), any(), anyInt(), anyBoolean());
+                eq(mTestMtcCallWithMockJniProxy), eq(1), eq("test"), eq(0), eq(false));
     }
 
     @Test
     public void testJniListenerDefaultConference() {
-        sendMessageToJniListener(IUConf.NOTIFY_USERS_INFO);
+        sendMessageToJniListener(IUConf.NOTIFY_USERS_INFO, new UsersInfo());
 
         verify(mMtcConference, times(1)).handleMessage(anyInt(), any());
     }
 
     @Test
     public void testJniListenerIncomingResume() {
-        sendMessageToJniListener(IUMtcCall.INCOMING_RESUME);
+        sendMessageToJniListener(IUMtcCall.INCOMING_RESUME,
+                new CallInfo(), new MediaInfo(), new SuppInfo());
 
         verify(mListener, times(1)).onCallUpdateResumeReceived(
                 eq(mTestMtcCallWithMockJniProxy), any(), any(), any());
@@ -1170,7 +1304,8 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testJniListenerIncomingCallReceived() {
-        sendMessageToJniListener(IUMtcCall.INCOMING_CALL_RECEIVED);
+        sendMessageToJniListener(IUMtcCall.INCOMING_CALL_RECEIVED,
+                1, new CallInfo(), new MediaInfo(), 0, "123", "456", new SuppInfo());
 
         verify(mCT, times(1)).updateCallState(eq(mTestMtcCallWithMockJniProxy),
                 eq(CallTracker.CALL_EVENT_INCOMING_RECEIVED), eq(null));
@@ -1180,10 +1315,10 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testJniListenerCallInfoChanged() {
-        sendMessageToJniListener(IUMtcCall.CALL_INFO_CHANGED);
+        sendMessageToJniListener(IUMtcCall.CALL_INFO_CHANGED, new CallInfo());
 
         verify(mListener, times(1)).onCallInfoChanged(
-                eq(mTestMtcCallWithMockJniProxy), any());
+                eq(mTestMtcCallWithMockJniProxy), any(CallInfo.class));
     }
 
     @Test
@@ -1251,17 +1386,70 @@ public class MtcCallTest extends ImsStackTest {
 
     @Test
     public void testTextSessionListener() {
+        // Verifies that RTT-related callbacks from TextSessionListener are correctly
+        // propagated to the MtcCall.Listener.
         mTestMtcCall.setListener(mListener);
+        final String rttMessage = "hello";
 
-        mTestMtcCall.getTextListener().onRttMessageReceived(mMtcMediaSession, "");
+        // Verifies RTT message is received and propagated to the listener.
+        mTestMtcCall.getTextListener().onRttMessageReceived(mMtcMediaSession, rttMessage);
         processAllMessages();
 
-        verify(mListener, times(1)).onCallRttMessageReceived(eq(mTestMtcCall), any());
+        // Assert that the listener's onCallRttMessageReceived method is called with the correct
+        // message.
+        verify(mListener).onCallRttMessageReceived(eq(mTestMtcCall), eq(rttMessage));
 
+        // Verifies RTT audio indication (true) is received and propagated to the listener.
         mTestMtcCall.getTextListener().onRttAudioIndication(mMtcMediaSession, true);
         processAllMessages();
 
-        verify(mListener, times(1)).onCallRttAudioIndication(eq(mTestMtcCall), eq(true));
+        // Assert that the listener's onCallRttAudioIndication method is called with true.
+        verify(mListener).onCallRttAudioIndication(eq(mTestMtcCall), eq(true));
+
+        // Verifies RTT audio indication (false) is received and propagated to the listener.
+        mTestMtcCall.getTextListener().onRttAudioIndication(mMtcMediaSession, false);
+        processAllMessages();
+
+        // Assert that the listener's onCallRttAudioIndication method is called with false.
+        verify(mListener).onCallRttAudioIndication(eq(mTestMtcCall), eq(false));
+
+        // Verifies that TextSessionListener callbacks are ignored if they come from an
+        // unexpected MtcMediaSession instance.
+        // Trigger RTT message from a different media session.
+        mTestMtcCall.getTextListener().onRttMessageReceived(mAnotherMtcMediaSession, "test");
+        processAllMessages();
+
+        // Trigger RTT audio indication from a different media session.
+        mTestMtcCall.getTextListener().onRttAudioIndication(mAnotherMtcMediaSession, true);
+        processAllMessages();
+
+        // Verify that no listener methods were called because the session was
+        // incorrect.
+        // The TextSessionListener should have returned early without sending a message
+        // to the
+        // handler.
+        verifyNoMoreInteractions(mListener);
+
+        // Verifies that no crash occurs when TextSessionListener callbacks are
+        // triggered
+        // but the MtcCall listener is null.
+        mTestMtcCall.setListener(null);
+
+        // Ensure listener is not set (it's null by default after setup)
+        assertFalse(mTestMtcCall.hasListener());
+
+        // Trigger RTT message received. The handler should receive the message but do
+        // nothing
+        // because the listener is null.
+        mTestMtcCall.getTextListener().onRttMessageReceived(mMtcMediaSession, "test");
+        processAllMessages();
+
+        // Trigger RTT audio indication.
+        mTestMtcCall.getTextListener().onRttAudioIndication(mMtcMediaSession, true);
+        processAllMessages();
+
+        // Verify that no listener methods were called, and no crash occurred.
+        verifyNoMoreInteractions(mListener);
     }
 
     @Test
@@ -1272,5 +1460,26 @@ public class MtcCallTest extends ImsStackTest {
         processAllMessages();
         verify(mListener, times(1)).onNotifyIncomingDtmfReceived(
                 eq(mTestMtcCall), eq(dtmfDigit));
+    }
+
+    @Test
+    public void testUpdateCallExtrasAutoRejectedCallPreservesReasonInfo() {
+        IncomingRejectedMtcCall incomingCall = mock(IncomingRejectedMtcCall.class);
+        incomingCall.callInfo = new CallInfo();
+        incomingCall.mediaInfo = new MediaInfo();
+        incomingCall.suppInfo = new SuppInfo();
+        incomingCall.rejectedReason = CallReasonInfo.CODE_SIP_SERVICE_UNAVAILABLE;
+        incomingCall.extraCode = 503;
+        incomingCall.extraMessage = "Service Unavailable";
+        when(incomingCall.isAutoRejectedCall()).thenReturn(true);
+
+        mTestMtcCall.updateCallExtras(incomingCall);
+
+        assertTrue(mTestMtcCall.isTerminatedByAutoRejectedCall());
+        CallReasonInfo reason = mTestMtcCall.getAutoRejectReason();
+        assertNotNull(reason);
+        assertEquals(CallReasonInfo.CODE_SIP_SERVICE_UNAVAILABLE, reason.mCode);
+        assertEquals(503, reason.mExtraCode);
+        assertEquals("Service Unavailable", reason.mExtraMessage);
     }
 }

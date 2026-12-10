@@ -1195,7 +1195,7 @@ TEST_F(MtcSessionTest, GetExtensionSetReturnsMember)
     EXPECT_TRUE(objExtensionSet.IsAvailableOnLocal(MtcExtensionSet::OPTION_TAG_PRECONDITION));
 }
 
-TEST_F(MtcSessionTest, PreconditionExtensionIsNotAvailableByConfig)
+TEST_F(MtcSessionTest, PreconditionExtensionIsNotAvailableForNormalCallByConfig)
 {
     ON_CALL(*pConfigurationProxy,
             GetBoolean(ConfigVoice::KEY_VOICE_QOS_PRECONDITION_SUPPORTED_BOOL))
@@ -1203,6 +1203,38 @@ TEST_F(MtcSessionTest, PreconditionExtensionIsNotAvailableByConfig)
     CreateMtcSession();
     const MtcExtensionSet& objExtensionSet = pMtcSession->GetExtensionSet();
     EXPECT_FALSE(objExtensionSet.IsAvailableOnLocal(MtcExtensionSet::OPTION_TAG_PRECONDITION));
+}
+
+TEST_F(MtcSessionTest, PreconditionExtensionIsNotAvailableForEmergencyCallByConfig)
+{
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigEmergency::KEY_EMERGENCY_QOS_PRECONDITION_SUPPORTED_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
+    CreateMtcSession();
+    const MtcExtensionSet& objExtensionSet = pMtcSession->GetExtensionSet();
+    EXPECT_FALSE(objExtensionSet.IsAvailableOnLocal(MtcExtensionSet::OPTION_TAG_PRECONDITION));
+}
+
+TEST_F(MtcSessionTest, PreconditionExtensionIsAvailableForNormalCallByConfig)
+{
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_VOICE_QOS_PRECONDITION_SUPPORTED_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+    CreateMtcSession();
+    const MtcExtensionSet& objExtensionSet = pMtcSession->GetExtensionSet();
+    EXPECT_TRUE(objExtensionSet.IsAvailableOnLocal(MtcExtensionSet::OPTION_TAG_PRECONDITION));
+}
+
+TEST_F(MtcSessionTest, PreconditionExtensionIsAvailableForEmergencyCallByConfig)
+{
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigEmergency::KEY_EMERGENCY_QOS_PRECONDITION_SUPPORTED_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+    objCallInfo.eEmergencyType = EmergencyType::EMERGENCY_ROUTING;
+    CreateMtcSession();
+    const MtcExtensionSet& objExtensionSet = pMtcSession->GetExtensionSet();
+    EXPECT_TRUE(objExtensionSet.IsAvailableOnLocal(MtcExtensionSet::OPTION_TAG_PRECONDITION));
 }
 
 TEST_F(MtcSessionTest, PreconditionExtensionIsAvailableForUssi)
@@ -1759,6 +1791,59 @@ TEST_F(MtcSessionTest, HandleResponseSetsInConferenceIfIsFocus)
 
     // To increase coverage
     pMtcSession->HandleResponse(eType, objMessage);
+}
+
+TEST_F(MtcSessionTest, HandleResponseIgnoresIsFocusForAcceptUpdate)
+{
+    CreateMtcSession(CallType::VT, PeerType::MO, IMS_TRUE, IMS_TRUE, IMS_TRUE);
+    ResponseType eType = ResponseType::ACCEPT_UPDATE;
+
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVt::KEY_SUPPORT_VIDEO_CALL_UPGRADE_REGARDLESS_OF_FEATURE_TAGS_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    ON_CALL(*pConfigurationProxy,
+            Contains(ConfigVoice::KEY_CARRIER_SPECIFIC_SIP_HEADERS_STRING_ARRAY,
+                    MessageUtil::STR_P_TTA_VOLTE_INFO))
+            .WillByDefault(Return(IMS_FALSE));
+
+    ON_CALL(objMessageUtils, GetCallType(&objMessage, &objSession, IMS_TRUE))
+            .WillByDefault(Return(CallType::VT));
+    ON_CALL(objMessageUtils, IsFocusConf(&objMessage)).WillByDefault(Return(IMS_TRUE));
+
+    MockIConferenceManager objConferenceManager;
+    ON_CALL(objContext, GetConferenceManager()).WillByDefault(ReturnRef(objConferenceManager));
+
+    EXPECT_FALSE(objCallInfo.bConference);
+
+    pMtcSession->HandleResponse(eType, objMessage);
+
+    EXPECT_FALSE(objCallInfo.bConference);
+}
+
+TEST_F(MtcSessionTest, HandleRequestSetsInConferenceIfIsFocus)
+{
+    CreateMtcSession(CallType::VT, PeerType::MO, IMS_TRUE, IMS_TRUE, IMS_TRUE);
+    RequestType eType = RequestType::START;
+
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVt::KEY_SUPPORT_VIDEO_CALL_UPGRADE_REGARDLESS_OF_FEATURE_TAGS_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    ON_CALL(*pConfigurationProxy,
+            Contains(ConfigVoice::KEY_CARRIER_SPECIFIC_SIP_HEADERS_STRING_ARRAY,
+                    MessageUtil::STR_P_TTA_VOLTE_INFO))
+            .WillByDefault(Return(IMS_FALSE));
+
+    ON_CALL(objMessageUtils, HasSdp(&objMessage)).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objMessageUtils, IsFocusConf(&objMessage)).WillByDefault(Return(IMS_TRUE));
+
+    MockIConferenceManager objConferenceManager;
+    ON_CALL(objContext, GetConferenceManager()).WillByDefault(ReturnRef(objConferenceManager));
+
+    EXPECT_FALSE(objCallInfo.bConference);
+
+    pMtcSession->HandleRequest(eType, objMessage);
+
+    EXPECT_TRUE(objCallInfo.bConference);
 }
 
 TEST_F(MtcSessionTest, HandleResponseResetsOngoingUpdateTypeIfEarlyUpdateResponse)

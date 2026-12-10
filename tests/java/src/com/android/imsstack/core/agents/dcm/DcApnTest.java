@@ -23,7 +23,9 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -39,6 +41,7 @@ import android.telephony.PreciseDataConnectionState;
 import android.telephony.TelephonyManager;
 import android.telephony.data.ApnSetting;
 import android.testing.AndroidTestingRunner;
+import android.testing.PollingCheck;
 import android.testing.TestableLooper;
 
 import com.android.imsstack.base.AppContext;
@@ -55,6 +58,7 @@ import com.android.imsstack.core.agents.dcmif.EApnType;
 import com.android.imsstack.core.agents.dcmif.EDataState;
 import com.android.imsstack.core.agents.dcmif.EIpVersion;
 import com.android.imsstack.core.agents.dcmif.IApn;
+import com.android.imsstack.util.IndentingPrintWriter;
 
 import org.junit.After;
 import org.junit.Before;
@@ -70,6 +74,8 @@ import java.io.FileDescriptor;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
@@ -160,6 +166,49 @@ public class DcApnTest {
         assertNull(mDcApn.getApnControl(EApnType.EMERGENCY.getType()));
         assertNull(mDcApn.getApnControl(EApnType.XCAP.getType()));
         assertNull(mDcApn.getApnControl(EApnType.INTERNET.getType()));
+    }
+
+    @Test
+    public void testConnectAndCleanupSynchronization() throws Exception {
+        when(mMockNativeStateInterface.isServiceReady()).thenReturn(true);
+        CountDownLatch lockAcquiredLatch = new CountDownLatch(1);
+        CountDownLatch finishConnectLatch = new CountDownLatch(1);
+
+        when(mMockIApn.connect()).thenAnswer(invocation -> {
+            lockAcquiredLatch.countDown();
+            finishConnectLatch.await();
+            return true;
+        });
+        mDcApn.setApn(EApnType.IMS.getType(), mMockIApn);
+
+        Thread connectThread = new Thread(() -> mDcApn.connect(EApnType.IMS.getType()));
+        connectThread.start();
+
+        // Wait until connect Thread has acquired mLock and called connect() inside the apn
+        assertTrue(lockAcquiredLatch.await(5, TimeUnit.SECONDS));
+
+        Thread cleanupThread = new Thread(() -> mDcApn.cleanup());
+        cleanupThread.start();
+
+        // Wait until cleanupThread is blocked trying to acquire mLock
+        PollingCheck.waitFor(5000, () -> cleanupThread.getState() == Thread.State.BLOCKED);
+        assertEquals(Thread.State.BLOCKED, cleanupThread.getState());
+
+        // Verifying that cleanup hasn't completed yet since it's blocked by connect()
+        assertNotNull(mDcApn.getApnControl(EApnType.IMS.getType()));
+
+        // Unblock connect()
+        finishConnectLatch.countDown();
+
+        // Wait for both threads to finish
+        connectThread.join(5000);
+        cleanupThread.join(5000);
+
+        // Verify that cleanup has now completed
+        assertNull(mDcApn.getApnControl(EApnType.IMS.getType()));
+        verify(mMockIApn).connect();
+        verify(mMockIApn).disconnect();
+        verify(mMockIApn).cleanup();
     }
 
     @Test
@@ -806,6 +855,33 @@ public class DcApnTest {
         verify(mTelephonyManagerProxy).unregisterTelephonyCallback(any());
         // register callback when init() and updateSubscription()
         verify(mTelephonyManagerProxy, times(2)).registerTelephonyCallback(any(), any());
+    }
+
+    @Test
+    public void testOnSubscriptionChanged() {
+        ArgumentCaptor<Sim.Listener> captor = ArgumentCaptor.forClass(Sim.Listener.class);
+        verify(mMockSimInterface).addListener(captor.capture());
+        Sim.Listener simListener = captor.getValue();
+        AgentFactory.getInstance().setAgent(SimInterface.class, mMockSimInterface, SLOT_0);
+        when(mMockSimInterface.isSimLoadCompleted()).thenReturn(true);
+        when(mMockSimInterface.getSubId()).thenReturn(SUB_ID_1);
+
+        simListener.onSubscriptionChanged();
+
+        verify(mTelephonyManagerProxy).unregisterTelephonyCallback(any());
+        // register callback when init() and updateSubscription()
+        verify(mTelephonyManagerProxy, times(2)).registerTelephonyCallback(any(), any());
+    }
+
+    @Test
+    public void testDump() {
+        IndentingPrintWriter mockIpw = Mockito.mock(IndentingPrintWriter.class);
+
+        mDcApn.dump(mockIpw);
+
+        verify(mockIpw, atLeastOnce()).println(anyString());
+        verify(mockIpw, atLeastOnce()).increaseIndent();
+        verify(mockIpw, atLeastOnce()).decreaseIndent();
     }
 
     private class FakeDcApn extends DcApn {

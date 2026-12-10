@@ -151,6 +151,7 @@ public:
 
     AString& Append(IN const IMS_CHAR c);
     AString& Append(IN const IMS_CHAR* pszValue);
+    AString& Append(IN const IMS_CHAR* pszValue, IN IMS_SINT32 nSize);
     AString& Append(IN const AString& objStr);
     AString& Erase(IN IMS_SINT32 nOffset, IN IMS_SINT32 nCount);
     AString& Fill(IN IMS_CHAR c, IN IMS_SINT32 nSize = -1);
@@ -320,6 +321,10 @@ public:
 public:
     inline IMS_WCHAR* GetStr() const { return m_pwszData; }
     inline IMS_SINT32 GetLength() const { return m_nSize; }
+
+private:
+    IMS_SINT32 GetAllocSize() const;
+    void SetEmptyValue();
 
 private:
     IMS_SINT32 m_nSize;

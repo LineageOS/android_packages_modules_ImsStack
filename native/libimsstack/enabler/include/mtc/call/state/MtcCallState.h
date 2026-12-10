@@ -163,8 +163,10 @@ public:
         TIMER_CONVERT_REMOTE_RESPONSE,
 
         TIMER_E911_WAIT_SESSION_RELEASED,
+        TIMER_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK,
 
         TIMER_DELAY_UPDATE_AFTER_CONNECTED,
+        TIMER_SERVICE_SUSPENDED_WAIT,
     };
 
 protected:
@@ -218,6 +220,15 @@ protected:
     IMS_BOOL IsNeedToSendLocalResourceConfirmation(IN ISession* piSession) const;
     IMS_BOOL IsRprRequired() const;
     IMS_BOOL IsPrackRequiredForAlert() const;
+    /**
+     * Checks whether the underlying SIP session is already terminating or terminated while its
+     * asynchronous `SessionTerminated()` callback is still pending in the message queue.
+     *
+     * @param objISession The SIP session to check.
+     * @return `IMS_TRUE` if the session is in `STATE_TERMINATING` or `STATE_TERMINATED`,
+     *         `IMS_FALSE` otherwise.
+     */
+    IMS_BOOL IsWaitingForSessionTerminated(IN const ISession& objISession) const;
 
     IMtcCallContext& m_objContext;
 
@@ -228,6 +239,7 @@ private:
     }
 
     static const IMS_SINT32 TIMER_C_WITH_MARGIN_TIME_MS = 180000 + 20000;
+    static const IMS_SINT32 TIMER_SERVICE_SUSPENDED_WAIT_MS = 1000;
 
     const CallStateName m_eStateName;
 };

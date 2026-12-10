@@ -23,6 +23,7 @@
 #include "ServiceUtil.h"
 
 #include "ISipNetworkUtil.h"
+#include "SipBuffer.h"
 #include "SipContextUtils.h"
 #include "SipStackManager.h"
 #include "msg/SipMsgUtil.h"
@@ -45,6 +46,18 @@
 #include "SipUtils.h"
 
 __IMS_TRACE_TAG_SIP_CORE__;
+
+namespace
+{
+thread_local IMS_UINT32 g_nHeaderDecodeDepth = 0;
+const IMS_UINT32 MAX_HEADER_DECODE_DEPTH = 3;
+
+struct DepthGuard
+{
+    DepthGuard() { g_nHeaderDecodeDepth++; }
+    ~DepthGuard() { g_nHeaderDecodeDepth--; }
+};
+}  // namespace
 
 class SipNetworkUtil : public ISipNetworkUtil
 {
@@ -74,7 +87,7 @@ SIP_BOOL SipNetworkUtil::SendToNetwork(IN SipTransportBuffer* pTransportBuffer,
         return SIP_FALSE;
     }
 
-    if (!pTState->SendToNetwork(reinterpret_cast<const IMS_BYTE*>(pTransportBuffer->GetSipBuffer()),
+    if (!pTState->SendToNetwork(pTransportBuffer->GetSipBuffer(),
                 static_cast<IMS_SINT32>(pTransportBuffer->GetSipBufferLen())))
     {
         IMS_TRACE_E(0, "SendToNetwork failed", 0, 0, 0);
@@ -792,7 +805,7 @@ GLOBAL IMS_BOOL DecodeMessageBody(IN ::SipMessage* pMessage)
         }
 
         IMS_CHAR* pszCompBodyStart = reinterpret_cast<IMS_CHAR*>(objBodyPart.GetData());
-        const IMS_CHAR* pszCompBodyEnd = pszCompBodyStart + objBodyPart.GetLength() - 1;
+        const IMS_CHAR* pszCompBodyEnd = pszCompBodyStart + objBodyPart.GetLength();
         IMS_UINT32 nCompLength = objBodyPart.GetLength();
 
         if (pMessage->DecodeMultiPartBody(pszCompBodyStart, pszCompBodyEnd, nCompLength) ==
@@ -862,8 +875,8 @@ GLOBAL IMS_BOOL EncodeHeaderBody(
     return IMS_TRUE;
 }
 
-GLOBAL IMS_BOOL EncodeMessage(IN ::SipMessage* pMessage, IN IMS_SINT32 nOptions,
-        OUT IMS_BYTE*& pBuffer, OUT IMS_SINT32& nBuffLen)
+GLOBAL IMS_BOOL EncodeMessage(
+        IN ::SipMessage* pMessage, IN IMS_SINT32 nOptions, IN_OUT SipBuffer& objBuffer)
 {
     IMS_UINT32 nMsgOptions = SipConfiguration::MSG_OPT_ENCODE_NONE;
 
@@ -872,8 +885,7 @@ GLOBAL IMS_BOOL EncodeMessage(IN ::SipMessage* pMessage, IN IMS_SINT32 nOptions,
         nMsgOptions |= SipConfiguration::MSG_OPT_ENCODE_SHORT_FORM;
     }
 
-    if (pMessage->Encode(reinterpret_cast<SIP_CHAR**>(&pBuffer),
-                reinterpret_cast<SIP_UINT32*>(&nBuffLen), nMsgOptions) == SIP_FALSE)
+    if (pMessage->Encode(objBuffer, nMsgOptions) == SIP_FALSE)
     {
         IMS_TRACE_D("EncodeMessage is failed", 0, 0, 0);
         return IMS_FALSE;
@@ -899,8 +911,8 @@ GLOBAL IMS_BOOL EncodePartialMessage(
         return IMS_FALSE;
     }
 
-    IMS_CHAR szBuffer[SipMessageBuffer::MAX_MSG_SIZE];
-    IMS_CHAR* pszBuffer = szBuffer;
+    IMS_BYTE byBuffer[SipMessageBuffer::MAX_MSG_SIZE] = {0};
+    SipBuffer objBuffer(byBuffer, SipMessageBuffer::MAX_MSG_SIZE);
     SIP_BOOL bStatus = SIP_FALSE;
 
     // Check start-line
@@ -912,7 +924,7 @@ GLOBAL IMS_BOOL EncodePartialMessage(
 
             if (pRequestLine != SIP_NULL)
             {
-                bStatus = pRequestLine->Encode(&pszBuffer);
+                bStatus = pRequestLine->Encode(objBuffer);
                 pRequestLine->SipDelete();
             }
         }
@@ -922,7 +934,7 @@ GLOBAL IMS_BOOL EncodePartialMessage(
 
             if (pStatusLine != SIP_NULL)
             {
-                bStatus = pStatusLine->Encode(&pszBuffer);
+                bStatus = pStatusLine->Encode(objBuffer);
                 pStatusLine->SipDelete();
             }
         }
@@ -934,14 +946,11 @@ GLOBAL IMS_BOOL EncodePartialMessage(
         }
 
         // Put CRLF at the end of Start-Line
-        SipMsgUtil::EncodeCrlf(pszBuffer);
+        objBuffer.Append(SIP_CRLF, SIP_TWO);
     }
 
-    SIP_CHAR aMsgBody[SipMsgUtil::MAX_MSG_SIZE] = {
-            0,
-    };
-    SIP_CHAR* pMsgBody = &(aMsgBody[0]);
-    SIP_UINT32 nMsgLen = 0;
+    SIP_BYTE byMsgBody[SipMsgUtil::MAX_MSG_SIZE] = {0};
+    SipBuffer objBodyBuffer(byMsgBody, SipMsgUtil::MAX_MSG_SIZE);
 
     // Check header parts
     if ((nOptions & OPT_HEADER_PART) == OPT_HEADER_PART)
@@ -956,34 +965,30 @@ GLOBAL IMS_BOOL EncodePartialMessage(
 
             if (pContentLength == SIP_NULL)
             {
-                if (pMsgBodyList != SIP_NULL)
+                SipContentTypeHeader* pContentType = DYNAMIC_CAST(
+                        SipContentTypeHeader*, pMessage->GetHdrObj(SipHeaderBase::CONTENT_TYPE));
+
+                if (pContentType == SIP_NULL)
                 {
-                    SipContentTypeHeader* pContentType = DYNAMIC_CAST(SipContentTypeHeader*,
-                            pMessage->GetHdrObj(SipHeaderBase::CONTENT_TYPE));
-
-                    if (pContentType == SIP_NULL)
-                    {
-                        pMsgBodyList->SipDelete();
-                        IMS_TRACE_D("Content-Type is not present", 0, 0, 0);
-                        return IMS_FALSE;
-                    }
-
-                    SIP_CHAR* pszBoundary = pContentType->GetBoundary();
-
-                    if (pMsgBodyList->GetEncodedMessageBody(&pMsgBody, nMsgLen, pszBoundary) ==
-                            SIP_FALSE)
-                    {
-                        DeleteStackString(pszBoundary);
-                        pContentType->SipDelete();
-                        pMsgBodyList->SipDelete();
-                        return IMS_FALSE;
-                    }
-
-                    pContentType->SipDelete();
-                    DeleteStackString(pszBoundary);
+                    pMsgBodyList->SipDelete();
+                    IMS_TRACE_D("Content-Type is not present", 0, 0, 0);
+                    return IMS_FALSE;
                 }
 
-                pMessage->SetContentLengthHdr(nMsgLen, SipConfiguration::MSG_OPT_ENCODE_NONE);
+                SIP_CHAR* pszBoundary = pContentType->GetBoundary();
+
+                if (pMsgBodyList->GetEncodedMessageBody(objBodyBuffer, pszBoundary) == SIP_FALSE)
+                {
+                    DeleteStackString(pszBoundary);
+                    pContentType->SipDelete();
+                    pMsgBodyList->SipDelete();
+                    return IMS_FALSE;
+                }
+
+                pContentType->SipDelete();
+                DeleteStackString(pszBoundary);
+                pMessage->SetContentLengthHdr(
+                        objBodyBuffer.GetLength(), SipConfiguration::MSG_OPT_ENCODE_NONE);
             }
             else
             {
@@ -1042,7 +1047,7 @@ GLOBAL IMS_BOOL EncodePartialMessage(
             pContentLength->SipDelete();
         }
 
-        if (pMessage->GetMsgHdrs()->Encode(&pszBuffer, SipConfiguration::MSG_OPT_ENCODE_NONE) ==
+        if (pMessage->GetMsgHdrs()->Encode(objBuffer, SipConfiguration::MSG_OPT_ENCODE_NONE) ==
                 SIP_FALSE)
         {
             IMS_TRACE_D("Encoding headers failed", 0, 0, 0);
@@ -1050,7 +1055,7 @@ GLOBAL IMS_BOOL EncodePartialMessage(
         }
     }
 
-    SipMsgUtil::EncodeCrlf(pszBuffer);
+    objBuffer.Append(SIP_CRLF, SIP_TWO);
 
     if ((nOptions & OPT_BODY_PART) == OPT_BODY_PART)
     {
@@ -1072,8 +1077,7 @@ GLOBAL IMS_BOOL EncodePartialMessage(
 
                 SIP_CHAR* pszBoundary = pContentType->GetBoundary();
 
-                if (pMsgBodyList->GetEncodedMessageBody(&pMsgBody, nMsgLen, pszBoundary) ==
-                        SIP_FALSE)
+                if (pMsgBodyList->GetEncodedMessageBody(objBodyBuffer, pszBoundary) == SIP_FALSE)
                 {
                     DeleteStackString(pszBoundary);
                     pContentType->SipDelete();
@@ -1085,16 +1089,13 @@ GLOBAL IMS_BOOL EncodePartialMessage(
                 pContentType->SipDelete();
             }
 
-            pMsgBody = &(aMsgBody[0]);
-            IMS_StrCpy(pszBuffer, nMsgLen, pMsgBody);
-            pszBuffer += nMsgLen;
+            objBuffer.Append(objBodyBuffer.GetBuffer(), objBodyBuffer.GetLength());
 
             pMsgBodyList->SipDelete();
         }
     }
 
-    AString strBuffer(szBuffer);
-    objMessage.Append(reinterpret_cast<const IMS_BYTE*>(strBuffer.GetStr()), strBuffer.GetLength());
+    objMessage.Append(objBuffer.GetBuffer(), objBuffer.GetLength());
 
     SIPStackError(EERR_NOERR);
 
@@ -1137,7 +1138,15 @@ GLOBAL ImsList<SipParameter*> ExtractParameters(IN const SipHeaderBase* pHeader)
             if (pszValue != IMS_NULL)
             {
                 AString strValue(pszValue);
-                pParameter->AddValues(strValue);
+
+                if (pHeader->GetHdrType() == SipHeaderBase::REASON)
+                {
+                    pParameter->AddValue(strValue);
+                }
+                else
+                {
+                    pParameter->AddValues(strValue);
+                }
             }
         }
 
@@ -3879,52 +3888,8 @@ GLOBAL IMS_BOOL HasMandatoryHeaders(IN ::SipMessage* pMessage)
 /// APIs for SIP authentication
 GLOBAL IMS_BOOL GetEntityBody(IN ::SipMessage* pMessage, OUT AString& strEntityBody)
 {
-#ifdef SIP_TOBEPORTED
-    IMS_UINT32 nMsgBodyCount = 0;
-    RcPtr<SipMessageBuffer> pMessageBuffer = SipMessageBuffer::GetInstance();
-    IMS_UINT32 nBuffLen = pMessageBuffer->GetLength();
-    IMS_CHAR* pTmpBuffer = reinterpret_cast<IMS_CHAR*>(pMessageBuffer->GetBuffer());
-
-    nMsgBodyCount = pMessage->GetMsgBodyCount();
-
-    if (nMsgBodyCount == 0)
-    {
-        SIPStackError(EERR_NOEXISTS);
-        return IMS_TRUE;
-    }
-
-    SipHeaderBase* pHeader = GetHeader(pMessage, SipHeaderBase::CONTENT_TYPE);
-
-    if (GetLastError() != EERR_NOERR)
-    {
-        FreeHeader(pHeader);
-        return IMS_FALSE;
-    }
-
-    IMS_MEM_Memset(pTmpBuffer, 0x00, nBuffLen);
-
-    // Allocate a memory and initialize the entity-body buffer.
-    // This will be filled with the entire entity-body and then passed to
-    // IMSDigest_CalculateHEntity() to calculate the hash of the entity-body.
-    if (sip_formMimeBody(IMS_NULL, pMessage->slMessageBody,
-                static_cast<SipContentTypeHeader*>(stHeader.pHeader), pTmpBuffer, &nBuffLen,
-                SIPStackError()) == SIP_FALSE)
-    {
-        FreeHeader(stHeader);
-        return IMS_FALSE;
-    }
-
-    FreeHeader(stHeader);
-
-    // sip_formMimeBody() returns the initial CRLF(\r\n) in the entity-body.
-    // But, this initial CRLF should not be used in computing the hash (Entity).
-    AString strTmp(&(pTmpBuffer[2]), nBuffLen - 2);
-
-    strEntityBody = strTmp;
-#else
     (void)pMessage;
     strEntityBody = AString::ConstNull();
-#endif
     return IMS_TRUE;
 }
 
@@ -4457,6 +4422,8 @@ GLOBAL const IMS_CHAR* GetLogString(IN const IMS_CHAR* pszInput, IN_OUT IMS_CHAR
 GLOBAL IMS_BOOL DecodeHeaderComponent(
         IN const SipAddrSpec* pAddrSpec, OUT ImsList<ISipHeader*>& objHeaders)
 {
+    DepthGuard guard;
+
     if (pAddrSpec == IMS_NULL)
     {
         return IMS_FALSE;
@@ -4496,7 +4463,14 @@ GLOBAL IMS_BOOL DecodeHeaderComponent(
 
             AString strHdrValue(pszHdrVal);
 
-            pHeader->SetHeaderValue(TextParser::DoPercentDecoding(strHdrValue));
+            if (g_nHeaderDecodeDepth < MAX_HEADER_DECODE_DEPTH)
+            {
+                pHeader->SetHeaderValue(TextParser::DoPercentDecoding(strHdrValue));
+            }
+            else
+            {
+                pHeader->SetValueRaw(TextParser::DoPercentDecoding(strHdrValue));
+            }
 
             if (!objHeaders.Append(pHeader))
             {
@@ -4515,6 +4489,8 @@ GLOBAL IMS_BOOL DecodeHeaderComponent(
 GLOBAL IMS_BOOL DecodeHeaderComponent(
         IN const AString& strHeaders, OUT ImsList<ISipHeader*>& objHeaders)
 {
+    DepthGuard guard;
+
     ImsList<AString> objTokens = strHeaders.Split(TextParser::CHAR_AMPERSAND);
 
     if (objTokens.IsEmpty())
@@ -4544,8 +4520,17 @@ GLOBAL IMS_BOOL DecodeHeaderComponent(
         if (pHeader != IMS_NULL)
         {
             pHeader->SetName(strHeader.GetSubStr(0, nPosOfEqual));
-            pHeader->SetHeaderValue(
-                    TextParser::DoPercentDecoding(strHeader.GetSubStr(nPosOfEqual + 1)));
+
+            if (g_nHeaderDecodeDepth < MAX_HEADER_DECODE_DEPTH)
+            {
+                pHeader->SetHeaderValue(
+                        TextParser::DoPercentDecoding(strHeader.GetSubStr(nPosOfEqual + 1)));
+            }
+            else
+            {
+                pHeader->SetValueRaw(
+                        TextParser::DoPercentDecoding(strHeader.GetSubStr(nPosOfEqual + 1)));
+            }
 
             if (!objHeaders.Append(pHeader))
             {

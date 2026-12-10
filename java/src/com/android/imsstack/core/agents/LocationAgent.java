@@ -38,6 +38,7 @@ import android.util.SparseArray;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 
 import com.android.imsstack.base.AppContext;
 import com.android.imsstack.base.ImsPrivateProperties;
@@ -53,7 +54,6 @@ import com.android.imsstack.util.GeocoderProxy;
 import com.android.imsstack.util.ImsLog;
 import com.android.imsstack.util.ImsUtils;
 import com.android.imsstack.util.MessageExecutor;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -125,6 +125,9 @@ public class LocationAgent implements LocationInterface {
     private long mCachedTimeMotionDetected = 0L;
     private String mLastKnownCountryCode = GeocoderProxy.UNKNOWN_COUNTRY;
 
+    private String mMethodTokenForFusedProvider = METHOD_TOKEN_A_GPS;
+    private static final String METHOD_TOKEN_A_GPS = "A-GPS";
+
     private static final String EXTRA_CACHED_TIME = "cachedTime";
 
     // b/362156367 - support confidence of 90% by following scale factors
@@ -134,6 +137,9 @@ public class LocationAgent implements LocationInterface {
     // Expanded GeolocationPidfAllowedType
     private static final int GEOLOCATION_PIDF_FOR_NORMAL_ROUTING_EMERGENCY_ON_WIFI = 5;
     private static final int GEOLOCATION_PIDF_FOR_NORMAL_ROUTING_EMERGENCY_ON_CELLULAR = 6;
+
+    @VisibleForTesting
+    static final long MIN_LOCATION_REQUEST_RETRY_INTERVAL_NS = 60 * 1000 * 1000000L; // 1 minute
 
     private LocationApi.Listener mLocationListener = new LocationApi.Listener () {
         public void onLocationChanged(Location location) {
@@ -264,6 +270,7 @@ public class LocationAgent implements LocationInterface {
         public void onCarrierConfigChanged(int slotId, int subId) {
             ImsLog.d(this, mSlotId, "onCarrierConfigChanged: subId=" + subId);
             boolean policyChanged = initPolicy();
+            updateMethodTokenForFusedProvider();
             readPidfLoConfig();
             startLocationUpdateForEmergencyCall(policyChanged);
             startLocationUpdateForVoWifiCall();
@@ -274,6 +281,8 @@ public class LocationAgent implements LocationInterface {
     private boolean mPidfLoRequiredOnVoWifiCall;
     private boolean mCachedLocationLoaded;
     private boolean mLocationUpdateRequestedForPidfLo;
+    @VisibleForTesting
+    long mLastLocationRequestTimeNs = 0L;
     private WifiInterface.Listener mWifiListener;
     private final LocationUpdater mLocationUpdater;
     private final Set<Listener> mListeners = new CopyOnWriteArraySet<>();
@@ -304,6 +313,7 @@ public class LocationAgent implements LocationInterface {
         }
 
         initPolicy();
+        updateMethodTokenForFusedProvider();
         mLocationApi.start();
         readPidfLoConfig();
         startLocationUpdateForEmergencyCall(false);
@@ -395,50 +405,52 @@ public class LocationAgent implements LocationInterface {
         try {
             initLocationIfRequired();
 
-            StringBuilder log = new StringBuilder("Last known location ::");
+            StringBuilder log = new StringBuilder("Last known location:");
+            log.append(" FLP");
 
-            if (mLocationApi.isProviderEnabled(LocationApi.FUSED_PROVIDER)) {
-                log.append(" FLP enabled");
+            // When location settings are turned off, it bypasses checking the enablement status
+            // for the fused provider and always queries it to support emergency calls.
+            Location location = mLocationApi.getLastKnownLocation(LocationApi.FUSED_PROVIDER);
+            updateLocation(location, false);
 
-                Location location = mLocationApi.getLastKnownLocation(LocationApi.FUSED_PROVIDER);
-                updateLocation(location, false);
-
-                if (location == null) {
-                    log.append("(null)");
-                }
+            if (location == null) {
+                log.append(": (null)");
             }
 
             if (mLocationApi.isProviderEnabled(LocationApi.GPS_PROVIDER)) {
-                log.append(" GPS enabled");
+                log.append(", GPS enabled");
 
-                Location location = mLocationApi.getLastKnownLocation(LocationApi.GPS_PROVIDER);
+                location = mLocationApi.getLastKnownLocation(LocationApi.GPS_PROVIDER);
                 updateLocation(location, false);
 
                 if (location == null) {
-                    log.append("(null)");
+                    log.append(": (null)");
                 }
             }
 
             if (mLocationApi.isProviderEnabled(LocationApi.NETWORK_PROVIDER)) {
-                log.append(" NLP enabled");
+                log.append(", NLP enabled");
 
-                Location location = mLocationApi.getLastKnownLocation(
-                        LocationApi.NETWORK_PROVIDER);
+                location = mLocationApi.getLastKnownLocation(LocationApi.NETWORK_PROVIDER);
                 updateLocation(location, false);
 
                 if (location == null) {
-                    log.append("(null)");
+                    log.append(": (null)");
                 }
             }
 
-            ImsLog.w(this, mSlotId, log.toString());
+            ImsLog.i(this, mSlotId, log.toString());
 
             if (mIsSmdRequested) {
                 // If motion is not detect yet, update current time to cache time
                 mCachedTimeMotionDetected = System.currentTimeMillis();
             }
 
-            Location location = getBestLocation();
+            location = getBestLocation();
+
+            // Check if a location update is required, and perform the location update if necessary.
+            requestLocationUpdateIfNecessary(location);
+
             String[] locationInfo = parseLocationInfo(location, category);
 
             if (locationInfo == null || locationInfo[7] == null
@@ -449,6 +461,7 @@ public class LocationAgent implements LocationInterface {
                     if (locationInfo == null) {
                         locationInfo = new String[13];
                     }
+                    locationInfo[5] = ImsUtils.getUtcTimeFormat(System.currentTimeMillis());
                     locationInfo[7] = cc;
                 }
             }
@@ -533,6 +546,46 @@ public class LocationAgent implements LocationInterface {
     @Override
     public void removeListener(Listener listener) {
         mListeners.remove(listener);
+    }
+
+    @VisibleForTesting
+    protected void requestLocationUpdateIfNecessary(Location l) {
+        if (mPolicy.getValidityPeriod() <= 0L) {
+            ImsLog.w(this, mSlotId, "No validity period");
+            return;
+        }
+
+        long locationTimeNs = (l == null) ? 0 : l.getElapsedRealtimeNanos();
+        long elapsedTimeNs = SystemClock.elapsedRealtimeNanos() - locationTimeNs;
+
+        // When 70% of the validity period is elapsed.
+        if (l == null || (elapsedTimeNs * 10 >= mPolicy.getValidityPeriod() * 7)) {
+            mHandler.post(() -> requestLocationUpdateForCachedLocation());
+        }
+    }
+
+    private void requestLocationUpdateForCachedLocation() {
+        if (mLocationUpdater.isInProgress()) {
+            ImsLog.i(this, mSlotId, "Cached location update: in progress");
+            return;
+        }
+
+        long now = SystemClock.elapsedRealtimeNanos();
+        if (now - mLastLocationRequestTimeNs < MIN_LOCATION_REQUEST_RETRY_INTERVAL_NS) {
+            ImsLog.i(this, mSlotId, "Cached location update: rate limited");
+            return;
+        }
+
+        boolean forEmergency = mPidfLoRequiredOnEmergencyCall;
+        String provider = mLocationApi.getPreferredProvider(forEmergency);
+
+        if (provider != null) {
+            mLastLocationRequestTimeNs = now;
+            mLocationUpdater.getCurrentLocation(provider,
+                    LocationUpdater.LONG_WAIT_TIME_MILLIS, forEmergency);
+        } else {
+            ImsLog.d(this, mSlotId, "Cached location update: no provider");
+        }
     }
 
     private boolean requestLocationUpdates() {
@@ -692,7 +745,7 @@ public class LocationAgent implements LocationInterface {
                 }
             }
         } else if (LocationApi.isLocationFromFlp(location)) {
-            method = "Hybrid_A-GPS";
+            method = mMethodTokenForFusedProvider;
         }
 
         if (TextUtils.isEmpty(method)) {
@@ -1627,6 +1680,7 @@ public class LocationAgent implements LocationInterface {
         }
 
         if (newLp != null) {
+            newLp.clearPolicy(newLp.getPolicy());
             newLp.setPolicy(policy);
 
             ImsLog.d(this, mSlotId, newLp.toString());
@@ -1635,6 +1689,25 @@ public class LocationAgent implements LocationInterface {
         }
 
         return !Objects.equals(oldLp, newLp);
+    }
+
+    private void updateMethodTokenForFusedProvider() {
+        ConfigInterface config = getConfigInterface();
+        CarrierConfig cc = (config != null) ? config.getCarrierConfig() : null;
+        if (cc == null) {
+            mMethodTokenForFusedProvider = METHOD_TOKEN_A_GPS;
+            return;
+        }
+
+        String methodTokenForFusedProvider =
+                cc.getString(CarrierConfig.Ims.KEY_LOCATION_METHOD_TOKEN_FOR_FUSED_PROVIDER,
+                        METHOD_TOKEN_A_GPS);
+        if (TextUtils.isEmpty(methodTokenForFusedProvider)) {
+            mMethodTokenForFusedProvider = METHOD_TOKEN_A_GPS;
+            return;
+        }
+
+        mMethodTokenForFusedProvider = methodTokenForFusedProvider;
     }
 
     private ConfigInterface getConfigInterface() {
@@ -1831,7 +1904,7 @@ public class LocationAgent implements LocationInterface {
                         String provider = mLocationApi.getPreferredProvider(forEmergency);
                         if (provider != null) {
                             mLocationUpdater.getCurrentLocation(provider,
-                                    LocationUpdateRequest.DEFAULT_WAIT_TIME_MILLIS, forEmergency);
+                                    LocationUpdater.DEFAULT_WAIT_TIME_MILLIS, forEmergency);
                         }
                     }
                 }
@@ -1878,7 +1951,7 @@ public class LocationAgent implements LocationInterface {
             String provider = mLocationApi.getPreferredProvider(true);
             if (provider != null) {
                 mLocationUpdater.getCurrentLocation(provider,
-                        LocationUpdateRequest.DEFAULT_WAIT_TIME_MILLIS, true);
+                        LocationUpdater.DEFAULT_WAIT_TIME_MILLIS, true);
             }
         }
     }
@@ -1914,7 +1987,8 @@ public class LocationAgent implements LocationInterface {
      * This class provides an interface for updating one-time location information.
      */
     private class LocationUpdater implements Consumer<Location> {
-        public static final int DEFAULT_WAIT_TIME_MILLIS = 10 * 1000; // 10s
+        static final int DEFAULT_WAIT_TIME_MILLIS = 10 * 1000; // 10s
+        static final int LONG_WAIT_TIME_MILLIS = 60 * 1000; // 60s
 
         protected final Handler mHandler;
         protected final Runnable mTimeoutHandler = this::timeout;
@@ -1934,6 +2008,7 @@ public class LocationAgent implements LocationInterface {
 
         @Override
         public void accept(Location location) {
+            ImsLog.d(this, mSlotId, "LU-complete: " + LocationApi.getProvider(location));
             mCancellationSignal = null;
             markAsCompleted();
 
@@ -1943,6 +2018,7 @@ public class LocationAgent implements LocationInterface {
         }
 
         public void timeout() {
+            ImsLog.d(this, mSlotId, "LU-timeout");
             markAsCompleted();
         }
 

@@ -30,6 +30,7 @@ import static org.mockito.Mockito.when;
 
 import android.content.Context;
 import android.os.Bundle;
+import android.telephony.PreciseCallState;
 import android.telephony.ServiceState;
 import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsCallProfile;
@@ -44,6 +45,7 @@ import com.android.imsstack.base.TestAppContext;
 import com.android.imsstack.core.agents.AgentFactory;
 import com.android.imsstack.core.agents.PhoneStateInterface;
 import com.android.imsstack.enabler.mtc.CallTracker;
+import com.android.imsstack.enabler.mtc.ConferenceInfoManager;
 import com.android.imsstack.enabler.mtc.MtcApp;
 import com.android.imsstack.enabler.mtc.MtcCall;
 import com.android.imsstack.imsservice.mmtel.base.ICallContext;
@@ -477,6 +479,46 @@ public class ImsCallManagerTest {
     }
 
     @Test
+    public void getSrvccCalls_SortsByTelephonySessionIdTest() {
+        ImsCallProfile profile = new ImsCallProfile();
+
+        // Session 1 (TelephonySessionId: 3)
+        ImsCallSessionImpl session1 = Mockito.mock(ImsCallSessionImpl.class);
+        when(session1.getCallId()).thenReturn("callId_1");
+        when(session1.getPreciseState()).thenReturn(PreciseCallState.PRECISE_CALL_STATE_ACTIVE);
+        when(session1.getCallProfile()).thenReturn(profile);
+        when(session1.getTelephonySessionId()).thenReturn(3);
+
+        // Session 2 (TelephonySessionId: 1)
+        ImsCallSessionImpl session2 = Mockito.mock(ImsCallSessionImpl.class);
+        when(session2.getCallId()).thenReturn("callId_2");
+        when(session2.getPreciseState()).thenReturn(PreciseCallState.PRECISE_CALL_STATE_HOLDING);
+        when(session2.getCallProfile()).thenReturn(profile);
+        when(session2.getTelephonySessionId()).thenReturn(1);
+
+        // Pending Session (TelephonySessionId: 2)
+        ImsCallSessionImpl pendingSession = Mockito.mock(ImsCallSessionImpl.class);
+        when(pendingSession.getCallId()).thenReturn("callId_3");
+        when(pendingSession.getPreciseState()).thenReturn(
+                PreciseCallState.PRECISE_CALL_STATE_INCOMING_SETUP);
+        when(pendingSession.getCallProfile()).thenReturn(profile);
+        when(pendingSession.getTelephonySessionId()).thenReturn(2);
+
+        mImsCallManager.getSession().clear();
+        mImsCallManager.getPendingSession().clear();
+        mImsCallManager.getSession().put("callId_1", session1);
+        mImsCallManager.getSession().put("callId_2", session2);
+        mImsCallManager.getPendingSession().put("callId_3", pendingSession);
+
+        List<SrvccCall> srvccCalls = mImsCallManager.getSrvccCalls();
+
+        Assert.assertEquals(3, srvccCalls.size());
+        Assert.assertEquals("callId_2", srvccCalls.get(0).getCallId()); // TelephonySessionId: 1
+        Assert.assertEquals("callId_3", srvccCalls.get(1).getCallId()); // TelephonySessionId: 2
+        Assert.assertEquals("callId_1", srvccCalls.get(2).getCallId()); // TelephonySessionId: 3
+    }
+
+    @Test
     public void getPhoneIdTest() {
         int result = mImsCallManager.getPhoneId();
         Assert.assertEquals(1, result);
@@ -743,6 +785,33 @@ public class ImsCallManagerTest {
         mImsCallManager.closeAllSessions();
         verify(mockRuntimeException).getMessage();
         verify(pendingCallSession).close();
+    }
+
+
+    @Test
+    public void testOnCallDestroyDoesNotDestroyConferenceInfo() {
+        // Arrange
+        ConferenceInfoManager cim =
+                ConferenceInfoManager.getInstance();
+        cim.createConferenceInfo("test_ccid");
+        Assert.assertNotNull(cim.getConferenceInfo("test_ccid"));
+
+        ImsCallSessionImpl session = Mockito.mock(ImsCallSessionImpl.class);
+        when(session.getCallId()).thenReturn(CALL_ID);
+        mImsCallManager.getSession().put(CALL_ID, session);
+
+        // Act
+        // Removing the session triggers mSessions.isEmpty() -> true
+        mImsCallManager.new ImsCallTracker().updateCallState(session,
+                CallTracker.CALL_EVENT_DESTROY, null);
+
+        // Assert
+        Assert.assertTrue(mImsCallManager.getSession().isEmpty());
+        Assert.assertNotNull("ConferenceInfo should not be destroyed",
+                cim.getConferenceInfo("test_ccid"));
+
+        // Cleanup
+        cim.destroyAllConferenceInfos();
     }
 
     class TestImsCallManager extends ImsCallManager {

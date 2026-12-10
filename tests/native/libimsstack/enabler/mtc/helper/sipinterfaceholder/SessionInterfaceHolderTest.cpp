@@ -44,9 +44,33 @@ LOCAL const CallKey CALL_KEY_2 = 2;
 LOCAL const IMS_SINT32 TIME_TIMER_F_MILLIS = 10000;
 // SessionInterfaceHolder#TERMINATED_TRANSACTION_MARGIN_MS = 2000
 LOCAL const IMS_SINT32 TRANSACTION_GUARD_TIME_MILLIS = TIME_TIMER_F_MILLIS + 2000;
-
 namespace android
 {
+
+class DeletingListener : public IInterfaceHolderListener
+{
+public:
+    DeletingListener(SessionInterfaceHolder* pHolder, IInterfaceHolderListener* pSibling) :
+            m_pHolder(pHolder),
+            m_pSibling(pSibling)
+    {
+    }
+
+    void OnSessionInterfaceReleased(IN [[maybe_unused]] CallKey nKey,
+                                    IN [[maybe_unused]] ISession& objSession) override
+    {
+        if (m_pSibling)
+        {
+            m_pHolder->RemoveListener(m_pSibling);
+            delete m_pSibling;
+            m_pSibling = nullptr;
+        }
+    }
+
+private:
+    SessionInterfaceHolder* m_pHolder;
+    IInterfaceHolderListener* m_pSibling;
+};
 
 class SessionInterfaceHolderTest : public ::testing::Test
 {
@@ -92,7 +116,6 @@ TEST_F(SessionInterfaceHolderTest, HolderDoesNothingForUnexpectedSessionListener
     EXPECT_CALL(objMockISession, Destroy).Times(0);
 
     pHolder->SessionAlerting(&objMockISession);
-    pHolder->SessionReferenceReceived(&objMockISession, &objMockIReference);
     pHolder->SessionStartFailed(&objMockISession);
     pHolder->SessionUpdated(&objMockISession);
     pHolder->SessionUpdateFailed(&objMockISession);
@@ -113,6 +136,15 @@ TEST_F(SessionInterfaceHolderTest, HolderDoesNothingForUnexpectedSessionListener
 
     EXPECT_CALL(objMockITimer, SetTimer(_, _)).Times(0);
     EXPECT_CALL(objMockITimer, KillTimer()).Times(0);
+}
+
+TEST_F(SessionInterfaceHolderTest, SessionReferenceReceivedRejectsAndDestroys)
+{
+    MockIReference objMockIReference;
+    EXPECT_CALL(objMockIReference, RejectEx(SipStatusCode::SC_488)).WillOnce(Return(IMS_SUCCESS));
+    EXPECT_CALL(objMockIReference, Destroy()).Times(1);
+
+    pHolder->SessionReferenceReceived(&objMockISession, &objMockIReference);
 }
 
 TEST_F(SessionInterfaceHolderTest, SendsAckAndTerminatesIfSessionStarted)
@@ -401,6 +433,28 @@ TEST_F(SessionInterfaceHolderTest, ReleaseISessionDoesNotStartTimerIfCalledTwice
 
     EXPECT_CALL(objMockITimer, SetTimer(_, _)).Times(0);
     pHolder->ReleaseISession(&objMockISession, IMS_FALSE, IMS_FALSE);
+}
+
+TEST_F(SessionInterfaceHolderTest, ListenerDeletedDuringNotificationIsNotNotified)
+{
+    auto* pMockSibling = new MockIInterfaceHolderListener();
+
+    EXPECT_CALL(*pMockSibling, OnSessionInterfaceReleased(_, _)).Times(0);
+
+    auto* pDeletingListener = new DeletingListener(pHolder, pMockSibling);
+
+    pHolder->AddListener(pDeletingListener);
+    pHolder->AddListener(pMockSibling);
+
+    EXPECT_CALL(objMockISession, SetListener(_)).Times(1);
+    ON_CALL(objMockISession, GetState()).WillByDefault(Return(ISession::STATE_TERMINATED));
+    EXPECT_CALL(objMockISession, Destroy()).Times(1);
+
+    pHolder->AddISession(CALL_KEY_1, &objMockISession);
+    pHolder->ReleaseISession(&objMockISession, IMS_TRUE, IMS_TRUE);
+
+    pHolder->RemoveListener(pDeletingListener);
+    delete pDeletingListener;
 }
 
 }  // namespace android

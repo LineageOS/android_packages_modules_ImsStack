@@ -24,6 +24,8 @@ import android.os.Looper;
 import android.os.Message;
 import android.text.TextUtils;
 
+import androidx.annotation.VisibleForTesting;
+
 import com.android.imsstack.core.agents.AgentFactory;
 import com.android.imsstack.core.agents.GbaInterface;
 import com.android.imsstack.core.agents.GbaInterface.GbaCredentials;
@@ -36,7 +38,6 @@ import com.android.imsstack.enabler.ssc.data.SscRequestResult;
 import com.android.imsstack.enabler.ssc.data.SscServiceData;
 import com.android.imsstack.enabler.ssc.data.SscServiceQueryData;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import org.w3c.dom.Document;
 
@@ -262,15 +263,8 @@ public class SscTransaction {
             }
 
             if (responseCode < ISscHttpConnection.HTTP_REQUEST_FAILED_MAX) {
-                if (responseCode == ISscHttpConnection.HTTP_REQUEST_FAILED_BY_DNS) {
-                    ImsLog.e(mSlotId, "DNS failed");
-                    getSscServiceStateAgent().setDnsQueryFailed(mSlotId, true);
-                } else if (responseCode == ISscHttpConnection.HTTP_REQUEST_FAILED_BY_TIMEOUT) {
-                    ImsLog.e(mSlotId, "Connection failed");
-                    getSscServiceStateAgent().setSocketConnectionExpired(mSlotId, true);
-                }
-
-                sendFailMessageToServiceImpl(mEventNumber, mTransactionId);
+                sendMessageToServiceImpl(mEventNumber, mTransactionId, SscConstant.REQUEST_FAILURE,
+                        responseCode, null);
                 return;
             }
 
@@ -327,7 +321,12 @@ public class SscTransaction {
             Document doc = httpConnection.getInputStream(mSlotId);
             SscServiceData dataFromServer = null;
             if (doc != null) {
-                dataFromServer = mXmlGov.parseXmlStream(mData, doc);
+                try {
+                    dataFromServer = mXmlGov.parseXmlStream(mData, doc);
+                } catch (RuntimeException e) {
+                    ImsLog.e(mSlotId, "parseXmlStream failed: " + e.getMessage());
+                    dataFromServer = null;
+                }
             }
 
             if (dataFromServer == null) {
@@ -382,7 +381,12 @@ public class SscTransaction {
             SscServiceData dataFromServer = null;
             mXmlGov.syncCachedDataWithUpdatedData(responseCode);
             if (resultState == SscConstant.REQUEST_FAILURE && doc != null) {
-                dataFromServer = mXmlGov.parseXmlStream(mData, doc);
+                try {
+                    dataFromServer = mXmlGov.parseXmlStream(mData, doc);
+                } catch (RuntimeException e) {
+                    ImsLog.e(mSlotId, "parseXmlStream failed: " + e.getMessage());
+                    dataFromServer = null;
+                }
                 if (dataFromServer == null) {
                     ImsLog.e(mSlotId, "dataFromServer is null");
                 }

@@ -85,6 +85,9 @@ public class SscXmlParser {
             case CF:
                 data = getCfServiceData(queryData, doc);
                 break;
+            case CB:
+                data = getCbAllServicesData(queryData, doc);
+                break;
             case OCB:
             case ICB:
                 data = getCbServiceData(queryData, doc);
@@ -107,7 +110,19 @@ public class SscXmlParser {
         }
 
         if (data != null && queryData.getSsType() != ESsType.NONE) {
-            updateCachedDoc(queryData, doc, cachedDoc);
+            // Updating document in SscXmlGov.parseXmlStream() for ESsType.CB.
+            if (queryData.getSsType() != ESsType.CB) {
+                updateCachedDoc(queryData, doc, cachedDoc);
+            }
+            if (SscConfig.insertNewRule(slotId)) {
+                // Update Rule IDs if the XCAP server changed the Rule IDs that UE inserted.
+                if (queryData.getSsType() == ESsType.CB) {
+                    updateRuleIdForService(slotId, ESsType.ICB, doc.getDocumentElement());
+                    updateRuleIdForService(slotId, ESsType.OCB, doc.getDocumentElement());
+                } else {
+                    updateRuleIdForService(slotId, queryData.getSsType(), doc.getDocumentElement());
+                }
+            }
         }
 
         return data;
@@ -141,6 +156,25 @@ public class SscXmlParser {
         }
 
         Node newElement = doc.getDocumentElement();
+
+        if (SscUtils.isQueryByRuleId(queryData)) {
+            String ruleId = ((Element) newElement).getAttribute(SscXmlFormat.ID);
+
+            if (!TextUtils.isEmpty(ruleId)) {
+                NodeList ruleList = SscUtils.getNodeListByName((Element) serviceElement,
+                        SscXmlFormat.RULE);
+                for (int i = 0; i < ruleList.getLength(); i++) {
+                    Element ruleElement = (Element) ruleList.item(i);
+                    if (ruleId.equals(ruleElement.getAttribute(SscXmlFormat.ID))) {
+                        ruleElement.getParentNode().replaceChild(
+                                cachedDoc.importNode(newElement, true), ruleElement);
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+
         serviceElement.getParentNode()
                 .replaceChild(cachedDoc.importNode(newElement, true), serviceElement);
     }
@@ -179,6 +213,14 @@ public class SscXmlParser {
     }
 
     private void updateRuleIdForService(int slotId, ESsType ssType, Element rootElement) {
+        if (ssType != ESsType.CF && ssType != ESsType.ICB && ssType != ESsType.OCB) {
+            return;
+        }
+
+        if (rootElement == null) {
+            return;
+        }
+
         Element serviceElement = SscUtils.getElementByName(rootElement, ssType.getSsName());
         if (serviceElement == null) {
             ImsLog.d(slotId, ssType.getSsName() + " is null");
@@ -216,10 +258,6 @@ public class SscXmlParser {
 
     private void updateRuleIds(int slotId, Element rootElement) {
         ImsLog.d(slotId, "");
-        if (rootElement == null) {
-            return;
-        }
-
         updateRuleIdForService(slotId, ESsType.CF, rootElement);
         updateRuleIdForService(slotId, ESsType.ICB, rootElement);
         updateRuleIdForService(slotId, ESsType.OCB, rootElement);
@@ -240,8 +278,14 @@ public class SscXmlParser {
             return;
         }
 
-        if (!timerElement.getParentNode().getParentNode().isEqualNode(rootElement)) {
-            SscXmlFormat.setIsNoReplyTimerInRule(slotId, true);
+        Node parentNode = timerElement.getParentNode();
+        if (parentNode != null) {
+            Node grandParentNode = parentNode.getParentNode();
+            if (grandParentNode != null && !grandParentNode.isEqualNode(rootElement)) {
+                SscXmlFormat.setIsNoReplyTimerInRule(slotId, true);
+            } else {
+                SscXmlFormat.setIsNoReplyTimerInRule(slotId, false);
+            }
         } else {
             SscXmlFormat.setIsNoReplyTimerInRule(slotId, false);
         }
@@ -388,13 +432,20 @@ public class SscXmlParser {
 
     private SscServiceData getCfServiceData(SscServiceQueryData queryData, Document doc) {
         int slotId = queryData.getSlotId();
-        Element cdElement = SscUtils.getElementByName(doc.getDocumentElement(), SscXmlFormat.CD);
+        Element cdElement;
+        if (SscUtils.isQueryByRuleId(queryData)) {
+            cdElement = SscUtils.getElementByName(doc.getDocumentElement(), SscXmlFormat.RULE);
+        } else {
+            cdElement = SscUtils.getElementByName(doc.getDocumentElement(), SscXmlFormat.CD);
+        }
+
         if (cdElement == null) {
-            ImsLog.e(slotId, SscXmlFormat.CD + " element is null");
+            ImsLog.e(slotId, "cd element is null");
             return null;
         }
 
-        int active = getActiveAttribute(cdElement);
+        int active = SscUtils.isQueryByRuleId(queryData) ? SscConstant.STATUS_ENABLE
+                : getActiveAttribute(cdElement);
         int noReplyTimer = getNoPeplyTimer(slotId, cdElement);
 
         ArrayList<SscRuleData> ruleSet = getRuleSetData(queryData, cdElement);
@@ -476,13 +527,51 @@ public class SscXmlParser {
         }
     }
 
+    private SscServiceData getCbAllServicesData(SscServiceQueryData queryData, Document doc) {
+        int slotId = queryData.getSlotId();
+        ArrayList<SscRuleData> combinedRuleSet = new ArrayList<>();
+        int state = SscConstant.STATUS_DISABLE;
+
+        // ICB
+        SscServiceQueryData icbQuery = new SscServiceQueryData(slotId, ESsType.ICB,
+                queryData.getEventNumber(), queryData.getTransactionId(),
+                queryData.getServiceClass());
+        icbQuery.setCondition(queryData.getCondition());
+        icbQuery.setResponseCode(queryData.getResponseCode());
+
+        CbServiceData icbData = (CbServiceData) getCbServiceData(icbQuery, doc);
+        if (icbData != null && icbData.getRuleSet() != null) {
+            combinedRuleSet.addAll(icbData.getRuleSet());
+        }
+
+        // OCB
+        SscServiceQueryData ocbQuery = new SscServiceQueryData(slotId, ESsType.OCB,
+                queryData.getEventNumber(), queryData.getTransactionId(),
+                queryData.getServiceClass());
+        ocbQuery.setCondition(queryData.getCondition());
+        ocbQuery.setResponseCode(queryData.getResponseCode());
+
+        CbServiceData ocbData = (CbServiceData) getCbServiceData(ocbQuery, doc);
+        if (ocbData != null && ocbData.getRuleSet() != null) {
+            combinedRuleSet.addAll(ocbData.getRuleSet());
+        }
+
+        return new CbServiceData(slotId, queryData.getSsType(),
+                queryData.getEventNumber(), queryData.getTransactionId(), state,
+                queryData.getCondition(), combinedRuleSet);
+    }
+
     private SscServiceData getCbServiceData(SscServiceQueryData queryData, Document doc) {
         int slotId = queryData.getSlotId();
         Element cbElement;
-        if (queryData.getSsType() == ESsType.ICB) {
-            cbElement = SscUtils.getElementByName(doc.getDocumentElement(), SscXmlFormat.ICB);
-        } else { // ESsType.OCB
-            cbElement = SscUtils.getElementByName(doc.getDocumentElement(), SscXmlFormat.OCB);
+        if (SscUtils.isQueryByRuleId(queryData)) {
+            cbElement = SscUtils.getElementByName(doc.getDocumentElement(), SscXmlFormat.RULE);
+        } else {
+            if (queryData.getSsType() == ESsType.ICB) {
+                cbElement = SscUtils.getElementByName(doc.getDocumentElement(), SscXmlFormat.ICB);
+            } else { // ESsType.OCB
+                cbElement = SscUtils.getElementByName(doc.getDocumentElement(), SscXmlFormat.OCB);
+            }
         }
 
         if (cbElement == null) {
@@ -490,7 +579,8 @@ public class SscXmlParser {
             return null;
         }
 
-        int active = getActiveAttribute(cbElement);
+        int active = SscUtils.isQueryByRuleId(queryData) ? SscConstant.STATUS_ENABLE
+                : getActiveAttribute(cbElement);
 
         ArrayList<SscRuleData> ruleSet = getRuleSetData(queryData, cbElement);
 
@@ -797,7 +887,7 @@ public class SscXmlParser {
                 return SscConstant.CONDITION_CFNL;
             }
 
-            return SscConstant.CONDITION_CFU;
+            return SscConstant.CONDITION_INVALID;
         } else if (requestType == ESsType.OCB) {
             if (strCondition == null) {
                 return SscConstant.CONDITION_BAOC;
@@ -809,7 +899,7 @@ public class SscXmlParser {
                 return SscConstant.CONDITION_BOIC_EXHC;
             }
 
-            return SscConstant.CONDITION_BAOC;
+            return SscConstant.CONDITION_INVALID;
         } else if (requestType == ESsType.ICB) {
             if (strCondition == null) {
                 return SscConstant.CONDITION_BAIC;
@@ -821,7 +911,7 @@ public class SscXmlParser {
                 return SscConstant.CONDITION_ACR;
             }
 
-            return SscConstant.CONDITION_BAIC;
+            return SscConstant.CONDITION_INVALID;
         }
 
         return SscConstant.CONDITION_INVALID;
@@ -870,6 +960,19 @@ public class SscXmlParser {
 
             if (queryCondition == SscConstant.CONDITION_CFAC
                     && responseCondition != SscConstant.CONDITION_CFU) {
+                return true;
+            }
+        } else if (queryData.getSsType() == ESsType.ICB
+                || queryData.getSsType() == ESsType.OCB) {
+            if (queryCondition == SscConstant.CONDITION_CBA) {
+                return true;
+            }
+            if (queryCondition == SscConstant.CONDITION_OBS
+                    && SscConstant.CB_CONDITIONS_OCB.contains(responseCondition)) {
+                return true;
+            }
+            if (queryCondition == SscConstant.CONDITION_IBS
+                    && SscConstant.CB_CONDITIONS_ICB.contains(responseCondition)) {
                 return true;
             }
         }
@@ -944,7 +1047,11 @@ public class SscXmlParser {
         int noReplyTimer = -1;
         Element timerElement = SscUtils.getElementByName(element, SscXmlFormat.NOREPLYTIMER);
         if (timerElement != null) {
-            noReplyTimer = Integer.parseInt(timerElement.getTextContent().trim());
+            try {
+                noReplyTimer = Integer.parseInt(timerElement.getTextContent().trim());
+            } catch (NumberFormatException e) {
+                ImsLog.e(slotId, "Invalid NoReplyTimer format: " + timerElement.getTextContent());
+            }
         }
         ImsLog.d("noReplyTimer is " + noReplyTimer);
 
@@ -952,8 +1059,11 @@ public class SscXmlParser {
     }
 
     private static boolean isNamespaceValid(String namespace) {
-        return SscXmlFormat.NS_SS_PREFIX.equals(namespace + ":")
-                || SscXmlFormat.NS_CP_PREFIX.equals(namespace + ":")
-                || SscXmlFormat.NS_XE_PREFIX.equals(namespace + ":");
+        String nsWithColon = namespace + ":";
+        return SscXmlFormat.NS_SS_PREFIX.equals(nsWithColon)
+                || SscXmlFormat.NS_CP_PREFIX.equals(nsWithColon)
+                || SscXmlFormat.NS_XE_PREFIX.equals(nsWithColon)
+                || SscXmlFormat.NS_XCAP_PREFIX.equals(nsWithColon)
+                || SscXmlFormat.NS_URN_PREFIX.equals(nsWithColon);
     }
 }

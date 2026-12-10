@@ -27,6 +27,7 @@
 #include "conferencecall/ConferenceParticipantList.h"
 #include "conferencecall/ConferenceSubscription.h"
 #include "conferencecall/IConferenceController.h"
+#include "conferencecall/IParticipantListListener.h"
 #include "conferencecall/IConferenceControllerListener.h"
 #include "conferencecall/IConferenceOperationQueueListener.h"
 #include "conferencecall/IConferenceReference.h"
@@ -42,6 +43,7 @@ class CallConnectionIdManager;
 class ConferenceFactory;
 class ConferenceSubscription;
 class MtcConfigurationProxy;
+enum class ServiceType;
 struct CallInfo;
 struct CallStartOperationParams;
 struct ConfUser;
@@ -53,7 +55,8 @@ class ConferenceController :
         public IConferenceReferenceListener,
         public IConferenceController,
         public IConferenceOperationQueueListener,
-        public IMtcTimerListener
+        public IMtcTimerListener,
+        public IParticipantListListener
 {
 public:
     explicit ConferenceController(IN CallKey nConfCallKey, IMtcContext& objContext,
@@ -65,7 +68,7 @@ public:
 public:
     // IMtcCallStateListener interface implementation
     void OnCallStateChanged(IN CallKey nCallKey, IN State eState, IN Type eType,
-            IN IMS_BOOL bEmergency, IN IMS_SINT32 nReason) override;
+            IN IMS_BOOL bEmergency, IN IMS_SINT32 nReason, IN ServiceType eServiceType) override;
     inline void OnTotalCallStateChanged(IN State) override {}
     inline IMS_BOOL IsSynchronousCallRequired() override { return IMS_TRUE; }
 
@@ -96,6 +99,9 @@ public:
 
     // IConferenceOperationQueueListener interfaces implementation
     void OnOperationReady() override;
+
+    // IParticipantListListener interfaces implementation
+    void OnUserRemoved(IN ConfUser* pUser) override;
 
     // The visibility of this internal method is currently public to allow for unit testing.
     IMS_SINT32 GetState() const;
@@ -219,13 +225,13 @@ protected:
     std::unique_ptr<ConferenceOperationQueue> m_pOperationQueue;
     ConferenceSubscription* m_pSubscription;
     ImsList<IConferenceReference*> m_objIConfReferences;
-    std::unique_ptr<MtcTimerWrapper> m_pTimer;
+    std::unique_ptr<MtcTimerWrapper> m_pWaitFinalSipfragTimer;
 
     IMS_UINT32 m_nConditionFinalSipfragTimer;
     IMS_SINT32 m_nState;
 
     static const IMS_UINT32 TIMER_FINAL_SIPFRAG_WAIT = 0;
-    static const IMS_UINT32 TIME_FINAL_SIPFRAG_WAIT = 3000;
+    static const IMS_UINT32 TIME_FINAL_SIPFRAG_WAIT = 5000;
 };
 
 #endif

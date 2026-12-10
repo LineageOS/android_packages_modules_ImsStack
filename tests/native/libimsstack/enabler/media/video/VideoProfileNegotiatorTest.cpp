@@ -226,7 +226,7 @@ TEST_F(VideoProfileNegotiatorTest, NegotiateNoPeerPayloads)
     // Assert
     EXPECT_TRUE(bResult);
     // When no peer payloads, ResetNegotiatedProfile copies the local profile.
-    EXPECT_EQ(m_pNegotiatedProfile->GetPayloadListSize(), 0);
+    EXPECT_EQ(m_pNegotiatedProfile->GetPayloadListSize(), 1);
     EXPECT_EQ(m_pNegotiatedProfile->GetIpAddress(), m_pLocalProfile->GetIpAddress());
     EXPECT_EQ(m_pNegotiatedProfile->GetDataPort(), 0);
     EXPECT_EQ(m_pNegotiatedProfile->GetDirection(), MEDIA_DIRECTION_INACTIVE);
@@ -1050,4 +1050,72 @@ TEST_F(VideoProfileNegotiatorTest, NegotiateDirectionInactive)
     EXPECT_TRUE(bResult);
     EXPECT_EQ(m_pNegotiatedProfile->GetPayloadListSize(), 1);
     EXPECT_EQ(m_pNegotiatedProfile->GetDirection(), MEDIA_DIRECTION_INACTIVE);
+}
+
+TEST_F(VideoProfileNegotiatorTest, NegotiateDirectionInactiveWhenPeerPortZero)
+{
+    // Arrange
+    AddAvcPayload(m_pLocalProfile.get(), kLocalPayload);
+    AddAvcPayload(m_pPeerProfile.get(), kPeerPayload);
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
+    m_pPeerProfile->SetDataPort(0);  // Peer offers port 0
+
+    // Act
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_TRUE, m_pNegotiatedProfile.get(), m_pConfig.get());
+
+    // Assert
+    EXPECT_TRUE(bResult);
+    EXPECT_EQ(m_pNegotiatedProfile->GetDataPort(), 0);
+    EXPECT_EQ(m_pNegotiatedProfile->GetDirection(), MEDIA_DIRECTION_INACTIVE);
+}
+
+TEST_F(VideoProfileNegotiatorTest, NegotiateCapaNegoUncheckedMapLookup)
+{
+    // Arrange
+    AddAvcPayload(m_pLocalProfile.get(), kLocalPayload);
+    AddAvcPayload(m_pPeerProfile.get(), kPeerPayload);
+
+    m_pPeerProfile->SetSupportCapaNegoForAvpf(IMS_TRUE);
+    m_pPeerProfile->SetTransportType("RTP/AVPF");
+
+    // Add a pcfg that references a missing tcap key (e.g., 99)
+    ImsList<AString> lstPcfg;
+    lstPcfg.Append("1 t=99");
+    m_pPeerProfile->GetCapaNego().SetListPcfg(lstPcfg);
+
+    // Do not add key 99 to mapPeerTCap
+
+    // Act & Assert
+    // Should not crash
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_TRUE, m_pNegotiatedProfile.get(), m_pConfig.get());
+
+    EXPECT_TRUE(bResult);
+}
+
+TEST_F(VideoProfileNegotiatorTest, NegotiateCapaNegoCryptoBoundsCheck)
+{
+    // Arrange
+    AddAvcPayload(m_pLocalProfile.get(), kLocalPayload);
+    AddAvcPayload(m_pPeerProfile.get(), kPeerPayload);
+
+    m_pPeerProfile->SetSupportCapaNegoForAvpf(IMS_TRUE);
+    m_pPeerProfile->SetTransportType("RTP/AVPF");
+
+    ImsList<AString> lstPcfg;
+    lstPcfg.Append("1 t=1 a=1");
+    m_pPeerProfile->GetCapaNego().SetListPcfg(lstPcfg);
+
+    m_pPeerProfile->GetCapaNego().GetMapTcap().Add(1, "RTP/AVPF");
+
+    // Add an acap that is "crypto" but lacks parameters (no space)
+    m_pPeerProfile->GetCapaNego().GetMapAcap().Add(1, "crypto");
+
+    // Act & Assert
+    // Should not crash
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_TRUE, m_pNegotiatedProfile.get(), m_pConfig.get());
+
+    EXPECT_TRUE(bResult);
 }

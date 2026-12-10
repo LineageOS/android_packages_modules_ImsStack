@@ -23,6 +23,7 @@ import android.content.IntentFilter;
 import android.os.Parcel;
 
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 
 import com.android.imsstack.base.AppContext;
 import com.android.imsstack.enabler.aos.AosFactory;
@@ -47,7 +48,6 @@ import com.android.imsstack.system.ISystem;
 import com.android.imsstack.system.ImsEventDef;
 import com.android.imsstack.system.SystemInterface;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 /**
  * IMS Test Helper

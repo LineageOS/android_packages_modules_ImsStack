@@ -56,7 +56,7 @@ ConferenceController::ConferenceController(IN CallKey nConfCallKey, IMtcContext&
         m_pOperationQueue(objFactory.CreateOperationQueue()),
         m_pSubscription(IMS_NULL),
         m_objIConfReferences(ImsList<IConferenceReference*>()),
-        m_pTimer(nullptr),
+        m_pWaitFinalSipfragTimer(nullptr),
         m_nConditionFinalSipfragTimer(CONDITION_NONE),
         m_nState(STATE_CREATED)
 {
@@ -82,7 +82,7 @@ PUBLIC VIRTUAL ConferenceController::~ConferenceController()
 }
 
 PUBLIC VIRTUAL void ConferenceController::OnCallStateChanged(
-        IN CallKey nCallKey, IN State eState, IN Type, IN IMS_BOOL, IN IMS_SINT32)
+        IN CallKey nCallKey, IN State eState, IN Type, IN IMS_BOOL, IN IMS_SINT32, IN ServiceType)
 {
     switch (eState)
     {
@@ -116,7 +116,7 @@ PUBLIC VIRTUAL void ConferenceController::OnSubscriptionUpdated(IN SubscriptionU
         case SubscriptionUpdateType::TERMINATED:
             CompleteCurrentAndDoNextOperation(CONTROL_OPERATION_UNSUBSCRIBE);  // to stop timer
             m_pOperationQueue->CreateNPutWithReason(
-                    CONTROL_OPERATION_TERMINATE_CONFERENCE, CODE_NONE, IMS_TRUE);
+                    CONTROL_OPERATION_TERMINATE_CONFERENCE, CODE_USER_TERMINATED, IMS_TRUE);
             break;
         case SubscriptionUpdateType::NOTIFY_RECEIVED:
             if (ConferenceConfigurationHelper::IsSubscriptionNotifyRequiredForRefer(
@@ -841,6 +841,13 @@ IMS_BOOL ConferenceController::CompleteCurrentAndDoNextOperation(
     return bResult;
 }
 
+PUBLIC
+void ConferenceController::OnUserRemoved(IN ConfUser* pUser)
+{
+    IMS_TRACE_I("OnUserRemoved", 0, 0, 0);
+    m_pOperationQueue->RemoveUserFromOperations(pUser);
+}
+
 PROTECTED
 void ConferenceController::DoNextOperation()
 {
@@ -912,12 +919,12 @@ void ConferenceController::CheckNStartFinalSipfragWaitTimer(IN IMS_UINT32 nNewCo
 
     StopFinalSipfragWaitTimer();
 
-    if (m_pTimer == nullptr)
+    if (m_pWaitFinalSipfragTimer == nullptr)
     {
-        m_pTimer = m_objContext.CreateTimer();
-        m_pTimer->SetListener(this);
+        m_pWaitFinalSipfragTimer = m_objContext.CreateTimer();
+        m_pWaitFinalSipfragTimer->SetListener(this);
     }
-    m_pTimer->Start(TIMER_FINAL_SIPFRAG_WAIT, TIME_FINAL_SIPFRAG_WAIT);
+    m_pWaitFinalSipfragTimer->Start(TIMER_FINAL_SIPFRAG_WAIT, TIME_FINAL_SIPFRAG_WAIT);
 }
 
 PROTECTED
@@ -927,9 +934,9 @@ void ConferenceController::StopFinalSipfragWaitTimer()
 
     m_nConditionFinalSipfragTimer = CONDITION_NONE;
 
-    if (m_pTimer)
+    if (m_pWaitFinalSipfragTimer)
     {
-        m_pTimer->Stop(TIMER_FINAL_SIPFRAG_WAIT);
+        m_pWaitFinalSipfragTimer->Stop(TIMER_FINAL_SIPFRAG_WAIT);
     }
 }
 
@@ -1069,6 +1076,7 @@ void ConferenceController::Init()
     IMS_TRACE_I("Initialize", 0, 0, 0);
 
     m_pOperationQueue->SetListener(this);
+    m_pParticipantList->SetListener(this);
     m_objContext.GetCallStateProxy().AddListener(this);
 
     AString strLocalId =

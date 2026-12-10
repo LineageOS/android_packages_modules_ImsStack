@@ -824,6 +824,26 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateDirectionOfferPeerSendReturnsReceive
     EXPECT_GT(m_pNegotiatedProfile->GetDataPort(), 0);
 }
 
+TEST_F(AudioProfileNegotiatorTest, NegotiateDirectionOfferPeerSendLocalReceiveReturnsInactive)
+{
+    // Arrange
+    m_pLocalProfile->AddPayload(CreateAmrWbPayload(kLocalPayload, 0xFF));
+    m_pPeerProfile->AddPayload(CreateAmrWbPayload(kPeerPayload, 0xFF));
+    m_pLocalProfile->SetDirection(MEDIA_DIRECTION_RECEIVE); // Local is recvonly
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND);  // Peer offers to send only
+    m_pPeerProfile->SetDataPort(6030);
+
+    // Act: Negotiate with offer received
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_TRUE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+    // Assert
+    EXPECT_TRUE(bResult);
+    ASSERT_EQ(m_pNegotiatedProfile->GetPayloadListSize(), 1);
+    // If peer offers SEND and local is RECEIVE, we should negotiate to INACTIVE
+    EXPECT_EQ(m_pNegotiatedProfile->GetDirection(), MEDIA_DIRECTION_INACTIVE);
+}
+
 TEST_F(AudioProfileNegotiatorTest, NegotiateDirectionOfferPeerReceiveReturnsSend)
 {
     // Arrange
@@ -1148,6 +1168,7 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateEvsCmrAndModeSet)
     // Peer: EVS, EvsModeSwitch=0
     auto pPeerEvs = CreateEvsPayload(kPeerPayload, 0x0F, 0x01F);  // BR 5.9-13.2 (5 modes)
     std::static_pointer_cast<AudioProfile::EvsFmtp>(pPeerEvs->GetFmtp())->SetEvsModeSwitch(0);
+    std::static_pointer_cast<AudioProfile::EvsFmtp>(pPeerEvs->GetFmtp())->SetModeSetList(0x0F);
     m_pPeerProfile->AddPayload(pPeerEvs);
 
     m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
@@ -1167,6 +1188,42 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateEvsCmrAndModeSet)
 
     // NegotiateCmr: Should be true as local is true and BR count > 1
     EXPECT_TRUE(pNegoFmtp->IsSendCmrEnabled());
+    // NegotiateModeSet: Should add mode-set=0,1,2 because max BR is 13.2kbps (0x10)
+    EXPECT_EQ(pNegoFmtp->GetModeSetList(), 0x07);
+    EXPECT_TRUE(pNegoFmtp->IsModeSetVisible());
+}
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateEvsBwBrAndModeSetWithModeSwitchOne)
+{
+    // Arrange: Test NegotiateCmr and NegotiateModeSet
+    // Local: EVS, SendCmrEnabled=true, EvsModeSwitch=0
+    auto pLocalEvs = CreateEvsPayload(kLocalPayload, 0x0F, 0x01F);  // BR 5.9-13.2 (5 modes)
+    std::static_pointer_cast<AudioProfile::EvsFmtp>(pLocalEvs->GetFmtp())->SetEvsModeSwitch(1);
+    m_pLocalProfile->AddPayload(pLocalEvs);
+
+    // Peer: EVS, EvsModeSwitch=1
+    auto pPeerEvs = CreateEvsPayload(kPeerPayload, 0x0F, 0xFFF);  // Full BW,BR
+    std::static_pointer_cast<AudioProfile::EvsFmtp>(pPeerEvs->GetFmtp())->SetEvsModeSwitch(1);
+    std::static_pointer_cast<AudioProfile::EvsFmtp>(pPeerEvs->GetFmtp())->SetModeSetList(0x0F);
+    m_pPeerProfile->AddPayload(pPeerEvs);
+
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
+    m_pPeerProfile->SetDataPort(6058);
+
+    // Act
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_TRUE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+    // Assert
+    EXPECT_TRUE(bResult);
+    ASSERT_EQ(m_pNegotiatedProfile->GetPayloadListSize(), 1);
+    auto pNegoPayload = m_pNegotiatedProfile->GetPayloadAt(0);
+    ASSERT_NE(pNegoPayload, nullptr);
+    auto pNegoFmtp = std::static_pointer_cast<AudioProfile::EvsFmtp>(pNegoPayload->GetFmtp());
+    ASSERT_NE(pNegoFmtp, nullptr);
+
+    EXPECT_EQ(pNegoFmtp->GetBwList(), 0x0f);
+    EXPECT_EQ(pNegoFmtp->GetBrList(), 0x01F);  // BR 5.9-13.2 (5 modes)
     // NegotiateModeSet: Should add mode-set=0,1,2 because max BR is 13.2kbps (0x10)
     EXPECT_EQ(pNegoFmtp->GetModeSetList(), 0x07);
     EXPECT_TRUE(pNegoFmtp->IsModeSetVisible());
@@ -1469,14 +1526,29 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateDirectionMoStrictCheckSuccess)
     EXPECT_TRUE(bResult);
     EXPECT_EQ(m_pNegotiatedProfile->GetDirection(), MEDIA_DIRECTION_SEND_RECEIVE);
 }
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateDirectionInactiveWhenPeerPortZero)
+{
+    // Arrange
+    m_pLocalProfile->AddPayload(CreateAmrWbPayload(kLocalPayload, 0xFF));
+    m_pPeerProfile->AddPayload(CreateAmrWbPayload(kPeerPayload, 0xFF));
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
+    m_pPeerProfile->SetDataPort(0);  // Peer offers port 0
+
+    // Act
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_TRUE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+    // Assert
+    EXPECT_TRUE(bResult);
+    EXPECT_EQ(m_pNegotiatedProfile->GetDataPort(), 0);
+    EXPECT_EQ(m_pNegotiatedProfile->GetDirection(), MEDIA_DIRECTION_INACTIVE);
+}
 TEST_F(AudioProfileNegotiatorTest, NegotiateEvsOfferB0ReceivedA1ReturnA1)
 {
-    m_pLocalProfile->AddPayload(
-            CreateEvsPayload(98, 0x04, 0x10));  // Local: EVS B0+A1
-    m_pLocalProfile->AddPayload(
-            CreateEvsPayload(99, 0x07, 0x01F));
-    m_pPeerProfile->AddPayload(
-            CreateEvsPayload(98, 0x07, 0x01F));  // Peer: EVS A1
+    m_pLocalProfile->AddPayload(CreateEvsPayload(98, 0x04, 0x10));  // Local: EVS B0+A1
+    m_pLocalProfile->AddPayload(CreateEvsPayload(99, 0x07, 0x01F));
+    m_pPeerProfile->AddPayload(CreateEvsPayload(98, 0x07, 0x01F));  // Peer: EVS A1
     m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
     m_pPeerProfile->SetDataPort(6020);
 
@@ -1493,18 +1565,15 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateEvsOfferB0ReceivedA1ReturnA1)
     ASSERT_NE(pNegoPayload->GetFmtp(), IMS_NULL);
     auto pNegoFmtp = std::static_pointer_cast<AudioProfile::EvsFmtp>(pNegoPayload->GetFmtp());
     // Check negotiated BW/BR (intersection from CompareEvsBwBrMode)
-    EXPECT_EQ(pNegoFmtp->GetBwList(), 0x07);   // EVS A1
+    EXPECT_EQ(pNegoFmtp->GetBwList(), 0x07);  // EVS A1
     EXPECT_EQ(pNegoFmtp->GetBrList(), 0x01F);
 }
 
 TEST_F(AudioProfileNegotiatorTest, NegotiateEvsOfferB0ReceivedA2ReturnB1)
 {
-    m_pLocalProfile->AddPayload(
-            CreateEvsPayload(98, 0x04, 0x10));  // Local: EVS B0+A1
-    m_pLocalProfile->AddPayload(
-            CreateEvsPayload(99, 0x07, 0x01F));
-    m_pPeerProfile->AddPayload(
-            CreateEvsPayload(98, 0x07, 0x07F));  // Peer: EVS A2
+    m_pLocalProfile->AddPayload(CreateEvsPayload(98, 0x04, 0x10));  // Local: EVS B0+A1
+    m_pLocalProfile->AddPayload(CreateEvsPayload(99, 0x07, 0x01F));
+    m_pPeerProfile->AddPayload(CreateEvsPayload(98, 0x07, 0x07F));  // Peer: EVS A2
     m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
     m_pPeerProfile->SetDataPort(6020);
 
@@ -1521,7 +1590,7 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateEvsOfferB0ReceivedA2ReturnB1)
     ASSERT_NE(pNegoPayload->GetFmtp(), IMS_NULL);
     auto pNegoFmtp = std::static_pointer_cast<AudioProfile::EvsFmtp>(pNegoPayload->GetFmtp());
     // Check negotiated BW/BR (intersection from CompareEvsBwBrMode)
-    EXPECT_EQ(pNegoFmtp->GetBwList(), 0x07);   // EVS A1
+    EXPECT_EQ(pNegoFmtp->GetBwList(), 0x07);  // EVS A1
     EXPECT_EQ(pNegoFmtp->GetBrList(), 0x01F);
 }
 
@@ -1529,12 +1598,9 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateEvsOfferB2ReceivedA2ReturnA2)
 {
     // Arrange: Setup compatible EVS profiles (e.g., EVS B2+A2)
     // This should succeed on the return of non-subset bitrate list but follow to IR92 table.
-    m_pLocalProfile->AddPayload(
-            CreateEvsPayload(98, 0x04, 0x78));  // Local: EVS B2+A2
-    m_pLocalProfile->AddPayload(
-            CreateEvsPayload(99, 0x07, 0x07F));
-    m_pPeerProfile->AddPayload(
-            CreateEvsPayload(98, 0x07, 0x07F));  // Peer: EVS A2
+    m_pLocalProfile->AddPayload(CreateEvsPayload(98, 0x04, 0x78));  // Local: EVS B2+A2
+    m_pLocalProfile->AddPayload(CreateEvsPayload(99, 0x07, 0x07F));
+    m_pPeerProfile->AddPayload(CreateEvsPayload(98, 0x07, 0x07F));  // Peer: EVS A2
     m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
     m_pPeerProfile->SetDataPort(6020);
 
@@ -1551,7 +1617,39 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateEvsOfferB2ReceivedA2ReturnA2)
     ASSERT_NE(pNegoPayload->GetFmtp(), IMS_NULL);
     auto pNegoFmtp = std::static_pointer_cast<AudioProfile::EvsFmtp>(pNegoPayload->GetFmtp());
     // Check negotiated BW/BR (intersection from CompareEvsBwBrMode)
-    EXPECT_EQ(pNegoFmtp->GetBwList(), 0x07);   // EVS A2
+    EXPECT_EQ(pNegoFmtp->GetBwList(), 0x07);  // EVS A2
+    EXPECT_EQ(pNegoFmtp->GetBrList(), 0x07F);
+}
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateEvsOfferA2ReceivedB2AndA2ReturnA2_SkipB2)
+{
+    // Arrange: Local is A2, Peer offers B2 first, then A2.
+    // The negotiator should skip the B2 offer (since it doesn't match the negotiated A2 config)
+    // and select the A2 offer.
+    m_pLocalProfile->AddPayload(CreateEvsPayload(97, 0x07, 0x07F));  // Local: EVS A2
+
+    m_pPeerProfile->AddPayload(CreateEvsPayload(112, 0x04, 0x078));  // Peer: EVS B2 (PT 112)
+    m_pPeerProfile->AddPayload(CreateEvsPayload(113, 0x07, 0x07F));  // Peer: EVS A2 (PT 113)
+
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
+    m_pPeerProfile->SetDataPort(6020);
+
+    // Act: Negotiate with offer received
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_TRUE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+    // Assert
+    EXPECT_TRUE(bResult);
+    ASSERT_EQ(m_pNegotiatedProfile->GetPayloadListSize(), 1);
+    auto pNegoPayload = m_pNegotiatedProfile->GetPayloadAt(0);
+    EXPECT_EQ(pNegoPayload->GetRtpMap().GetPayloadType(), "EVS");
+
+    // It should have skipped 112 and selected 113 because 113 perfectly matches the IR.92 config
+    EXPECT_EQ(pNegoPayload->GetRtpMap().GetPayloadNumber(), 113);
+
+    ASSERT_NE(pNegoPayload->GetFmtp(), IMS_NULL);
+    auto pNegoFmtp = std::static_pointer_cast<AudioProfile::EvsFmtp>(pNegoPayload->GetFmtp());
+    EXPECT_EQ(pNegoFmtp->GetBwList(), 0x07);
     EXPECT_EQ(pNegoFmtp->GetBrList(), 0x07F);
 }
 
@@ -1559,10 +1657,8 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateEvsOfferA2ReceivedB1OnlyReturnSubset
 {
     // Arrange: Setup compatible EVS profiles (e.g., EVS B2+A2)
     // This should succeed on the return of non-subset bitrate list but follow to IR92 table.
-    m_pLocalProfile->AddPayload(
-            CreateEvsPayload(98, 0x07, 0x07F));  // Local: EVS A2
-    m_pPeerProfile->AddPayload(
-            CreateEvsPayload(98, 0x04, 0x18));  // Peer: EVS B1 only
+    m_pLocalProfile->AddPayload(CreateEvsPayload(98, 0x07, 0x07F));  // Local: EVS A2
+    m_pPeerProfile->AddPayload(CreateEvsPayload(98, 0x04, 0x18));    // Peer: EVS B1 only
     m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
     m_pPeerProfile->SetDataPort(6020);
 
@@ -1579,7 +1675,7 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateEvsOfferA2ReceivedB1OnlyReturnSubset
     ASSERT_NE(pNegoPayload->GetFmtp(), IMS_NULL);
     auto pNegoFmtp = std::static_pointer_cast<AudioProfile::EvsFmtp>(pNegoPayload->GetFmtp());
     // Check negotiated BW/BR (intersection from CompareEvsBwBrMode)
-    EXPECT_EQ(pNegoFmtp->GetBwList(), 0x04);   // Subset of B1+A2
+    EXPECT_EQ(pNegoFmtp->GetBwList(), 0x04);  // Subset of B1+A2
     EXPECT_EQ(pNegoFmtp->GetBrList(), 0x018);
 }
 
@@ -1587,10 +1683,8 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateEvsOfferA2ReceivedNonIR92ReturnSubse
 {
     // Arrange: Setup compatible EVS profiles (e.g., EVS B2+A2)
     // This should succeed on the return of non-subset bitrate list but follow to IR92 table.
-    m_pLocalProfile->AddPayload(
-            CreateEvsPayload(98, 0x07, 0x07F));  // Local: EVS B1
-    m_pPeerProfile->AddPayload(
-            CreateEvsPayload(98, 0x04, 0x01F));  // Peer: Non IR92 config
+    m_pLocalProfile->AddPayload(CreateEvsPayload(98, 0x07, 0x07F));  // Local: EVS B1
+    m_pPeerProfile->AddPayload(CreateEvsPayload(98, 0x04, 0x01F));   // Peer: Non IR92 config
     m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
     m_pPeerProfile->SetDataPort(6020);
 
@@ -1607,7 +1701,7 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateEvsOfferA2ReceivedNonIR92ReturnSubse
     ASSERT_NE(pNegoPayload->GetFmtp(), IMS_NULL);
     auto pNegoFmtp = std::static_pointer_cast<AudioProfile::EvsFmtp>(pNegoPayload->GetFmtp());
     // Check negotiated BW/BR (intersection from CompareEvsBwBrMode)
-    EXPECT_EQ(pNegoFmtp->GetBwList(), 0x04);   // Subset of offer+answer
+    EXPECT_EQ(pNegoFmtp->GetBwList(), 0x04);  // Subset of offer+answer
     EXPECT_EQ(pNegoFmtp->GetBrList(), 0x01F);
 }
 
@@ -1859,4 +1953,382 @@ TEST_F(AudioProfileNegotiatorTest, NegotiateWithPayloadNumberCollisionExhausted)
 
     // Assert: Negotiation should fail because no PT is available for re-numbering.
     EXPECT_FALSE(bResult);
+}
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateEvsIR92Table2_4AllCombinations)
+{
+    struct EvsConfig
+    {
+        IMS_UINT32 bw;
+        IMS_UINT32 br;
+    };
+    EvsConfig A1 = {0x07, 0x1F};  // bw=nb-swb, br=5.9-13.2
+    EvsConfig A2 = {0x07, 0x7F};  // bw=nb-swb, br=5.9-24.4
+    EvsConfig B0 = {0x04, 0x10};  // bw=swb, br=13.2
+    EvsConfig B1 = {0x04, 0x18};  // bw=swb, br=9.6-13.2
+    EvsConfig B2 = {0x04, 0x78};  // bw=swb, br=9.6-24.4
+
+    struct TestCase
+    {
+        EvsConfig local;
+        EvsConfig local_fallback;
+        EvsConfig peer;
+        EvsConfig peer_fallback;
+        EvsConfig expected;
+        IMS_UINT32 expected_peer_pt;
+    };
+
+    std::vector<TestCase> testCases = {
+            // Peer offers A1 (with optional OO)
+            {A1, A1, A1, A1, A1, 100},
+            {A2, A2, A1, A1, A1, 100},
+            {B0, A1, A1, A1, A1, 100},
+            {B1, A1, A1, A1, A1, 100},
+            {B2, A2, A1, A1, A1, 100},
+
+            // Peer offers A2 (with optional OO)
+            {A1, A1, A2, A2, A1, 100}, // Negotiates to A1, but peer only offered A2, so uses PT
+                                        // 100 and modifies BW/BR
+            {A2, A2, A2, A2, A2, 100},
+            {B0, A1, A2, A2, A1, 100},
+            {B1, A1, A2, A2, A1, 100},
+            {B2, A2, A2, A2, A2, 100},
+
+            // Peer offers B0 (with A1 fallback)
+            {A1, A1, B0, A1, B0, 100}, // Wait, if peer offers B0+A1, local A1 -> answer B0 (per
+                                        // Table 2.4) -> PT 100
+            {A2, A2, B0, A1, B0, 100},
+            {B0, A1, B0, A1, B0, 100},
+            {B1, A1, B0, A1, B0, 100},
+            {B2, A2, B0, A1, B0, 100},
+
+            // Peer offers B1 (with A1 fallback)
+            {A1, A1, B1, A1, A1,
+             101                    }, // Local A1, Peer B1+A1 -> Negotiates A1. Skips B1 -> PT 101!
+            {A2, A2, B1, A1, A1,
+             101                    }, // Local A2, Peer B1+A1 -> Negotiates A1. Skips B1 -> PT 101!
+            {B0, A1, B1, A1, B1, 100},
+            {B1, A1, B1, A1, B1, 100},
+            {B2, A2, B1, A1, B1, 100},
+
+            // Peer offers B2 (with A2 fallback)
+            {A1, A1, B2, A2, A1, 101}, // Local A1, Peer B2+A2 -> Negotiates A1. Skips B2 -> PT 101!
+            {A2, A2, B2, A2, A2,
+             101                    }, // Local A2, Peer B2+A2 -> Negotiates A2. Skips B2 -> PT 101!
+            {B0, A1, B2, A2, B1, 100}, // Local B0, Peer B2+A2 -> Negotiates B1. Peer's next is A2.
+                                        // Cannot skip! PT 100.
+            {B1, A1, B2, A2, B1, 100}, // Local B1, Peer B2+A2 -> Negotiates B1. Peer's next is A2.
+                                        // Cannot skip! PT 100.
+            {B2, A2, B2, A2, B2, 100}
+    };
+
+    for (const auto& tc : testCases)
+    {
+        // Re-initialize to avoid pollution from previous test case iterations
+        m_pLocalProfile = std::make_unique<AudioProfile>();
+        m_pPeerProfile = std::make_unique<AudioProfile>();
+        m_pNegotiatedProfile = std::make_unique<AudioProfile>();
+        m_pLocalProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
+        m_pLocalProfile->SetDataPort(5004);
+        m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
+        m_pPeerProfile->SetDataPort(6020);
+
+        m_pLocalProfile->AddPayload(CreateEvsPayload(98, tc.local.bw, tc.local.br));
+        if (tc.local.bw != tc.local_fallback.bw || tc.local.br != tc.local_fallback.br)
+        {
+            m_pLocalProfile->AddPayload(
+                    CreateEvsPayload(99, tc.local_fallback.bw, tc.local_fallback.br));
+        }
+
+        m_pPeerProfile->AddPayload(CreateEvsPayload(100, tc.peer.bw, tc.peer.br));
+        if (tc.peer.bw != tc.peer_fallback.bw || tc.peer.br != tc.peer_fallback.br)
+        {
+            m_pPeerProfile->AddPayload(
+                    CreateEvsPayload(101, tc.peer_fallback.bw, tc.peer_fallback.br));
+        }
+
+        IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+                IMS_TRUE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+        EXPECT_TRUE(bResult);
+        if (bResult)
+        {
+            ASSERT_EQ(m_pNegotiatedProfile->GetPayloadListSize(), 1);
+            auto pNegoPayload = m_pNegotiatedProfile->GetPayloadAt(0);
+            // Verify that the negotiator correctly chose the optimal payload ID (PT)
+            // based on the IR.92 lookahead logic.
+            EXPECT_EQ(pNegoPayload->GetRtpMap().GetPayloadNumber(), tc.expected_peer_pt);
+
+            auto pNegoFmtp =
+                    std::static_pointer_cast<AudioProfile::EvsFmtp>(pNegoPayload->GetFmtp());
+            EXPECT_EQ(pNegoFmtp->GetBwList(), tc.expected.bw);
+            EXPECT_EQ(pNegoFmtp->GetBrList(), tc.expected.br);
+        }
+    }
+}
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateAmrNbMoOpenOfferRestrictedAnswer)
+{
+    // Arrange
+    // Local profile (our offer):
+    // PT 102: AMR, mode-set=7 (128), visible
+    m_pLocalProfile->AddPayload(CreateAmrPayload(102, 128, 0));
+    std::static_pointer_cast<AudioProfile::AmrFmtp>(m_pLocalProfile->GetPayloadAt(0)->GetFmtp())
+            ->SetVisibleModeSet(IMS_TRUE);
+
+    // PT 108: AMR, mode-set=7 (128), octet-align=1, visible
+    m_pLocalProfile->AddPayload(CreateAmrPayload(108, 128, 1));
+    std::static_pointer_cast<AudioProfile::AmrFmtp>(m_pLocalProfile->GetPayloadAt(1)->GetFmtp())
+            ->SetVisibleModeSet(IMS_TRUE);
+
+    // PT 106: AMR, full mode-set, invisible (open offer)
+    m_pLocalProfile->AddPayload(CreateAmrPayload(106, CodecAudioConfig::FULL_MODESET_AMRNB, 0));
+    std::static_pointer_cast<AudioProfile::AmrFmtp>(m_pLocalProfile->GetPayloadAt(2)->GetFmtp())
+            ->SetVisibleModeSet(IMS_FALSE);
+
+    // Peer profile (the answer):
+    // PT 106: AMR, mode-set=0,2,4,7 (149), visible
+    m_pPeerProfile->AddPayload(CreateAmrPayload(106, 149, 0));
+    std::static_pointer_cast<AudioProfile::AmrFmtp>(m_pPeerProfile->GetPayloadAt(0)->GetFmtp())
+            ->SetVisibleModeSet(IMS_TRUE);
+
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
+    m_pPeerProfile->SetDataPort(6004);
+
+    // Act
+    // MO Case: bIsOfferReceived is IMS_FALSE
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_FALSE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+    // Assert
+    EXPECT_TRUE(bResult);
+
+    // Check local negotiated payload index is 2 (PT 106)
+    EXPECT_EQ(m_pLocalProfile->GetNegotiatedPayloadIndex(), 2);
+
+    // Check negotiated payload is indeed PT 106
+    ASSERT_EQ(m_pNegotiatedProfile->GetPayloadListSize(), 1);
+    AudioProfile::Payload* pNegoPayload = m_pNegotiatedProfile->GetPayloadAt(0);
+    ASSERT_NE(pNegoPayload, nullptr);
+    EXPECT_EQ(pNegoPayload->GetRtpMap().GetPayloadNumber(), 106);
+
+    auto pNegoFmtp = std::static_pointer_cast<AudioProfile::AmrFmtp>(pNegoPayload->GetFmtp());
+    ASSERT_NE(pNegoFmtp, nullptr);
+
+    // Negotiated mode-set list should be 149 (mode-set=0,2,4,7)
+    EXPECT_EQ(pNegoFmtp->GetModeSetList(), 149);
+}
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateAcceptSendrecvAsRecvonlyForHold)
+{
+    // Arrange
+    m_pLocalProfile->AddPayload(CreateAmrWbPayload(kLocalPayload, 0xFF));
+    m_pLocalProfile->SetDirection(MEDIA_DIRECTION_SEND);  // Local offer is SENDONLY
+
+    m_pPeerProfile->AddPayload(CreateAmrWbPayload(kPeerPayload, 0xFF));
+    m_pPeerProfile->SetDirection(
+            MEDIA_DIRECTION_SEND_RECEIVE);  // Peer answer is SENDRECV (violates RFC)
+    m_pPeerProfile->SetDataPort(6004);
+
+    // Enable the workaround flag
+    ON_CALL(m_objMockConfig, IsAcceptSendrecvAsRecvonlyForHoldEnabled())
+            .WillByDefault(Return(IMS_TRUE));
+
+    // Act: Call Negotiate with bIsOfferReceived = IMS_FALSE
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_FALSE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+    // Assert
+    EXPECT_TRUE(bResult);
+    // Negotiated direction should be SEND (we send, they receive)
+    EXPECT_EQ(m_pNegotiatedProfile->GetDirection(), MEDIA_DIRECTION_SEND);
+    // Peer profile direction should have been overridden to RECEIVE (recvonly)
+    EXPECT_EQ(m_pPeerProfile->GetDirection(), MEDIA_DIRECTION_RECEIVE);
+}
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateAcceptSendrecvAsRecvonlyForHoldDisabledFails)
+{
+    // Arrange
+    m_pLocalProfile->AddPayload(CreateAmrWbPayload(kLocalPayload, 0xFF));
+    m_pLocalProfile->SetDirection(MEDIA_DIRECTION_SEND);  // Local offer is SENDONLY
+
+    m_pPeerProfile->AddPayload(CreateAmrWbPayload(kPeerPayload, 0xFF));
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);  // Peer answer is SENDRECV
+    m_pPeerProfile->SetDataPort(6004);
+
+    // Disable the workaround flag
+    ON_CALL(m_objMockConfig, IsAcceptSendrecvAsRecvonlyForHoldEnabled())
+            .WillByDefault(Return(IMS_FALSE));
+
+    // Act: Call Negotiate with bIsOfferReceived = IMS_FALSE
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_FALSE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+    // Assert
+    EXPECT_FALSE(bResult);  // Negotiation should fail
+}
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateAllowAnyDirectionInDualHoldAnswer_InactivePeer)
+{
+    // Case 1: Local offer is INACTIVE (dual hold), Peer answer is INACTIVE
+    // -> Maintains INACTIVE
+    m_pLocalProfile->AddPayload(CreateAmrWbPayload(kLocalPayload, 0xFF));
+    m_pLocalProfile->SetDirection(MEDIA_DIRECTION_INACTIVE);
+
+    m_pPeerProfile->AddPayload(CreateAmrWbPayload(kPeerPayload, 0xFF));
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_INACTIVE);
+    m_pPeerProfile->SetDataPort(6004);
+
+    ON_CALL(m_objMockConfig, IsAllowAnyDirectionInDualHoldAnswerEnabled())
+            .WillByDefault(Return(IMS_TRUE));
+
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_FALSE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+    EXPECT_TRUE(bResult);
+    EXPECT_EQ(m_pNegotiatedProfile->GetDirection(), MEDIA_DIRECTION_INACTIVE);
+    EXPECT_EQ(m_pPeerProfile->GetDirection(), MEDIA_DIRECTION_INACTIVE);
+}
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateAllowAnyDirectionInDualHoldAnswer_SendonlyPeer)
+{
+    // Case 2: Local offer is INACTIVE (dual hold), Peer answer is SEND (sendonly)
+    // -> Defensively maintains INACTIVE
+    m_pLocalProfile->AddPayload(CreateAmrWbPayload(kLocalPayload, 0xFF));
+    m_pLocalProfile->SetDirection(MEDIA_DIRECTION_INACTIVE);
+
+    m_pPeerProfile->AddPayload(CreateAmrWbPayload(kPeerPayload, 0xFF));
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND);
+    m_pPeerProfile->SetDataPort(6004);
+
+    ON_CALL(m_objMockConfig, IsAllowAnyDirectionInDualHoldAnswerEnabled())
+            .WillByDefault(Return(IMS_TRUE));
+
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_FALSE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+    EXPECT_TRUE(bResult);
+    EXPECT_EQ(m_pNegotiatedProfile->GetDirection(), MEDIA_DIRECTION_INACTIVE);
+    EXPECT_EQ(m_pPeerProfile->GetDirection(), MEDIA_DIRECTION_INACTIVE);
+}
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateAllowAnyDirectionInDualHoldAnswer_RecvonlyPeer)
+{
+    // Case 3: Local offer is INACTIVE (dual hold), Peer answer is RECEIVE (recvonly)
+    // -> Updates to SEND (sendonly)
+    m_pLocalProfile->AddPayload(CreateAmrWbPayload(kLocalPayload, 0xFF));
+    m_pLocalProfile->SetDirection(MEDIA_DIRECTION_INACTIVE);
+
+    m_pPeerProfile->AddPayload(CreateAmrWbPayload(kPeerPayload, 0xFF));
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_RECEIVE);
+    m_pPeerProfile->SetDataPort(6004);
+
+    ON_CALL(m_objMockConfig, IsAllowAnyDirectionInDualHoldAnswerEnabled())
+            .WillByDefault(Return(IMS_TRUE));
+
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_FALSE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+    EXPECT_TRUE(bResult);
+    EXPECT_EQ(m_pNegotiatedProfile->GetDirection(), MEDIA_DIRECTION_SEND);
+    EXPECT_EQ(m_pPeerProfile->GetDirection(), MEDIA_DIRECTION_RECEIVE);
+}
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateAllowAnyDirectionInDualHoldAnswer_SendrecvPeer)
+{
+    // Case 4: Local offer is INACTIVE (dual hold), Peer answer is SEND_RECEIVE (sendrecv)
+    // -> Updates to SEND (sendonly)
+    m_pLocalProfile->AddPayload(CreateAmrWbPayload(kLocalPayload, 0xFF));
+    m_pLocalProfile->SetDirection(MEDIA_DIRECTION_INACTIVE);
+
+    m_pPeerProfile->AddPayload(CreateAmrWbPayload(kPeerPayload, 0xFF));
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
+    m_pPeerProfile->SetDataPort(6004);
+
+    ON_CALL(m_objMockConfig, IsAllowAnyDirectionInDualHoldAnswerEnabled())
+            .WillByDefault(Return(IMS_TRUE));
+
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_FALSE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+    EXPECT_TRUE(bResult);
+    EXPECT_EQ(m_pNegotiatedProfile->GetDirection(), MEDIA_DIRECTION_SEND);
+    EXPECT_EQ(m_pPeerProfile->GetDirection(), MEDIA_DIRECTION_RECEIVE);
+}
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateAllowAnyDirectionInDualHoldAnswer_DisabledFails)
+{
+    // Arrange: Local offer is INACTIVE (dual hold)
+    m_pLocalProfile->AddPayload(CreateAmrWbPayload(kLocalPayload, 0xFF));
+    m_pLocalProfile->SetDirection(MEDIA_DIRECTION_INACTIVE);
+
+    // Peer answer is SEND (sendonly)
+    m_pPeerProfile->AddPayload(CreateAmrWbPayload(kPeerPayload, 0xFF));
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND);
+    m_pPeerProfile->SetDataPort(6004);
+
+    // Disable the workaround flag
+    ON_CALL(m_objMockConfig, IsAllowAnyDirectionInDualHoldAnswerEnabled())
+            .WillByDefault(Return(IMS_FALSE));
+
+    IMS_BOOL bResult = m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(),
+            IMS_FALSE, m_pNegotiatedProfile.get(), &m_objMockConfig);
+
+    EXPECT_FALSE(bResult);  // Negotiation should fail as per RFC strict check
+}
+
+TEST_F(AudioProfileNegotiatorTest, NegotiateWithAllZeroRemoteIpWorkaround)
+{
+    // Local has AMR-WB and local IP
+    m_pLocalProfile->AddPayload(CreateAmrWbPayload(99, 0xFF));
+    m_pLocalProfile->SetIpAddress(IpAddress("192.168.1.50"));
+    m_pLocalProfile->SetDataPort(5004);
+
+    // Peer has AMR-WB
+    m_pPeerProfile->AddPayload(CreateAmrWbPayload(99, 0xFF));
+    m_pPeerProfile->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
+
+    // 1. First setup: Peer has valid IP 192.168.1.100, port 5004
+    m_pPeerProfile->SetIpAddress(IpAddress("192.168.1.100"));
+    m_pPeerProfile->SetDataPort(5004);
+
+    EXPECT_TRUE(m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(), IMS_TRUE,
+            m_pNegotiatedProfile.get(), &m_objMockConfig, nullptr));
+
+    // Negotiated profile gets local IP, peer profile has remote IP
+    EXPECT_EQ(m_pNegotiatedProfile->GetIpAddress().ToString(), "192.168.1.50");
+    EXPECT_EQ(m_pPeerProfile->GetIpAddress().ToString(), "192.168.1.100");
+
+    // Create a previous peer profile representing the state after step 1
+    auto pPrevPeerProfile = std::make_unique<AudioProfile>();
+    pPrevPeerProfile->SetIpAddress(IpAddress("192.168.1.100"));
+    pPrevPeerProfile->SetDataPort(5004);
+
+    // Reset negotiated profile for the next test
+    m_pNegotiatedProfile = std::make_unique<AudioProfile>();
+
+    // 2. Second setup: Peer IP becomes all-zero (0.0.0.0), port remains 5004
+    m_pPeerProfile->SetIpAddress(IpAddress("0.0.0.0"));
+    m_pPeerProfile->SetDataPort(5004);
+
+    EXPECT_TRUE(m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(), IMS_TRUE,
+            m_pNegotiatedProfile.get(), &m_objMockConfig, pPrevPeerProfile.get()));
+
+    // Verify it reused the old valid IP 192.168.1.100 in peer profile
+    EXPECT_EQ(m_pNegotiatedProfile->GetIpAddress().ToString(), "192.168.1.50");
+    EXPECT_EQ(m_pPeerProfile->GetIpAddress().ToString(), "192.168.1.100");
+
+    // Reset negotiated profile for the next test
+    m_pNegotiatedProfile = std::make_unique<AudioProfile>();
+
+    // 3. Third setup: Peer IP remains all-zero (0.0.0.0) but port changes to 6006
+    m_pPeerProfile->SetIpAddress(IpAddress("0.0.0.0"));
+    m_pPeerProfile->SetDataPort(6006);
+
+    EXPECT_TRUE(m_pNegotiator->Negotiate(m_pLocalProfile.get(), m_pPeerProfile.get(), IMS_TRUE,
+            m_pNegotiatedProfile.get(), &m_objMockConfig, pPrevPeerProfile.get()));
+
+    // Verify it does NOT reuse the old IP because the port changed
+    EXPECT_EQ(m_pNegotiatedProfile->GetIpAddress().ToString(), "192.168.1.50");
+    EXPECT_EQ(m_pPeerProfile->GetIpAddress().ToString(), "0.0.0.0");
 }

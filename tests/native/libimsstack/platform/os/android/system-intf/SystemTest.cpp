@@ -44,20 +44,41 @@ using ::testing::Unused;
 namespace android
 {
 
+class TestSystem : public System
+{
+public:
+    TestSystem() :
+            System()
+    {
+    }
+
+    ~TestSystem() override {}
+
+    void Destroy() override { delete this; }
+};
+
 class SystemTest : public ::testing::Test
 {
 public:
     int EVENT_CONNECTION_SETUP_PREPARED = 2;
 
-    MockISystemListener m_objMockISystemListener;
-    MockSystemCallback m_objMockSystemCallback;
+    MockISystemListener& m_objMockISystemListener;
+    MockSystemCallback& m_objMockSystemCallback;
 
-    System* m_pSystem;
+    SystemTest()
+        : m_objMockISystemListener(*new MockISystemListener()),
+          m_objMockSystemCallback(*new MockSystemCallback())
+    {
+        testing::Mock::AllowLeak(&m_objMockISystemListener);
+        testing::Mock::AllowLeak(&m_objMockSystemCallback);
+    }
+
+    TestSystem* m_pSystem;
 
 protected:
     virtual void SetUp() override
     {
-        m_pSystem = System::GetInstance();
+        m_pSystem = new TestSystem();
         ASSERT_TRUE(m_pSystem != nullptr);
         m_pSystem->SetCallback(&m_objMockSystemCallback);
     }
@@ -66,8 +87,13 @@ protected:
     {
         if (m_pSystem != IMS_NULL)
         {
+            m_pSystem->RemoveListener(0xFFFFFFFF, &m_objMockISystemListener, 0);
+            m_pSystem->RemoveListener(0xFFFFFFFF, &m_objMockISystemListener, 1);
+            m_pSystem->SetCallback(IMS_NULL);
             m_pSystem->Destroy();
         }
+        testing::Mock::VerifyAndClearExpectations(&m_objMockISystemListener);
+        testing::Mock::VerifyAndClearExpectations(&m_objMockSystemCallback);
     }
 };
 

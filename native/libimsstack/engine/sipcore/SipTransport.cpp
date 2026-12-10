@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "ByteArray.h"
+#include "INetworkIpSec.h"
 #include "ServiceMemory.h"
 #include "ServiceNetwork.h"
 #include "ServiceSystemTime.h"
@@ -24,6 +25,7 @@
 
 #include "ISipHeader.h"
 #include "ISipTransportListener.h"
+#include "SipBuffer.h"
 #include "SipConfigProxy.h"
 #include "SipDebug.h"
 #include "SipError.h"
@@ -45,12 +47,14 @@ SipTransport::SipTransport(IN IMS_SINT32 nSlotId, IN IMS_SINT32 nType) :
         m_bExplicitTargetProtocol(IMS_FALSE),
         m_bIsRetransmission(IMS_FALSE),
         m_bTxnFlowControlRequired(IMS_TRUE),
+        m_bSocketReusabilityCheckEnabled(IMS_FALSE),
         m_nNearEndPortC(Sip::PORT_UNSPECIFIED),
         m_pSendBuffer(IMS_NULL),
         m_nTransportExt(Sip::TRANSPORT_EXT_ANY),
         m_nPortFlowControl(Sip::PORT_UNSPECIFIED),
         m_pSocket(IMS_NULL),
-        m_piListener(IMS_NULL)
+        m_piListener(IMS_NULL),
+        m_nZeroByteSentCount(0)
 {
 }
 
@@ -99,6 +103,10 @@ SipSocket* SipTransport::CreateTcpClientSocket()
     if ((m_objFarEnd.GetProtocol() == SipTransportAddress::PROTOCOL_TCP) ||
             (m_objFarEnd.GetProtocol() == SipTransportAddress::PROTOCOL_TLS))
     {
+        IMS_BOOL bDedicatedPortRequired =
+                IsIpSecRequired() || IsFlowControlPortConfigured() || IsTcpConnectionOnlyRequired();
+        IMS_BOOL bShouldCheckReusability =
+                !bDedicatedPortRequired && IsSocketReusabilityCheckEnabled();
         SipSocketAddress objSockAddrFarEnd;
 
         objSockAddr.SetType(SipSocketAddress::SOCKET_TCP_CLIENT_BY_PEER);
@@ -115,7 +123,8 @@ SipSocket* SipTransport::CreateTcpClientSocket()
 
         if (pSocket == IMS_NULL)
         {
-            pSocket = pTransportHelper->OpenStreamSocket(objSockAddr, objSockAddrFarEnd);
+            pSocket = pTransportHelper->OpenStreamSocket(
+                    objSockAddr, objSockAddrFarEnd, bShouldCheckReusability);
         }
 
         if ((pSocket == IMS_NULL) && IsFlowControlPortConfigured() &&
@@ -133,27 +142,25 @@ SipSocket* SipTransport::CreateTcpClientSocket()
         // For port range configuration
         IMS_SINT32 nTcpPortC = 0;
 
-        if ((pSocket == IMS_NULL) && !IsIpSecRequired() && !IsFlowControlPortConfigured() &&
-                !IsTcpConnectionOnlyRequired())
+        if ((pSocket == IMS_NULL) && !bDedicatedPortRequired &&
+                SipRtConfigUtils::IsTcpPortRangeConfigured(GetSlotId()))
         {
-            if (SipRtConfigUtils::IsTcpPortRangeConfigured(GetSlotId()))
+            const SipPortManager* pPortMngr = SipPortManager::GetInstance();
+
+            if (pPortMngr->IsPortCProvisioned())
             {
-                const SipPortManager* pPortMngr = SipPortManager::GetInstance();
-
-                if (pPortMngr->IsPortCProvisioned())
+                // Make a local port number to zero to re-use the existing TCP socket.
+                if (nTempPortC == m_objNearEnd.GetPort())
                 {
-                    // Make a local port number to zero to re-use the existing TCP socket.
-                    if (nTempPortC == m_objNearEnd.GetPort())
-                    {
-                        objSockAddr.SetPort(0);
-                    }
+                    objSockAddr.SetPort(0);
+                }
 
-                    pSocket = pTransportHelper->OpenStreamSocket(objSockAddr, objSockAddrFarEnd);
+                pSocket = pTransportHelper->OpenStreamSocket(
+                        objSockAddr, objSockAddrFarEnd, bShouldCheckReusability);
 
-                    if (pSocket == IMS_NULL)
-                    {
-                        nTcpPortC = pPortMngr->GetPortC(objSockAddr.GetIpAddress());
-                    }
+                if (pSocket == IMS_NULL)
+                {
+                    nTcpPortC = pPortMngr->GetPortC(objSockAddr.GetIpAddress());
                 }
             }
         }
@@ -188,7 +195,16 @@ SipSocket* SipTransport::CreateTcpClientSocket()
                 objSockAddr.SetSecure(IMS_TRUE);
             }
 
-            pSocket = pTransportHelper->CreateStreamSocket(objSockAddr, objSockAddrFarEnd);
+            if (IsIpSecRequired())
+            {
+                // If a socket close is in progress by the peer, TCP socket re-use may occur.
+                // In this case, the socket managed by the IPSec SA should be detached first
+                // so that the newly created socket can successfully attach to the IPSec SA.
+                pTransportHelper->RemoveIpSecFromClosingStreamSockets();
+            }
+
+            pSocket =
+                    pTransportHelper->CreateStreamSocket(objSockAddr, objSockAddrFarEnd, IMS_TRUE);
 
             if (pSocket == IMS_NULL)
             {
@@ -217,18 +233,20 @@ SipSocket* SipTransport::CreateTcpClientSocket()
 PUBLIC
 IMS_BOOL SipTransport::EncodeMessage(IN_OUT ::SipMessage*& pSipMsg, OUT ByteArray& objBuffer)
 {
-    RcPtr<SipMessageBuffer> pMessageBuffer = SipMessageBuffer::GetInstance();
+    SipMessageBuffer* pMessageBuffer = SipMessageBuffer::GetInstance();
     IMS_SINT32 nBuffLen = pMessageBuffer->GetLength();
     IMS_BYTE* pBuffer = pMessageBuffer->GetBuffer(GetSlotId());
 
     IMS_MEM_Memset(pBuffer, 0x00, nBuffLen);
 
-    if (!SipStack::EncodeMessage(pSipMsg, SipPrivate::GetEncodingOptions(), pBuffer, nBuffLen))
+    SipBuffer objSipBuffer(pBuffer, nBuffLen);
+
+    if (!SipStack::EncodeMessage(pSipMsg, SipPrivate::GetEncodingOptions(), objSipBuffer))
     {
         return IMS_FALSE;
     }
 
-    objBuffer.Append(pBuffer, nBuffLen);
+    objBuffer.Append(objSipBuffer.GetBuffer(), objSipBuffer.GetLength());
 
     return IMS_TRUE;
 }
@@ -327,8 +345,12 @@ IMS_BOOL SipTransport::InitTransportOnMessageReceived(IN ::SipMessage* /*pSipMsg
 PUBLIC
 void SipTransport::NotifyTransactionTimeout()
 {
+    if (!GetTransportHelper()->IsSocketPresent(m_pSocket))
+    {
+        return;
+    }
+
     if (!IsFlowControlPortConfigured() && !IsTcpConnectionOnlyRequired() &&
-            GetTransportHelper()->IsSocketPresent(m_pSocket) &&
             m_pSocket->GetType() == SipSocketAddress::SOCKET_TCP_CLIENT)
     {
         // If SIP transaction timeout occurs and a client-initiated TCP connection exists,
@@ -342,6 +364,8 @@ void SipTransport::NotifyTransactionTimeout()
             pStreamSocket->SetKeepAlivePolicy(0);
         }
     }
+
+    m_pSocket->LogDebugInfo();
 }
 
 PUBLIC
@@ -516,6 +540,31 @@ void SipTransport::StoreResource()
     }
 }
 
+PUBLIC
+void SipTransport::UpdateClientPortIfChanged()
+{
+    if (!IsIpSecRequired())
+    {
+        return;
+    }
+
+    // Synchronize the UE's client port with the active IPSec SA.
+    INetworkIpSec* piIpSec = NetworkService::GetNetworkService()->GetIpSec(GetSlotId());
+
+    if (piIpSec != IMS_NULL)
+    {
+        SocketAddress objRemote(m_objFarEnd.GetIpAddress(), m_objFarEnd.GetPort());
+        IMS_SINT32 nLatestPortUc = piIpSec->GetLatestPortUc(objRemote);
+
+        if (nLatestPortUc > 0 && nLatestPortUc != m_nNearEndPortC)
+        {
+            IMS_TRACE_I(
+                    "Port-C updated from active SA: %d >> %d", m_nNearEndPortC, nLatestPortUc, 0);
+            m_nNearEndPortC = nLatestPortUc;
+        }
+    }
+}
+
 PUBLIC VIRTUAL IMS_BOOL SipTransport::ReserveResource(IN const SipProfile* pProfile /*= IMS_NULL*/)
 {
     if (!IsNetworkConnectionAvailable())
@@ -665,7 +714,8 @@ PROTECTED VIRTUAL void SipTransport::Socket_NotifyError(
         return;
     }
 
-    IMS_BOOL bIgnoreClosedOrConnectFailed = (m_pSocket == IMS_NULL);
+    IMS_BOOL bIgnoreClosedOrConnectFailed = (m_pSocket == IMS_NULL) ||
+            (m_pSocket != IMS_NULL && m_pSocket->IsSocketForciblyClosed());
     IMS_SINT32 nSocketType =
             (m_pSocket != IMS_NULL) ? m_pSocket->GetType() : SipSocketAddress::SOCKET_NONE;
 
@@ -846,6 +896,8 @@ SipSocket* SipTransport::LookupSocket() const
 PRIVATE
 void SipTransport::ReleaseSocket()
 {
+    m_nZeroByteSentCount = 0;
+
     if (m_pSocket != IMS_NULL)
     {
         GetTransportHelper()->Destroy(m_pSocket, this);
@@ -1036,6 +1088,25 @@ IMS_BOOL SipTransport::TransmitMessage(IN const IMS_BYTE* pBuffer, IN IMS_SINT32
     }
     else if (nSentBytes < nBuffLen)
     {
+        if (nSentBytes == 0)
+        {
+            m_nZeroByteSentCount++;
+
+            if (m_nZeroByteSentCount > ZERO_BYTE_SENT_THRESHOLD)
+            {
+                IMS_TRACE_E(
+                        0, "Consecutive zero-progress writable events exceeded threshold", 0, 0, 0);
+                ReleaseSocket();
+
+                // Update the client port for future use(e.g., retransmission) if changed.
+                UpdateClientPortIfChanged();
+            }
+        }
+        else
+        {
+            m_nZeroByteSentCount = 0;
+        }
+
         ByteArray objBuffer;
 
         objBuffer.Append(&pBuffer[nSentBytes], nBuffLen - nSentBytes);
@@ -1049,6 +1120,8 @@ IMS_BOOL SipTransport::TransmitMessage(IN const IMS_BYTE* pBuffer, IN IMS_SINT32
     }
     else
     {
+        m_nZeroByteSentCount = 0;
+
         if (m_pSendBuffer != IMS_NULL)
         {
             delete m_pSendBuffer;

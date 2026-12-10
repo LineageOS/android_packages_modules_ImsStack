@@ -41,12 +41,13 @@ public:
      * @param bIsOfferReceived The option to check that the case is in sdp offer received
      * @param pNegotiatedProfile The negotiated profile to update
      * @param pConfig The configuration set
+     * @param pPrevPeerProfile The previous peer profile
      * @return IMS_BOOL Return IMS_TRUE when there is no error in negotiation vise versa when there
      * is invalid parameter and the negotiation is failed
      */
-    virtual IMS_BOOL Negotiate(IN AudioProfile* pLocalProfile, IN AudioProfile* pPeerProfile,
+    virtual IMS_BOOL Negotiate(IN AudioProfile* pLocalProfile, IN_OUT AudioProfile* pPeerProfile,
             IN IMS_BOOL bIsOfferReceived, OUT AudioProfile* pNegotiatedProfile,
-            IN MediaConfiguration* pConfig);
+            IN MediaConfiguration* pConfig, IN const AudioProfile* pPrevPeerProfile = nullptr);
 
 private:
     AudioProfile::Payload* NegotiatePayload(IN AudioProfile* pLocalProfile,
@@ -83,7 +84,7 @@ private:
     void NegotiateTelephoneEvent8000Payload(IN IMS_SINT32 nNegotiatedSamplingRate,
             IN AudioProfile* pPeerProfile, OUT AudioProfile* pNegotiatedProfile);
     IMS_BOOL NegotiateDirection(IN AudioProfile* pLocalProfile, IN AudioProfile* pPeerProfile,
-            OUT AudioProfile* pNegotiatedProfile);
+            OUT AudioProfile* pNegotiatedProfile, IN MediaConfiguration* pConfig);
     void NegotiateRtcpXr(IN AudioProfile* pLocalProfile, OUT AudioProfile* pNegotiatedProfile);
     void NegotiatePtime(OUT AudioProfile* pNegotiatedProfile, IN IMS_SINT32 nLocalPtime);
     void NegotiateMaxPtime(OUT AudioProfile* pNegotiatedProfile, IN IMS_SINT32 nLocalMaxPtime);
@@ -98,7 +99,8 @@ private:
             IN IMS_SINT32 nAsValueOfNegotiatedCodec, OUT AudioProfile* pNegotiatedProfile);
     void NegotiateRtcpInterval(OUT AudioProfile* pNegotiatedProfile,
             IN IMS_SINT32 nRtcpIntervalOnHold, IN IMS_SINT32 nRtcpIntervalOnActive);
-    IMS_BOOL FindMatchingEvsPayload(IN AudioProfile* pProfile, IN AudioProfile::Payload* pPayload);
+    IMS_BOOL FindMatchingEvsPayload(IN AudioProfile* pProfile, IN AudioProfile::Payload* pPayload,
+            IN AudioProfile::Payload* pNextPayload = IMS_NULL);
     IMS_BOOL FindMatchedEvsFmtp(
             IN AudioProfile::Payload* pComparedPayload, IN AudioProfile::Payload* pPeerPayload);
     IMS_BOOL FindAmrInProfile(IN AudioProfile* pProfile, IN AudioProfile::Payload* pPayload,

@@ -289,6 +289,22 @@ PUBLIC GLOBAL IMS_BOOL SipConfigProxy::IsRegSubscriptionConfigured(
     return pSipConfig->IsRegSubscriptionConfigured();
 }
 
+PUBLIC GLOBAL IMS_BOOL SipConfigProxy::IsTransportParameterIgnoredForContactUriComparison(
+        IN IMS_SINT32 nSlotId)
+{
+    const SipConfig* pSipConfig = ConfigurationManager::GetInstance()->GetSipConfig(nSlotId);
+
+    return pSipConfig->IsTransportParameterIgnoredForContactUriComparison();
+}
+
+PUBLIC GLOBAL IMS_BOOL SipConfigProxy::ShouldAddContentLengthForSdpInMultipartBody(
+        IN IMS_SINT32 nSlotId)
+{
+    const SipConfig* pSipConfig = ConfigurationManager::GetInstance()->GetSipConfig(nSlotId);
+
+    return pSipConfig->ShouldAddContentLengthForSdpInMultipartBody();
+}
+
 PUBLIC GLOBAL const ISipConfigV* SipConfigProxy::GetSipConfigV(IN IMS_SINT32 nSlotId)
 {
     const SipConfig* pSipConfig = ConfigurationManager::GetInstance()->GetSipConfig(nSlotId);
@@ -707,6 +723,22 @@ PUBLIC GLOBAL IMS_BOOL SipConfigProxy::IsUdpTransportParameterIgnoredForOutgoing
     const SipConfig* pSipConfig = ConfigurationManager::GetInstance()->GetSipConfig(nSlotId);
 
     return pSipConfig->IsUdpTransportParameterIgnoredForOutgoingRequest();
+}
+
+PUBLIC GLOBAL IMS_BOOL SipConfigProxy::IsImplicitRouteUsedForOutgoingRequest(
+        IN IMS_SINT32 nSlotId, IN const SipProfile* pProfile /* = IMS_NULL*/)
+{
+    if (pProfile != IMS_NULL)
+    {
+        if (pProfile->IsSipFeatureProvisioned())
+        {
+            return pProfile->IsImplicitRouteUsedForOutgoingRequest();
+        }
+    }
+
+    const SipConfig* pSipConfig = ConfigurationManager::GetInstance()->GetSipConfig(nSlotId);
+
+    return pSipConfig->IsImplicitRouteUsedForOutgoingRequest();
 }
 
 PUBLIC GLOBAL IMS_BOOL SipConfigProxy::IsSessionIdHeaderSupported(

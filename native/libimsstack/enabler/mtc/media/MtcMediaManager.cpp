@@ -128,7 +128,15 @@ PUBLIC VIRTUAL void MtcMediaManager::MediaSession_NotifyFailures(IN IMS_UINT32 e
 
     if (eError != RtpError::NO_ERROR)
     {
-        m_pMediaReportListener->OnMediaFailed(CallReasonInfo(CODE_MEDIA_INIT_FAILED));
+        CallReasonInfo objCallReasonInfo(CODE_MEDIA_INIT_FAILED);
+        if (m_objContext.GetConfigurationProxy().GetBoolean(
+                    CarrierConfig::ImsVoice::KEY_ENRICH_CALLREASONINFO_WITH_RTP_ERROR_BOOL))
+        {
+            objCallReasonInfo.nExtraCode = static_cast<IMS_SINT32>(eError);
+            objCallReasonInfo.strExtraMessage.Sprintf(
+                    "rtp;%s", MtcMediaStringUtils::ConvertErrorType(eError));
+        }
+        m_pMediaReportListener->OnMediaFailed(objCallReasonInfo);
     }
 }
 
@@ -643,6 +651,20 @@ PUBLIC VIRTUAL IMS_BOOL MtcMediaManager::IsForkedSession(IN const ISession* piSe
 PUBLIC VIRTUAL void MtcMediaManager::Set180Received()
 {
     m_b180Received = IMS_TRUE;
+}
+
+PUBLIC VIRTUAL IMS_BOOL MtcMediaManager::Is180Received() const
+{
+    return m_b180Received;
+}
+
+PUBLIC VIRTUAL IMS_BOOL MtcMediaManager::IsQosAcquisitionPossible(
+        IN const ISession* piSession, IN IMS_UINT32 eMediaType) const
+{
+    return (m_piMediaSession)
+            ? m_piMediaSession->IsQosAcquisitionPossible(GetMediaNegoId(piSession),
+                      MtcMediaUtil::GetMediaContentsFromMediaTypes(eMediaType))
+            : IMS_FALSE;
 }
 
 PRIVATE void MtcMediaManager::DestroySessionMedia(IN const ISession& objISession)

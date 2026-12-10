@@ -30,6 +30,8 @@
 #include "call/MockIMtcCallContext.h"
 #include "call/MockIMtcSession.h"
 #include "call/UpdatingInfo.h"
+#include "call/extension/MockIMtcExtension.h"
+#include "call/extension/MtcExtensionSet.h"
 #include "configuration/MockMtcConfigurationProxy.h"
 #include "configuration/MtcConfigurationProxy.h"
 #include "media/IMedia.h"
@@ -49,6 +51,7 @@
 using ::testing::_;
 using ::testing::AnyNumber;
 using ::testing::AnyOf;
+using ::testing::Invoke;
 using ::testing::Ref;
 using ::testing::Return;
 using ::testing::ReturnRef;
@@ -147,16 +150,21 @@ public:
     MockISession objISession;
     UpdatingInfo objUpdatingInfo;
     TestMtcPreconditionManager* pPreconditionManager;
+    MtcExtensionSet* pExtensionSet;
+    SipMethod objDefaultMethod;
 
 protected:
     virtual void SetUp() override
     {
+        pExtensionSet = nullptr;
         ON_CALL(objIMessage, GetMessage()).WillByDefault(Return(&objISipMessage));
+        ON_CALL(objIMessage, GetMethod()).WillByDefault(ReturnRef(objDefaultMethod));
         ON_CALL(objCallContext, GetService()).WillByDefault(ReturnRef(objService));
         ON_CALL(objCallContext, GetMessageUtils()).WillByDefault(ReturnRef(objMessageUtils));
         ON_CALL(objCallContext, GetMediaManager()).WillByDefault(ReturnRef(objMediaManager));
         ON_CALL(objCallContext, GetImsEventReceiver).WillByDefault(ReturnRef(objImsEventReceiver));
 
+        ON_CALL(objCallContext, GetCallInfo()).WillByDefault(ReturnRef(objCallInfo));
         ON_CALL(objCallContext, GetConfigurationProxy())
                 .WillByDefault(ReturnRef(*pConfigurationProxy));
         ON_CALL(objCallContext, GetSession()).WillByDefault(Return(&objSession));
@@ -171,6 +179,11 @@ protected:
 
     virtual void TearDown() override
     {
+        if (pExtensionSet)
+        {
+            delete pExtensionSet;
+            pExtensionSet = nullptr;
+        }
         delete pConfigurationProxy;
         delete pPreconditionManager;
     }
@@ -226,6 +239,22 @@ protected:
         ON_CALL(*pConfigurationProxy,
                 GetBoolean(ConfigRtt::KEY_TEXT_ON_DEFAULT_BEARER_SUPPORTED_BOOL))
                 .WillByDefault(Return(IMS_FALSE));
+    }
+
+    void SetUpExtensionSet(IN const AString& strOptionTag = MtcExtensionSet::OPTION_TAG_RPR,
+            IN IMS_BOOL bRemoteSupported = IMS_TRUE)
+    {
+        if (pExtensionSet)
+        {
+            delete pExtensionSet;
+        }
+        ImsList<IMtcExtension*> objExtensions;
+        MockIMtcExtension* pExtension = new MockIMtcExtension();
+        ON_CALL(*pExtension, GetOptionTag).WillByDefault(ReturnRef(strOptionTag));
+        ON_CALL(*pExtension, IsAvailableOnRemote).WillByDefault(Return(bRemoteSupported));
+        objExtensions.Append(pExtension);
+        pExtensionSet = new MtcExtensionSet(objCallContext, objExtensions);
+        ON_CALL(objSession, GetExtensionSet()).WillByDefault(ReturnRef(*pExtensionSet));
     }
 };
 
@@ -433,8 +462,10 @@ TEST_F(MtcPreconditionManagerTest,
 }
 
 TEST_F(MtcPreconditionManagerTest,
-        IsCheckingResourcesRequiredToAlertUserReturnsFalseIfSupportsAudioDefaultBearer)
+        IsCheckingResourcesRequiredToAlertUserReturnsFalseIfSupportsAudioDefaultBearerAndPreconditionIsNotSupported)
 {
+    SetUpMockQosInfo();
+    ON_CALL(*pInfo, IsPreconditionSupported()).WillByDefault(Return(IMS_FALSE));
     SetUpSupportingPreconditionInLocal(CallType::VOIP, IMS_TRUE);
     ON_CALL(*pConfigurationProxy,
             GetBoolean(ConfigVoice::KEY_WAIT_QOS_WHEN_LOCAL_PRECONDITION_NOT_SUPPORTED_BOOL))
@@ -446,7 +477,20 @@ TEST_F(MtcPreconditionManagerTest,
 }
 
 TEST_F(MtcPreconditionManagerTest,
-        IsCheckingResourcesRequiredToAlertUserReturnsFalseIfRemotePreconditionIsNotSupported)
+        IsCheckingResourcesRequiredToAlertUserReturnsTrueIfSupportsAudioDefaultBearerAndPreconditionIsSupported)
+{
+    SetUpMockQosInfo();
+    ON_CALL(*pInfo, IsPreconditionSupported()).WillByDefault(Return(IMS_TRUE));
+    SetUpSupportingPreconditionInLocal(CallType::VOIP, IMS_TRUE);
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_VOICE_ON_DEFAULT_BEARER_SUPPORTED_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(objService, IsRoaming()).WillByDefault(Return(IMS_FALSE));
+    EXPECT_TRUE(pPreconditionManager->IsCheckingResourcesRequiredToAlertUser(&objISession));
+}
+
+TEST_F(MtcPreconditionManagerTest,
+        IsCheckingResourcesRequiredToAlertUserReturnsFalseIfNotSupportsAudioDefaultBearerAndRemotePreconditionIsNotSupported)
 {
     SetUpMockQosInfo();
     ON_CALL(*pInfo, IsPreconditionSupported()).WillByDefault(Return(IMS_FALSE));
@@ -498,6 +542,12 @@ TEST_F(MtcPreconditionManagerTest, IsAvailableToAlertUserReturnsFalseIfSessionIs
     EXPECT_FALSE(pPreconditionManager->IsAvailableToAlertUser(nullptr));
 }
 
+TEST_F(MtcPreconditionManagerTest, IsAvailableToAlertUserReturnsFalseIfQosTimerIsNull)
+{
+    // Do not call SetUpMockQosInfo() to ensure GetQosTimer() returns nullptr
+    EXPECT_FALSE(pPreconditionManager->IsAvailableToAlertUser(&objISession));
+}
+
 TEST_F(MtcPreconditionManagerTest, IsAvailableToAlertUserReturnsTrueIfDedicatedBearerIsAllocated)
 {
     SetUpMockQosInfo();
@@ -521,6 +571,80 @@ TEST_F(MtcPreconditionManagerTest,
     ON_CALL(objSession, GetCallType()).WillByDefault(Return(CallType::VOIP));
     ON_CALL(objTimer, IsQosTimerActivated(QosTimerType::WAIT_AVAILABLE_AFTER_W2L_HANDOVER))
             .WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objMediaManager, IsQosAcquisitionPossible(&objISession, MEDIATYPE_AUDIO))
+            .WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_FALSE(pPreconditionManager->IsAvailableToAlertUser(&objISession));
+}
+
+TEST_F(MtcPreconditionManagerTest,
+        IsAvailableToAlertUserReturnsTrueIfFurtherQosIsBlockedInEarlyDialog)
+{
+    SetUpMockQosInfo();
+    SetUpNothingOnDefaultBearerSupported();
+
+    ON_CALL(*pInfo, GetAudioStatus()).WillByDefault(Return(QosStatus::IDLE));
+    ON_CALL(objSession, GetCallType()).WillByDefault(Return(CallType::VOIP));
+    ON_CALL(objTimer, IsQosTimerActivated(QosTimerType::WAIT_AVAILABLE_AFTER_W2L_HANDOVER))
+            .WillByDefault(Return(IMS_FALSE));
+
+    ON_CALL(objMediaManager, IsQosAcquisitionPossible(&objISession, MEDIATYPE_AUDIO))
+            .WillByDefault(Return(IMS_FALSE));
+
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::FORCE_AVAILABLE));
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER));
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::WAIT_AVAILABLE_AFTER_W2L_HANDOVER));
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::WAIT_VIDEO_TEXT_AVAILABLE));
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::GUARD_AFTER_LOST));
+
+    EXPECT_TRUE(pPreconditionManager->IsAvailableToAlertUser(&objISession));
+}
+
+TEST_F(MtcPreconditionManagerTest,
+        IsAvailableToAlertUserReturnsTrueIfFurtherQosIsBlockedInConfirmedDialog)
+{
+    SetUpMockQosInfo();
+    SetUpNothingOnDefaultBearerSupported();
+
+    ON_CALL(objISession, GetState()).WillByDefault(Return(ISession::STATE_ESTABLISHED));
+
+    ON_CALL(*pInfo, GetAudioStatus()).WillByDefault(Return(QosStatus::AVAILABLE));
+    ON_CALL(*pInfo, GetVideoStatus()).WillByDefault(Return(QosStatus::IDLE));
+    ON_CALL(objSession, GetCallType()).WillByDefault(Return(CallType::VT));
+    ON_CALL(objTimer, IsQosTimerActivated(QosTimerType::WAIT_AVAILABLE_AFTER_W2L_HANDOVER))
+            .WillByDefault(Return(IMS_FALSE));
+
+    EXPECT_CALL(objMediaManager, IsQosAcquisitionPossible(&objISession, MEDIATYPE_AUDIO)).Times(0);
+
+    EXPECT_CALL(objMediaManager, IsQosAcquisitionPossible(&objISession, MEDIATYPE_VIDEO))
+            .WillOnce(Return(IMS_FALSE));
+
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::FORCE_AVAILABLE));
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER));
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::WAIT_AVAILABLE_AFTER_W2L_HANDOVER));
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::WAIT_VIDEO_TEXT_AVAILABLE));
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::GUARD_AFTER_LOST));
+
+    EXPECT_TRUE(pPreconditionManager->IsAvailableToAlertUser(&objISession));
+}
+
+TEST_F(MtcPreconditionManagerTest, IsAvailableToAlertUserReturnsFalseIfFurtherQosIsNotBlocked)
+{
+    SetUpMockQosInfo();
+    SetUpNothingOnDefaultBearerSupported();
+
+    ON_CALL(*pInfo, GetAudioStatus()).WillByDefault(Return(QosStatus::IDLE));
+    ON_CALL(*pInfo, GetVideoStatus()).WillByDefault(Return(QosStatus::IDLE));
+    ON_CALL(objSession, GetCallType()).WillByDefault(Return(CallType::VT));
+    ON_CALL(objTimer, IsQosTimerActivated(QosTimerType::WAIT_AVAILABLE_AFTER_W2L_HANDOVER))
+            .WillByDefault(Return(IMS_FALSE));
+
+    ON_CALL(objMediaManager, IsQosAcquisitionPossible(&objISession, MEDIATYPE_AUDIO))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(objMediaManager, IsQosAcquisitionPossible(&objISession, MEDIATYPE_VIDEO))
+            .WillByDefault(Return(IMS_FALSE));
+
+    EXPECT_CALL(objTimer, StopQosTimer(_)).Times(0);
 
     EXPECT_FALSE(pPreconditionManager->IsAvailableToAlertUser(&objISession));
 }
@@ -1439,6 +1563,30 @@ TEST_F(MtcPreconditionManagerTest,
     pPreconditionManager->OnSdpSent(&objISession, IMS_FALSE);
 }
 
+TEST_F(MtcPreconditionManagerTest,
+        DoNotStartQosTimerOnSdpSentIfDedicatedWaitTimerIsNotUsedByRatConditionEpsCombinedAttachWithSmsOnly)
+{
+    SetUpMockQosInfo();
+
+    pPreconditionManager->SetCurrentRatTypeForPrerequisite(INetworkWatcher::RADIOTECH_TYPE_LTE);
+
+    ON_CALL(objMediaManager, GetNegotiationState(&objISession))
+            .WillByDefault(Return(NEGO_STATE::STATE_NEGOTIATED));
+    ON_CALL(*pInfo, GetAudioStatus()).WillByDefault(Return(QosStatus::IDLE));
+    SetUpNothingOnDefaultBearerSupported();
+
+    ON_CALL(*pConfigurationProxy,
+            Contains(
+                    ConfigVoice::
+                            KEY_RAT_CONDITION_FOR_NOT_WAITING_DEDICATED_BEARER_BEFORE_ESTABLISHED_INT_ARRAY,
+                    ConfigVoice::NO_WAIT_DEDICATED_BEARER_IN_EPS_COMBINED_ATTACH_WITH_SMS_ONLY))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(objService, IsEpsCombinedAttachWithSmsOnly()).WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_CALL(objTimer, StartQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER, _)).Times(0);
+    pPreconditionManager->OnSdpSent(&objISession, IMS_FALSE);
+}
+
 TEST_F(MtcPreconditionManagerTest, DoNothingOnMessageReceivedIfPreconditionNotSupported)
 {
     SetUpMockQosInfo();
@@ -1903,6 +2051,8 @@ TEST_F(MtcPreconditionManagerTest,
     pPreconditionManager->SetOnWlanForPrerequisite(IMS_TRUE);
     ON_CALL(*pInfo, IsWaitAudioDedicatedBearerTimerStarted()).WillByDefault(Return(IMS_FALSE));
     ON_CALL(objISession, GetState()).WillByDefault(Return(ISession::STATE_ESTABLISHING));
+    ON_CALL(objMediaManager, GetNegotiationState(&objISession))
+            .WillByDefault(Return(NEGO_STATE::STATE_NEGOTIATED));
 
     ON_CALL(*pInfo, GetAudioStatus()).WillByDefault(Return(QosStatus::IDLE));
     SetUpNothingOnDefaultBearerSupported();
@@ -1912,6 +2062,46 @@ TEST_F(MtcPreconditionManagerTest,
             .WillByDefault(Return(nTime));
 
     EXPECT_CALL(objTimer, StartQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER, nTime)).Times(1);
+
+    pPreconditionManager->OnRatChanged(INetworkWatcher::RADIOTECH_TYPE_LTE);
+}
+
+TEST_F(MtcPreconditionManagerTest,
+        OnRatChangedIfHandoversToMobileFromWlanDoesNotStartDedicatedBearerTimerIfItIsNotRequired)
+{
+    SetUpMockQosInfo();
+    pPreconditionManager->SetOnWlanForPrerequisite(IMS_TRUE);
+    ON_CALL(*pInfo, IsWaitAudioDedicatedBearerTimerStarted()).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objISession, GetState()).WillByDefault(Return(ISession::STATE_ESTABLISHING));
+    ON_CALL(objMediaManager, GetNegotiationState(&objISession))
+            .WillByDefault(Return(NEGO_STATE::STATE_NEGOTIATED));
+
+    ON_CALL(*pInfo, GetAudioStatus()).WillByDefault(Return(QosStatus::IDLE));
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_VOICE_ON_DEFAULT_BEARER_SUPPORTED_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+    SetUpSupportingPreconditionInLocal(CallType::VOIP, IMS_TRUE);
+
+    EXPECT_CALL(objTimer, StartQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER, _)).Times(0);
+
+    pPreconditionManager->OnRatChanged(INetworkWatcher::RADIOTECH_TYPE_LTE);
+}
+
+TEST_F(MtcPreconditionManagerTest,
+        OnRatChangedIfHandoversToMobileFromWlanDoesNotStartDedicatedBearerTimerIfNegoStateIsNotNegotiated)
+{
+    SetUpMockQosInfo();
+    pPreconditionManager->SetOnWlanForPrerequisite(IMS_TRUE);
+    ON_CALL(*pInfo, IsWaitAudioDedicatedBearerTimerStarted()).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(objISession, GetState()).WillByDefault(Return(ISession::STATE_ESTABLISHING));
+    ON_CALL(objMediaManager, GetNegotiationState(&objISession))
+            .WillByDefault(Return(NEGO_STATE::STATE_IDLE));
+
+    ON_CALL(*pInfo, GetAudioStatus()).WillByDefault(Return(QosStatus::IDLE));
+    SetUpNothingOnDefaultBearerSupported();
+    SetUpSupportingPreconditionInLocal(CallType::VOIP, IMS_TRUE);
+
+    EXPECT_CALL(objTimer, StartQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER, _)).Times(0);
 
     pPreconditionManager->OnRatChanged(INetworkWatcher::RADIOTECH_TYPE_LTE);
 }
@@ -1954,6 +2144,35 @@ TEST_F(MtcPreconditionManagerTest, OnRatChangedRestartsQosTimerForEpsFallback)
 
     EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER)).Times(1);
     EXPECT_CALL(objTimer, StartQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER, 20000)).Times(1);
+
+    pPreconditionManager->OnRatChanged(INetworkWatcher::RADIOTECH_TYPE_LTE);
+}
+
+TEST_F(MtcPreconditionManagerTest,
+        OnRatChangedStopsButDoesNotRestartQosTimerForEpsFallbackIfItIsNotRequiredByRatCondition)
+{
+    SetUpMockQosInfo();
+    pPreconditionManager->SetOnWlanForPrerequisite(IMS_FALSE);
+    pPreconditionManager->SetCurrentRatTypeForPrerequisite(INetworkWatcher::RADIOTECH_TYPE_NR);
+
+    ON_CALL(objService, GetMobileRatType())
+            .WillByDefault(Return(INetworkWatcher::RADIOTECH_TYPE_LTE));
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_RESTART_DEDICATED_BEARER_WAIT_TIMER_BY_EPS_FALLBACK_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(objTimer, IsQosTimerActivated(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER))
+            .WillByDefault(Return(IMS_TRUE));
+    SetUpSupportingPreconditionInLocal(CallType::VOIP, IMS_TRUE);
+
+    ON_CALL(*pConfigurationProxy,
+            Contains(
+                    ConfigVoice::
+                            KEY_RAT_CONDITION_FOR_NOT_WAITING_DEDICATED_BEARER_BEFORE_ESTABLISHED_INT_ARRAY,
+                    ConfigVoice::NO_WAIT_DEDICATED_BEARER_IN_EPS_FALLBACK))
+            .WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER)).Times(1);
+    EXPECT_CALL(objTimer, StartQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER, _)).Times(0);
 
     pPreconditionManager->OnRatChanged(INetworkWatcher::RADIOTECH_TYPE_LTE);
 }
@@ -2059,8 +2278,84 @@ TEST_F(MtcPreconditionManagerTest, OnQosStatusChangedIfStatusIsChangedToAvailabl
     EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::FORCE_AVAILABLE)).Times(1);
 
     EXPECT_CALL(objStatusTable, UpdateLocalCurrentStatus(SdpMedia::TYPE_TEXT, IMS_TRUE)).Times(1);
+    EXPECT_CALL(objListener, QosReserved(&objISession, MEDIATYPE_TEXT)).Times(1);
     pPreconditionManager->OnQosStatusChanged(
             &objISession, QosStatus::AVAILABLE, MEDIATYPE_TEXT, IMS_TRUE);
+}
+
+TEST_F(MtcPreconditionManagerTest,
+        OnQosStatusChangedIfStatusIsChangedToAvailableFromLostButOtherMediaIsStillLost)
+{
+    // Test scenario: Both Audio & Video go LOST, then only Audio recovers.
+    // Guard timer must remain active since Video is still LOST.
+    SetUpMockQosInfo();
+    pPreconditionManager->SetOnWlanForPrerequisite(IMS_FALSE);
+    SetUpNothingOnDefaultBearerSupported();
+    SetUpSupportingPreconditionInLocal(CallType::VT, IMS_TRUE);
+
+    // State mirroring to simulate real QosInfo behavior
+    struct QosState
+    {
+        QosStatus audio = QosStatus::AVAILABLE;
+        QosStatus video = QosStatus::AVAILABLE;
+    } status;
+
+    ON_CALL(*pInfo, SetAudioStatus(_))
+            .WillByDefault(Invoke(
+                    [&status](QosStatus s)
+                    {
+                        status.audio = s;
+                    }));
+    ON_CALL(*pInfo, SetVideoStatus(_))
+            .WillByDefault(Invoke(
+                    [&status](QosStatus s)
+                    {
+                        status.video = s;
+                    }));
+    ON_CALL(*pInfo, GetAudioStatus())
+            .WillByDefault(Invoke(
+                    [&status]()
+                    {
+                        return status.audio;
+                    }));
+    ON_CALL(*pInfo, GetVideoStatus())
+            .WillByDefault(Invoke(
+                    [&status]()
+                    {
+                        return status.video;
+                    }));
+
+    EXPECT_CALL(*pInfo, SetAudioStatus(QosStatus::LOST)).Times(1);
+    EXPECT_CALL(*pInfo, SetVideoStatus(QosStatus::LOST)).Times(1);
+    EXPECT_CALL(objTimer, StartQosTimer(QosTimerType::GUARD_AFTER_LOST, _)).Times(2);
+
+    EXPECT_CALL(objStatusTable, UpdateLocalCurrentStatus(SdpMedia::TYPE_AUDIO, IMS_FALSE)).Times(1);
+    EXPECT_CALL(objStatusTable, UpdateLocalCurrentStatus(SdpMedia::TYPE_VIDEO, IMS_FALSE)).Times(1);
+
+    pPreconditionManager->OnQosStatusChanged(
+            &objISession, QosStatus::LOST, MEDIATYPE_AUDIO, IMS_TRUE);
+    pPreconditionManager->OnQosStatusChanged(
+            &objISession, QosStatus::LOST, MEDIATYPE_VIDEO, IMS_TRUE);
+
+    EXPECT_CALL(*pInfo, SetAudioStatus(QosStatus::AVAILABLE)).Times(1);
+
+    // Assert timers are NOT stopped because Video is still LOST
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::GUARD_AFTER_LOST)).Times(0);
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::WAIT_VIDEO_TEXT_AVAILABLE)).Times(0);
+    EXPECT_CALL(objTimer, StopQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER)).Times(0);
+
+    EXPECT_CALL(objStatusTable, UpdateLocalCurrentStatus(SdpMedia::TYPE_AUDIO, IMS_TRUE)).Times(1);
+
+    EXPECT_CALL(objTimer, IsQosTimerActivated(QosTimerType::WAIT_VIDEO_TEXT_AVAILABLE))
+            .Times(1)
+            .WillOnce(Return(IMS_FALSE));
+    EXPECT_CALL(objListener, QosReserved(&objISession, MEDIATYPE_AUDIO)).Times(1);
+
+    // Assert no notification for Video since it remains LOST
+    EXPECT_CALL(objListener, QosReserved(&objISession, MEDIATYPE_VIDEO)).Times(0);
+
+    pPreconditionManager->OnQosStatusChanged(
+            &objISession, QosStatus::AVAILABLE, MEDIATYPE_AUDIO, IMS_TRUE);
 }
 
 TEST_F(MtcPreconditionManagerTest,
@@ -2834,4 +3129,147 @@ TEST_F(MtcPreconditionManagerTest,
             &objForkedSession, QosStatus::IDLE, MEDIATYPE_AUDIO, IMS_TRUE);
 
     EXPECT_TRUE(pPreconditionManager->IsAudioQosEverAvailable());
+}
+
+TEST_F(MtcPreconditionManagerTest, DoNotStartQosTimerOnSdpSentBeforePrack)
+{
+    SetUpMockQosInfo();
+    objCallInfo.ePeerType = PeerType::MT;
+    pPreconditionManager->SetCurrentRatTypeForPrerequisite(INetworkWatcher::RADIOTECH_TYPE_LTE);
+
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_DELAY_DEDICATED_BEARER_WAIT_TIMER_UNTIL_PRACK_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+
+    SetUpExtensionSet(MtcExtensionSet::OPTION_TAG_RPR, IMS_TRUE);
+
+    ON_CALL(objMediaManager, GetNegotiationState(&objISession))
+            .WillByDefault(Return(NEGO_STATE::STATE_NEGOTIATED));
+    ON_CALL(*pInfo, GetAudioStatus()).WillByDefault(Return(QosStatus::IDLE));
+    SetUpNothingOnDefaultBearerSupported();
+    SetUpSupportingPreconditionInLocal(CallType::VOIP, IMS_TRUE);
+    ON_CALL(*pConfigurationProxy, GetInt(ConfigVoice::KEY_DEDICATED_BEARER_WAIT_TIMER_MILLIS_INT))
+            .WillByDefault(Return(20000));
+
+    ON_CALL(objISession, GetPreviousRequest(IMessage::SESSION_PRACK))
+            .WillByDefault(Return(IMS_NULL));
+
+    EXPECT_CALL(objTimer, StartQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER, _)).Times(0);
+    pPreconditionManager->OnSdpSent(&objISession, IMS_FALSE);
+}
+
+TEST_F(MtcPreconditionManagerTest, StartQosTimerOnPrackReceived)
+{
+    SetUpMockQosInfo();
+    objCallInfo.ePeerType = PeerType::MT;
+    pPreconditionManager->SetCurrentRatTypeForPrerequisite(INetworkWatcher::RADIOTECH_TYPE_LTE);
+
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_DELAY_DEDICATED_BEARER_WAIT_TIMER_UNTIL_PRACK_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+
+    SetUpExtensionSet(MtcExtensionSet::OPTION_TAG_RPR, IMS_TRUE);
+
+    ON_CALL(objMediaManager, GetNegotiationState(&objISession))
+            .WillByDefault(Return(NEGO_STATE::STATE_NEGOTIATED));
+    ON_CALL(*pInfo, GetAudioStatus()).WillByDefault(Return(QosStatus::IDLE));
+    SetUpNothingOnDefaultBearerSupported();
+    SetUpSupportingPreconditionInLocal(CallType::VOIP, IMS_TRUE);
+    ON_CALL(*pConfigurationProxy, GetInt(ConfigVoice::KEY_DEDICATED_BEARER_WAIT_TIMER_MILLIS_INT))
+            .WillByDefault(Return(20000));
+
+    MockIMessage objPrackMessage;
+    ON_CALL(objISession, GetPreviousRequest(IMessage::SESSION_PRACK))
+            .WillByDefault(Return(&objPrackMessage));
+
+    const SipMethod objMethod = SipMethod::PRACK;
+    ON_CALL(objPrackMessage, GetMethod()).WillByDefault(ReturnRef(objMethod));
+    MockISipMessage objSipMessage;
+    ON_CALL(objPrackMessage, GetMessage()).WillByDefault(Return(&objSipMessage));
+    ON_CALL(objSipMessage, GetType()).WillByDefault(Return(ISipMessage::TYPE_REQUEST));
+
+    EXPECT_CALL(objTimer, StartQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER, 20000)).Times(1);
+    pPreconditionManager->OnMessageReceived(&objISession, &objPrackMessage);
+}
+
+TEST_F(MtcPreconditionManagerTest, StartQosTimerOnSdpSentIf100relNotSupported)
+{
+    SetUpMockQosInfo();
+    objCallInfo.ePeerType = PeerType::MT;
+    pPreconditionManager->SetCurrentRatTypeForPrerequisite(INetworkWatcher::RADIOTECH_TYPE_LTE);
+
+    SetUpExtensionSet(MtcExtensionSet::OPTION_TAG_RPR, IMS_FALSE);
+
+    ON_CALL(objMediaManager, GetNegotiationState(&objISession))
+            .WillByDefault(Return(NEGO_STATE::STATE_NEGOTIATED));
+    ON_CALL(*pInfo, GetAudioStatus()).WillByDefault(Return(QosStatus::IDLE));
+    SetUpNothingOnDefaultBearerSupported();
+    SetUpSupportingPreconditionInLocal(CallType::VOIP, IMS_TRUE);
+    ON_CALL(*pConfigurationProxy, GetInt(ConfigVoice::KEY_DEDICATED_BEARER_WAIT_TIMER_MILLIS_INT))
+            .WillByDefault(Return(20000));
+
+    ON_CALL(objISession, GetPreviousRequest(IMessage::SESSION_PRACK))
+            .WillByDefault(Return(IMS_NULL));
+
+    EXPECT_CALL(objTimer, StartQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER, 20000)).Times(1);
+    pPreconditionManager->OnSdpSent(&objISession, IMS_FALSE);
+}
+
+TEST_F(MtcPreconditionManagerTest, StartQosTimerOnSdpSentIfDelayTimerUntilPrackConfigDisabled)
+{
+    SetUpMockQosInfo();
+    objCallInfo.ePeerType = PeerType::MT;
+    pPreconditionManager->SetCurrentRatTypeForPrerequisite(INetworkWatcher::RADIOTECH_TYPE_LTE);
+
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_DELAY_DEDICATED_BEARER_WAIT_TIMER_UNTIL_PRACK_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+
+    SetUpExtensionSet(MtcExtensionSet::OPTION_TAG_RPR, IMS_TRUE);
+
+    ON_CALL(objMediaManager, GetNegotiationState(&objISession))
+            .WillByDefault(Return(NEGO_STATE::STATE_NEGOTIATED));
+    ON_CALL(*pInfo, GetAudioStatus()).WillByDefault(Return(QosStatus::IDLE));
+    SetUpNothingOnDefaultBearerSupported();
+    SetUpSupportingPreconditionInLocal(CallType::VOIP, IMS_TRUE);
+    ON_CALL(*pConfigurationProxy, GetInt(ConfigVoice::KEY_DEDICATED_BEARER_WAIT_TIMER_MILLIS_INT))
+            .WillByDefault(Return(20000));
+
+    ON_CALL(objISession, GetPreviousRequest(IMessage::SESSION_PRACK))
+            .WillByDefault(Return(IMS_NULL));
+
+    EXPECT_CALL(objTimer, StartQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER, 20000)).Times(1);
+    pPreconditionManager->OnSdpSent(&objISession, IMS_FALSE);
+}
+
+TEST_F(MtcPreconditionManagerTest, DoNotStartQosTimerOnPrackReceivedIfAudioQosAlreadyAvailable)
+{
+    SetUpMockQosInfo();
+    objCallInfo.ePeerType = PeerType::MT;
+    pPreconditionManager->SetCurrentRatTypeForPrerequisite(INetworkWatcher::RADIOTECH_TYPE_LTE);
+
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_DELAY_DEDICATED_BEARER_WAIT_TIMER_UNTIL_PRACK_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+
+    SetUpExtensionSet(MtcExtensionSet::OPTION_TAG_RPR, IMS_TRUE);
+
+    ON_CALL(objMediaManager, GetNegotiationState(&objISession))
+            .WillByDefault(Return(NEGO_STATE::STATE_NEGOTIATED));
+    ON_CALL(*pInfo, GetAudioStatus()).WillByDefault(Return(QosStatus::AVAILABLE));
+    SetUpNothingOnDefaultBearerSupported();
+    SetUpSupportingPreconditionInLocal(CallType::VOIP, IMS_TRUE);
+
+    MockIMessage objPrackMessage;
+    ON_CALL(objISession, GetPreviousRequest(IMessage::SESSION_PRACK))
+            .WillByDefault(Return(&objPrackMessage));
+
+    const SipMethod objMethod = SipMethod::PRACK;
+    ON_CALL(objPrackMessage, GetMethod()).WillByDefault(ReturnRef(objMethod));
+    MockISipMessage objSipMessage;
+    ON_CALL(objPrackMessage, GetMessage()).WillByDefault(Return(&objSipMessage));
+    ON_CALL(objSipMessage, GetType()).WillByDefault(Return(ISipMessage::TYPE_REQUEST));
+
+    EXPECT_CALL(objTimer, StartQosTimer(QosTimerType::WAIT_AUDIO_DEDICATED_BEARER, _)).Times(0);
+    pPreconditionManager->OnMessageReceived(&objISession, &objPrackMessage);
 }

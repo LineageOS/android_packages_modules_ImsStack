@@ -20,6 +20,7 @@
 #include "IConfiguration.h"
 #include "IImsAosMonitor.h"
 #include "IIpcan.h"
+#include "IMtcService.h"
 #include "INetworkWatcher.h"
 #include "ISipHeader.h"
 #include "ImsList.h"
@@ -31,6 +32,7 @@
 #include "MockIMtcContext.h"
 #include "MockIMtcImsEventReceiver.h"
 #include "MockIMtcService.h"
+#include "MockIPhoneInfoLocation.h"
 #include "MockIReference.h"
 #include "MockISession.h"
 #include "MockISipClientConnection.h"
@@ -71,6 +73,7 @@
 #include "helper/MockIMtcAosConnector.h"
 #include "helper/MockIPassiveTimerHolder.h"
 #include "helper/MockMtcTimerWrapper.h"
+#include "helper/MtcLocationRefresher.h"
 #include "helper/OperationAsyncRunner.h"
 #include "helper/UdpKeepAliveSender.h"
 #include "helper/sipinterfaceholder/MockIMtcSipInterfaceFactory.h"
@@ -105,6 +108,7 @@ public:
             pConfigurationProxy(IMS_NULL),
             pSessionInterfaceHolder(IMS_NULL),
             objMessageUtils(objContext),
+            pLocationRefresher(IMS_NULL),
             m_pOldConfigService(IMS_NULL),
             m_pConfigService(IMS_NULL),
             pConnector(IMS_NULL)
@@ -122,6 +126,8 @@ public:
     MockSessionInterfaceHolder* pSessionInterfaceHolder;
     MessageUtils objMessageUtils;
     MockIMtcCallManager objCallManager;
+    MockILocationInfo objLocationInfo;
+    MtcLocationRefresher* pLocationRefresher;
     PlatformService* m_pOldConfigService;
     TestConfigService* m_pConfigService;
     MockIJniEnabler objJniEnabler;
@@ -139,9 +145,12 @@ protected:
         pConfigurationProxy = new MockMtcConfigurationProxy();
         ON_CALL(objContext, GetConfigurationProxy).WillByDefault(ReturnRef(*pConfigurationProxy));
 
+        pLocationRefresher = new MtcLocationRefresher(objLocationInfo);
+        ON_CALL(objContext, GetLocationRefresher).WillByDefault(ReturnRef(*pLocationRefresher));
+
         ON_CALL(objService, GetAosConnector).WillByDefault(Return(&objAosConnector));
 
-        ON_CALL(objCallStateProxy, UpdateCallState(_, _, _, _, _)).WillByDefault(Return());
+        ON_CALL(objCallStateProxy, UpdateCallState(_, _, _, _, _, _)).WillByDefault(Return());
 
         m_pConfigService = new TestConfigService();
         m_pConfigService->SetCarrierConfig(&(m_pConfigService->GetMockCarrierConfig()));
@@ -172,9 +181,13 @@ protected:
                 PlatformContext::SERVICE_CONFIG, m_pOldConfigService);
         delete m_pConfigService;
 
+        delete pLocationRefresher;
         delete pConfigurationProxy;
         delete pSessionInterfaceHolder;
-        delete pConnector;
+        if (pConnector != IMS_NULL)
+        {
+            pConnector->ClearConnections();
+        }
     }
 
     std::unique_ptr<MockIMtcCallStateFactory> CreateStateFactory(IN IMtcCallState* pState)
@@ -195,15 +208,15 @@ protected:
         return CreateStateFactory(new MockIMtcCallState());
     }
 
-    void SetIsCsfbAvailable(IN IMS_BOOL bIfEpsOnlyAttachBlocked, IN IMS_BOOL bEpsOnlyAttach,
+    void SetIsCsfbAvailable(IN IMS_BOOL bInLteWithoutCsVoiceBlocked, IN IMS_BOOL bEpsOnlyAttach,
             IN IMS_BOOL bInNrBlocked, IN IMS_BOOL bNr, IN IMS_BOOL bInWifiBlocked,
             IN IMS_BOOL bWlanIpCanType, IN IMS_BOOL bInRoamingBlocked, IN IMS_BOOL bRoaming,
-            IN IMS_BOOL bInHomeBlocked)
+            IN IMS_BOOL bInHomeBlocked, IN IMS_BOOL bCombinedAttachWithSmsOnly = IMS_FALSE)
     {
         ON_CALL(*pConfigurationProxy,
                 Contains(ConfigVoice::KEY_CSFB_BLOCK_CONDITION_INT_ARRAY,
-                        ConfigVoice::CSFB_BLOCK_CONDITION_IF_EPS_ONLY_ATTACH))
-                .WillByDefault(Return(bIfEpsOnlyAttachBlocked));
+                        ConfigVoice::CSFB_BLOCK_CONDITION_IN_LTE_WITHOUT_CS_VOICE))
+                .WillByDefault(Return(bInLteWithoutCsVoiceBlocked));
         ON_CALL(*pConfigurationProxy,
                 Contains(ConfigVoice::KEY_CSFB_BLOCK_CONDITION_INT_ARRAY,
                         ConfigVoice::CSFB_BLOCK_CONDITION_IN_NR))
@@ -222,6 +235,8 @@ protected:
                 .WillByDefault(Return(bInHomeBlocked));
 
         ON_CALL(objService, IsEpsOnlyAttach).WillByDefault(Return(bEpsOnlyAttach));
+        ON_CALL(objService, IsEpsCombinedAttachWithSmsOnly)
+                .WillByDefault(Return(bCombinedAttachWithSmsOnly));
         ON_CALL(objService, IsNr).WillByDefault(Return(bNr));
         ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(bWlanIpCanType));
         ON_CALL(objService, IsRoaming).WillByDefault(Return(bRoaming));
@@ -785,6 +800,14 @@ TEST_F(MtcCallTest, IsCsfbAvailableReturnsFalseIfEpsOnlyAttachBlocked)
     EXPECT_EQ(objCall.IsCsfbAvailable(), IMS_FALSE);
 }
 
+TEST_F(MtcCallTest, IsCsfbAvailableReturnsFalseIfEpsCombinedAttachWithSmsOnlyBlocked)
+{
+    MtcCall objCall(objContext, objService, objCallInfo, CreateStateFactory(), TEST_CALL_LOG_TAG);
+    SetIsCsfbAvailable(IMS_TRUE, IMS_FALSE, IMS_FALSE, IMS_FALSE, IMS_FALSE, IMS_FALSE, IMS_FALSE,
+            IMS_FALSE, IMS_FALSE, IMS_TRUE);
+    EXPECT_EQ(objCall.IsCsfbAvailable(), IMS_FALSE);
+}
+
 TEST_F(MtcCallTest, IsCsfbAvailableReturnsFalseIfInNrBlocked)
 {
     MtcCall objCall(objContext, objService, objCallInfo, CreateStateFactory(), TEST_CALL_LOG_TAG);
@@ -834,6 +857,18 @@ TEST_F(MtcCallTest, IsCsfbAvailableReturnsTrueIfEpsOnlyAttachNotBlocked)
 
     SetIsCsfbAvailable(IMS_FALSE, IMS_TRUE, IMS_FALSE, IMS_FALSE, IMS_FALSE, IMS_FALSE, IMS_FALSE,
             IMS_FALSE, IMS_FALSE);
+    EXPECT_EQ(objCall.IsCsfbAvailable(), IMS_TRUE);
+}
+
+TEST_F(MtcCallTest, IsCsfbAvailableReturnsTrueIfEpsCombinedAttachWithSmsOnlyNotBlocked)
+{
+    MtcCall objCall(objContext, objService, objCallInfo, CreateStateFactory(), TEST_CALL_LOG_TAG);
+    SetIsCsfbAvailable(IMS_TRUE, IMS_FALSE, IMS_FALSE, IMS_FALSE, IMS_FALSE, IMS_FALSE, IMS_FALSE,
+            IMS_FALSE, IMS_FALSE, IMS_FALSE);
+    EXPECT_EQ(objCall.IsCsfbAvailable(), IMS_TRUE);
+
+    SetIsCsfbAvailable(IMS_FALSE, IMS_FALSE, IMS_FALSE, IMS_FALSE, IMS_FALSE, IMS_FALSE, IMS_FALSE,
+            IMS_FALSE, IMS_FALSE, IMS_TRUE);
     EXPECT_EQ(objCall.IsCsfbAvailable(), IMS_TRUE);
 }
 
@@ -1114,6 +1149,8 @@ TEST_F(MtcCallTest, CreateJniCallInfoReturnsMatchingWithCallInfo)
     EXPECT_EQ(objCallInfo.bOffline, objJniCallInfo.bOffline);
     EXPECT_EQ(objCallInfo.bUssi, objJniCallInfo.bUssi);
     EXPECT_EQ(objCallInfo.bConference, objJniCallInfo.bConference);
+    EXPECT_EQ(
+            objCallInfo.strAdditionalSipInviteFields, objJniCallInfo.strAdditionalSipInviteFields);
 }
 
 TEST_F(MtcCallTest, CreateJniCallInfoReturnsConferenceSubscribeFalse)
@@ -1851,6 +1888,22 @@ TEST_F(MtcCallTest, SessionUpdateReceivedFailsIfSessionIsNull)
     objCall.SessionUpdateReceived(IMS_NULL);
 }
 
+TEST_F(MtcCallTest, SessionUpdateReceivedRejectsIfUssi)
+{
+    objCallInfo.bUssi = IMS_TRUE;
+
+    MockISession objSession;
+    EXPECT_CALL(objSession, Reject(SipStatusCode::SC_488)).Times(1);
+
+    MockIMtcCallState* pState = new MockIMtcCallState();
+    EXPECT_CALL(*pState, SessionUpdateReceived(_)).Times(0);
+
+    MtcCall objCall(
+            objContext, objService, objCallInfo, CreateStateFactory(pState), TEST_CALL_LOG_TAG);
+
+    objCall.SessionUpdateReceived(&objSession);
+}
+
 TEST_F(MtcCallTest, SessionCancelDeliveredCallsState)
 {
     MockISession objSession;
@@ -2354,8 +2407,8 @@ TEST_F(MtcCallTest, OnStateTransitionUpdatesCallStateProxy)
             objContext, objService, objCallInfo, CreateStateFactory(pState), TEST_CALL_LOG_TAG);
 
     EXPECT_CALL(objCallStateProxy,
-            UpdateCallState(
-                    objCall.GetKey(), eState, objCall.GetCallType(), objCallInfo.IsEmergency(), _))
+            UpdateCallState(objCall.GetKey(), eState, objCall.GetCallType(),
+                    objCallInfo.IsEmergency(), objService.GetServiceType(), _))
             .Times(1);
 
     objCall.OnStateTransition(eState);
@@ -2596,4 +2649,62 @@ TEST_F(MtcCallTest, DeleteUpdatingInfoDoesNotClearGlareInfo)
 
     objCall.DeleteUpdatingInfo();
     EXPECT_NE(IMS_NULL, objCall.GetStashedUpdatingInfoInGlare());
+}
+
+TEST_F(MtcCallTest, GetRatAtTerminationInitial)
+{
+    MtcCall objCall(objContext, objService, objCallInfo, CreateStateFactory(), TEST_CALL_LOG_TAG);
+
+    std::optional<IMS_SINT32> eRatType = objCall.GetRatAtTermination();
+    EXPECT_FALSE(eRatType.has_value());
+}
+
+TEST_F(MtcCallTest, SetAndGetRatAtTermination)
+{
+    MtcCall objCall(objContext, objService, objCallInfo, CreateStateFactory(), TEST_CALL_LOG_TAG);
+    const IMS_SINT32 eTerminationRatType = INetworkWatcher::RADIOTECH_TYPE_NR;
+    objCall.SetRatAtTermination(eTerminationRatType);
+
+    std::optional<IMS_SINT32> eRatType = objCall.GetRatAtTermination();
+    EXPECT_TRUE(eRatType.has_value());
+    EXPECT_EQ(eTerminationRatType, *eRatType);
+}
+
+TEST_F(MtcCallTest, CreateJniCallInfoUsesCurrentRatWhenNotSet)
+{
+    MtcCall objCall(objContext, objService, objCallInfo, CreateStateFactory(), TEST_CALL_LOG_TAG);
+    const IMS_SINT32 eCurrentRatType = INetworkWatcher::RADIOTECH_TYPE_LTE;
+    EXPECT_CALL(objService, GetRatType()).WillRepeatedly(Return(eCurrentRatType));
+
+    JniCallInfo objJniCallInfo = objCall.CreateJniCallInfo();
+
+    EXPECT_EQ(eCurrentRatType, objJniCallInfo.eRatType);
+}
+
+TEST_F(MtcCallTest, CreateJniCallInfoUsesRatAtTerminationWhenSet)
+{
+    MtcCall objCall(objContext, objService, objCallInfo, CreateStateFactory(), TEST_CALL_LOG_TAG);
+    const IMS_SINT32 eTerminationRatType = INetworkWatcher::RADIOTECH_TYPE_NR;
+    const IMS_SINT32 eCurrentRatType = INetworkWatcher::RADIOTECH_TYPE_LTE;
+
+    objCall.SetRatAtTermination(eTerminationRatType);
+    EXPECT_CALL(objService, GetRatType()).WillRepeatedly(Return(eCurrentRatType));
+
+    JniCallInfo objJniCallInfo = objCall.CreateJniCallInfo();
+
+    EXPECT_EQ(eTerminationRatType, objJniCallInfo.eRatType);
+}
+
+TEST_F(MtcCallTest, CreateJniCallInfoUsesRatAtTerminationEvenIfInvalid)
+{
+    MtcCall objCall(objContext, objService, objCallInfo, CreateStateFactory(), TEST_CALL_LOG_TAG);
+    const IMS_SINT32 eTerminationRatType = INetworkWatcher::RADIOTECH_TYPE_INVALID;
+    const IMS_SINT32 eCurrentRatType = INetworkWatcher::RADIOTECH_TYPE_LTE;
+
+    objCall.SetRatAtTermination(eTerminationRatType);
+    EXPECT_CALL(objService, GetRatType()).WillRepeatedly(Return(eCurrentRatType));
+
+    JniCallInfo objJniCallInfo = objCall.CreateJniCallInfo();
+
+    EXPECT_EQ(eTerminationRatType, objJniCallInfo.eRatType);
 }

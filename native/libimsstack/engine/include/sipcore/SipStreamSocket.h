@@ -44,6 +44,8 @@ public:
     IMS_SINT32 Send(IN const IMS_BYTE* pBuffer, IN IMS_SINT32 nBuffLen, IN IMS_UINT32 nPort = 0,
             IN const IpAddress& objIp = IpAddress::NONE) override;
     void NotifyForceClosed() override;
+    void LogDebugInfo() const override;
+    IMS_BOOL IsReusable() const override;
 
     void DisableKeepAlive();
     inline IMS_BOOL IsKeepAliveTimerActive() const { return (m_piKeepAliveTimer != IMS_NULL); }
@@ -71,6 +73,12 @@ private:
     IMS_RESULT StartKeepAliveTimer(IN IMS_SINT32 nInactiveInterval);
     void StopKeepAliveTimer();
     void UpdateLastAliveTime();
+
+public:
+    // TCP criteria(inclusive) considered as "severe network blockage or dead peer".
+    static constexpr IMS_SINT32 MAX_RETRANSMITS = 5;
+    static constexpr IMS_SINT32 MAX_BACKOFF = 5;
+    static constexpr IMS_SINT32 MAX_RTO_MILLIS = 3000;
 
 private:
     enum

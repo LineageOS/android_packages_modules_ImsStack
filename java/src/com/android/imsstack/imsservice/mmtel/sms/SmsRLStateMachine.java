@@ -21,6 +21,8 @@ import android.telephony.ServiceState;
 import android.telephony.SmsManager;
 import android.telephony.ims.stub.ImsSmsImplBase;
 
+import androidx.annotation.VisibleForTesting;
+
 import com.android.imsstack.core.agents.AgentFactory;
 import com.android.imsstack.core.agents.ConfigInterface;
 import com.android.imsstack.core.agents.dcm.DcFactory;
@@ -34,7 +36,6 @@ import com.android.imsstack.imsservice.mmtel.ImsServiceManager;
 import com.android.imsstack.imsservice.mmtel.ImsServiceRecord;
 import com.android.imsstack.util.ImsLog;
 import com.android.imsstack.util.ImsUtils;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
@@ -190,12 +191,13 @@ public class SmsRLStateMachine {
          * this Sms session
          * @param isSuccess the boolean value based on SIP Error response
          * @param status the retryAfter value in SIP Response
+         * @param reason the reason code for MoMessageReport
          * @return the result of handling Sip response for RP Message
          */
-        default int onSipResponseForRPMessage(SmsRLStateMachine smsRLStateMachine,
-                                              boolean isSuccess, int status) {
+        default int handleMoMessageReport(SmsRLStateMachine smsRLStateMachine,
+                                              boolean isSuccess, int status, int reason) {
             loge(smsRLStateMachine.mCurrentState
-                    + " State: onSipResponseForRPMessage :: Invalid Event");
+                    + " State: handleMoMessageReport :: Invalid Event");
             return SmsUtils.SMSRL_RESULT_INVALID_STATE;
         }
     }
@@ -371,23 +373,26 @@ public class SmsRLStateMachine {
                 smsRLStateMachine.setState(IDLE);
             }
             @Override
-            public int onSipResponseForRPMessage(SmsRLStateMachine smsRLStateMachine,
-                                                  boolean isSuccess, int status) {
-                logi("WAIT_FOR_RPACK_FROM_NW State: onSipResponseForRPMessage");
+            public int handleMoMessageReport(SmsRLStateMachine smsRLStateMachine,
+                                                  boolean isSuccess, int status, int reason) {
+                logi("WAIT_FOR_RPACK_FROM_NW State: handleMoMessageReport: "
+                        + "isSuccess = " + isSuccess
+                        + " status = " + status
+                        + " reason = " + reason);
                 if (smsRLStateMachine.mListener == null) {
                     loge("Listener is  null");
                     return SmsUtils.SMSRL_RESULT_FAILURE;
                 }
 
                 if (isSuccess) {
-                    logi("onSipResponseForRPMessage: 2xx received");
+                    logi("handleMoMessageReport: 2xx received");
                     return SmsUtils.RESULT_SUCCESS;
                 }
 
                 smsRLStateMachine.mListener.notifyRLReportIndication(smsRLStateMachine.mToken,
                                                     smsRLStateMachine.mTpMr,
                                                     status,
-                                                    SmsManager.RESULT_NETWORK_ERROR, 0);
+                                                    reason, 0);
                 if (smsRLStateMachine.mHandler != null
                         && smsRLStateMachine.mTR1TimerHandler != null) {
                     smsRLStateMachine.mHandler.removeCallbacks(smsRLStateMachine
@@ -406,7 +411,7 @@ public class SmsRLStateMachine {
             @Override
             public int onRPAckFromTL(SmsRLStateMachine smsRLStateMachine, SmsRPdu mtRPAck) {
                 log("WAIT_TO_SEND_RPACK_TO_NW: onRPAckFromTL");
-                byte[] encodedPdu = encodedPdu = mtRPAck.getRpduByteArray();
+                byte[] encodedPdu = mtRPAck.getRpduByteArray();
                 if (encodedPdu == null) {
                     loge("onRPAckFromTL: Encoding Failed");
                     return SmsUtils.SMSRL_RESULT_INVALID_STATE;
@@ -688,8 +693,8 @@ public class SmsRLStateMachine {
      * @param status the value of retryAfter header if any in response
      * @return the result of processing the SIP response
      */
-    public int onSipResponseForRPMessage(boolean isSuccess, int status) {
-        return mCurrentState.onSipResponseForRPMessage(this, isSuccess, status);
+    public int handleMoMessageReport(boolean isSuccess, int status, int reason) {
+        return mCurrentState.handleMoMessageReport(this, isSuccess, status, reason);
     }
 
     /**

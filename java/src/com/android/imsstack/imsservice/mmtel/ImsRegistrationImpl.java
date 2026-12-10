@@ -23,7 +23,10 @@ import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.ImsRegistrationAttributes;
 import android.telephony.ims.RegistrationManager;
 import android.telephony.ims.stub.ImsRegistrationImplBase;
+import android.text.TextUtils;
 import android.util.Pair;
+
+import androidx.annotation.VisibleForTesting;
 
 import com.android.imsstack.enabler.aos.IAosRegistration;
 import com.android.imsstack.enabler.aos.IAosRegistrationListener.ReasonCode;
@@ -31,7 +34,6 @@ import com.android.imsstack.enabler.aos.IAosRegistrationListener.ReasonCodeMap;
 import com.android.imsstack.enabler.aos.IAosRegistrationListener.RegistrationType;
 import com.android.imsstack.imsservice.mmtel.reg.IRegistrationNotifier;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.util.Set;
 
@@ -48,12 +50,18 @@ public class ImsRegistrationImpl extends ImsRegistrationImplBase
     }
 
     @Override
-    public void notifyRegistered(int regType, int networkType, @NonNull Set<String> featureTags) {
-        logi("notifyRegistered: [" + RegistrationType.toString(regType) + "]" + featureTags);
+    public void notifyRegistered(int regType, int networkType, @NonNull Set<String> featureTags,
+            @Nullable String pcscfAddress) {
+        logi("notifyRegistered: [" + RegistrationType.toString(regType) + "]" + featureTags
+                + ", pcscfAddress: " + pcscfAddress);
 
         ImsRegistrationAttributes.Builder attrBuilder =
                 new ImsRegistrationAttributes.Builder(networkType)
                 .setFeatureTags(featureTags);
+
+        if (!TextUtils.isEmpty(pcscfAddress)) {
+            attrBuilder.setPcscfAddress(pcscfAddress);
+        }
 
         if (regType == RegistrationType.EMERGENCY) {
             attrBuilder.setFlagRegistrationTypeEmergency();
@@ -66,12 +74,18 @@ public class ImsRegistrationImpl extends ImsRegistrationImplBase
     }
 
     @Override
-    public void notifyRegistering(int regType, int networkType, @NonNull Set<String> featureTags) {
-        logi("notifyRegistering: [" + RegistrationType.toString(regType) + "]" + featureTags);
+    public void notifyRegistering(int regType, int networkType, @NonNull Set<String> featureTags,
+            @Nullable String pcscfAddress) {
+        logi("notifyRegistering: [" + RegistrationType.toString(regType) + "]" + featureTags
+                + ", pcscfAddress: " + pcscfAddress);
 
         ImsRegistrationAttributes.Builder attrBuilder =
                 new ImsRegistrationAttributes.Builder(networkType)
                 .setFeatureTags(featureTags);
+
+        if (!TextUtils.isEmpty(pcscfAddress)) {
+            attrBuilder.setPcscfAddress(pcscfAddress);
+        }
 
         if (regType == RegistrationType.EMERGENCY) {
             attrBuilder.setFlagRegistrationTypeEmergency();

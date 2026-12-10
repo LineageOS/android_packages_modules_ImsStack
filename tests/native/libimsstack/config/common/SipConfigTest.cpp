@@ -15,11 +15,13 @@
  */
 #include <gtest/gtest.h>
 
-#include "ISipConfig.h"
-#include "MockICarrierConfig.h"
 #include "PlatformContext.h"
-#include "TestConfigService.h"
+
+#include "ISipConfig.h"
 #include "private/SipConfig.h"
+
+#include "MockICarrierConfig.h"
+#include "TestConfigService.h"
 
 using ::testing::_;
 using ::testing::AnyNumber;
@@ -290,6 +292,7 @@ TEST_F(SipConfigTest, Update)
     EXPECT_TRUE(objSipConfig.IsSessionTimerUpdateRequiredByReInvite());
     EXPECT_TRUE(objSipConfig.IsSipInstanceParamRequiredInContactForNonRegisterRequest());
     EXPECT_TRUE(objSipConfig.IsUdpTransportParameterIgnoredForOutgoingRequest());
+    EXPECT_TRUE(objSipConfig.IsImplicitRouteUsedForOutgoingRequest());
     EXPECT_TRUE(objSipConfig.IsSessionIdHeaderSupported());
     EXPECT_EQ(objSipConfig.GetHideMacInPaniHeaderPolicy(), ISipConfig::HIDE_MAC_IN_PANI);
     EXPECT_FALSE(objSipConfig.IsLocalTimezoneParameterSupportedInPaniHeader());
@@ -300,6 +303,30 @@ TEST_F(SipConfigTest, Update)
     EXPECT_TRUE(objSipConfig.IsRegSubscriptionConfigured());
     EXPECT_FALSE(objSipConfig.IsRegSubExpirationConfigured());
     EXPECT_EQ(objSipConfig.GetRegSubExpiration(), -1);
+    EXPECT_TRUE(objSipConfig.ShouldAddContentLengthForSdpInMultipartBody());
+}
+
+TEST_F(SipConfigTest, ShouldSkipRequestUriValidation)
+{
+    SipConfig objSipConfig(IMS_SLOT_0);
+
+    // default value
+    EXPECT_FALSE(objSipConfig.ShouldSkipRequestUriValidation());
+
+    ON_CALL(m_pConfigService->GetMockCarrierConfig(),
+            GetBoolean(StrEq(CarrierConfig::Ims::KEY_SKIP_REQUEST_URI_VALIDATION_BOOL), _))
+            .WillByDefault(Return(IMS_TRUE));
+
+    ON_CALL(m_pConfigService->GetMockCarrierConfig(),
+            GetBoolean(StrEq(CarrierConfig::Ims::
+                                       KEY_REQUEST_URI_VALIDATION_REQUIRED_IN_MID_DIALOG_BOOL),
+                    _))
+            .WillByDefault(Return(IMS_FALSE));
+
+    objSipConfig.Init();
+
+    EXPECT_TRUE(objSipConfig.ShouldSkipRequestUriValidation());
+    EXPECT_TRUE(objSipConfig.IsRequestUriValidationRequiredInMidDialog());
 }
 
 TEST_F(SipConfigTest, CarrierConfig_NotifyConfigChanged)
@@ -319,6 +346,7 @@ TEST_F(SipConfigTest, CarrierConfig_NotifyConfigChanged)
 
     EXPECT_FALSE(objSipConfig.IsMultipleRegConfigured());
     EXPECT_TRUE(objSipConfig.IsRegIdParameterConfigured());
+    EXPECT_TRUE(objSipConfig.IsTransportParameterIgnoredForContactUriComparison());
 
     piCarrierConfigListener->CarrierConfig_NotifyConfigChanged(IMS_SLOT_0);
     const AStringArray& objAllowMethodsForRefresh = objSipConfig.GetRegAllowMethods();
@@ -326,6 +354,7 @@ TEST_F(SipConfigTest, CarrierConfig_NotifyConfigChanged)
 
     EXPECT_TRUE(objSipConfig.IsMultipleRegConfigured());
     EXPECT_TRUE(objSipConfig.IsRegIdParameterConfigured());
+    EXPECT_TRUE(objSipConfig.IsTransportParameterIgnoredForContactUriComparison());
 }
 
 }  // namespace android

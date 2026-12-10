@@ -20,11 +20,13 @@
 #include "INetworkWatcher.h"
 #include "PlatformContext.h"
 
+#include "provider/AosProvider.h"
 #include "provider/AosTransaction.h"
 
 #include "MockIImsRadio.h"
 #include "MockIImsTraffic.h"
 #include "MockITimer.h"
+#include "interface/MockIAosNConfiguration.h"
 #include "interface/MockIAosTransactionListener.h"
 
 #include "../../../platform/interface/TestImsRadioService.h"
@@ -44,7 +46,10 @@ const IMS_SINT32 SLOT_ID = 0;
     using Base::IsResponseWaiting;                 \
     using Base::IsStarted;                         \
     using Base::IsStartUpdated;                    \
+    using Base::IsStartTimerRequired;              \
     using Base::IsTimerRunning;                    \
+    using Base::StartTimer;                        \
+    using Base::StopTimer;                         \
     using Base::IsTrafficResponseWaiting;          \
     using Base::Timer_TimerExpired;                \
     using Base::Traffic_OnConnectionFailed;        \
@@ -69,12 +74,22 @@ public:
 
     inline void SetOriginRadio() { m_piImsRadio = piOriginRadio; }
 
-    inline void InvokeTimerExpired()
+    inline void InvokeTimerExpired(IN IMS_UINT32 nType)
     {
-        if (m_piStopTimer != IMS_NULL)
+        if (nType == AosTransaction::TIMER_START && m_piStartTimer != IMS_NULL)
+        {
+            Timer_TimerExpired(m_piStartTimer);
+        }
+        else if (nType == AosTransaction::TIMER_STOP && m_piStopTimer != IMS_NULL)
         {
             Timer_TimerExpired(m_piStopTimer);
         }
+    }
+
+    inline void ClearTimers()
+    {
+        StopTimer(TIMER_START);
+        StopTimer(TIMER_STOP);
     }
 
 private:
@@ -84,11 +99,25 @@ private:
 class AosTransactionTest : public ::testing::Test
 {
 public:
+    AosTransactionTest()
+    {
+        m_piAosNConfiguration = AosProvider::GetInstance()->GetNConfiguration(SLOT_ID);
+        AosProvider::GetInstance()->SetNConfiguration(&m_objMockIAosNConfiguration, SLOT_ID);
+    }
+
+    virtual ~AosTransactionTest()
+    {
+        AosProvider::GetInstance()->SetNConfiguration(m_piAosNConfiguration, SLOT_ID);
+    }
+
+public:
     TestAosTransaction* m_pAosTransaction;
 
+    IAosNConfiguration* m_piAosNConfiguration;
     // cppcheck-suppress unusedStructMember
     MockIAosTransactionListener m_objMockIAosTransactionListener;
     MockIImsRadio m_objMockIImsRadio;
+    MockIAosNConfiguration m_objMockIAosNConfiguration;
 
 protected:
     void SetUp() override
@@ -104,12 +133,15 @@ protected:
         EXPECT_CALL(m_objMockIImsRadio, StopImsTraffic(_)).Times(AnyNumber());
         EXPECT_CALL(m_objMockIImsRadio, AddListenerForTrafficPriority(_)).Times(AnyNumber());
         EXPECT_CALL(m_objMockIImsRadio, RemoveListenerForTrafficPriority(_)).Times(AnyNumber());
+        ON_CALL(m_objMockIAosNConfiguration, IsCdmalessFeatureTagRequired())
+                .WillByDefault(Return(IMS_FALSE));
     }
 
     void TearDown() override
     {
         if (m_pAosTransaction)
         {
+            m_pAosTransaction->ClearTimers();
             m_pAosTransaction->SetOriginRadio();
             delete m_pAosTransaction;
             m_pAosTransaction = IMS_NULL;
@@ -270,13 +302,13 @@ TEST_F(AosTransactionTest, StartTrafficStopsTimerIfStartUpdatedAndStopTimerIsRun
     m_pAosTransaction->StopTraffic(IAosTransaction::TYPE_REG);
 
     EXPECT_TRUE(m_pAosTransaction->IsStartUpdated());
-    EXPECT_TRUE(m_pAosTransaction->IsTimerRunning());
+    EXPECT_TRUE(m_pAosTransaction->IsTimerRunning(AosTransaction::TIMER_STOP));
 
     // WHEN
     EXPECT_TRUE(m_pAosTransaction->StartTraffic(IAosTransaction::TYPE_REG, NW_REPORT_RADIO_LTE));
 
     // THEN
-    EXPECT_FALSE(m_pAosTransaction->IsTimerRunning());
+    EXPECT_FALSE(m_pAosTransaction->IsTimerRunning(AosTransaction::TIMER_STOP));
 }
 
 TEST_F(AosTransactionTest, AddTheTrafficTypeToTheWaitingListIfStartUpdatedAndTrafficResponseWaiting)
@@ -339,6 +371,7 @@ TEST_F(AosTransactionTest, StartImsTrafficIfStartNotUpdated)
 
     // THEN
     EXPECT_FALSE(m_pAosTransaction->StartTraffic(IAosTransaction::TYPE_REG, NW_REPORT_RADIO_LTE));
+    EXPECT_TRUE(m_pAosTransaction->IsTimerRunning(AosTransaction::TIMER_START));
 }
 
 TEST_F(AosTransactionTest, EmergencyTrafficIsNotStartedIfImsRadioIsNull)
@@ -412,11 +445,7 @@ TEST_F(AosTransactionTest, StopTrafficForTheTypeAndStartTimerIfTrafficStarted)
 
     // THEN
     EXPECT_FALSE(m_pAosTransaction->IsStarted(IAosTransaction::TYPE_REG));
-    EXPECT_TRUE(m_pAosTransaction->IsTimerRunning());
-
-    // Cleaning up the timer
-    m_pAosTransaction->InvokeTimerExpired();
-    EXPECT_FALSE(m_pAosTransaction->IsTimerRunning());
+    EXPECT_TRUE(m_pAosTransaction->IsTimerRunning(AosTransaction::TIMER_STOP));
 }
 
 TEST_F(AosTransactionTest, InvokeStopImsTrafficIfTypeIsDereg)
@@ -755,4 +784,73 @@ TEST_F(AosTransactionTest, DoNothingIfInvalidTimerWhenTimerIsExpired)
 {
     MockITimer objMockITimer;
     m_pAosTransaction->Timer_TimerExpired(&objMockITimer);
+}
+
+TEST_F(AosTransactionTest, StopStartTimerWhenStartTimerIsExpired)
+{
+    // GIVEN
+    m_pAosTransaction->StartTraffic(IAosTransaction::TYPE_REG, NW_REPORT_RADIO_LTE);
+
+    // WHEN
+    m_pAosTransaction->InvokeTimerExpired(AosTransaction::TIMER_START);
+
+    // THEN
+    EXPECT_FALSE(m_pAosTransaction->IsTimerRunning(AosTransaction::TIMER_START));
+}
+
+TEST_F(AosTransactionTest, StopStopTimerWhenStopTimerIsExpired)
+{
+    // GIVEN
+    m_pAosTransaction->StartTraffic(IAosTransaction::TYPE_REG, NW_REPORT_RADIO_LTE);
+    m_pAosTransaction->StopTraffic(IAosTransaction::TYPE_REG);
+    EXPECT_TRUE(m_pAosTransaction->IsTimerRunning(AosTransaction::TIMER_STOP));
+
+    // WHEN
+    m_pAosTransaction->InvokeTimerExpired(AosTransaction::TIMER_STOP);
+
+    // THEN
+    EXPECT_FALSE(m_pAosTransaction->IsStartUpdated());
+}
+
+TEST_F(AosTransactionTest, ReturnsTrueInIsStartTimerRequiredWhenCdmaLessNotRequired)
+{
+    // GIVEN
+    EXPECT_CALL(m_objMockIAosNConfiguration, IsCdmalessFeatureTagRequired())
+            .Times(1)
+            .WillOnce(Return(IMS_FALSE));
+    AosProvider::GetInstance()->SetNConfiguration(&m_objMockIAosNConfiguration, SLOT_ID);
+
+    // WHEN & THEN
+    EXPECT_TRUE(m_pAosTransaction->IsStartTimerRequired());
+}
+
+TEST_F(AosTransactionTest, ReturnsFalseInIsStartTimerRequiredWhenCdmaLessRequiredAndSingleSim)
+{
+    // GIVEN
+    EXPECT_CALL(m_objMockIAosNConfiguration, IsCdmalessFeatureTagRequired())
+            .Times(1)
+            .WillOnce(Return(IMS_TRUE));
+    AosProvider::GetInstance()->SetNConfiguration(&m_objMockIAosNConfiguration, SLOT_ID);
+    AosProvider::GetInstance()->SetSimLoaded(IMS_FALSE, SLOT_ID);
+
+    // WHEN & THEN
+    EXPECT_FALSE(m_pAosTransaction->IsStartTimerRequired());
+}
+
+TEST_F(AosTransactionTest, DoesNotStartTimerInStartTrafficWhenStartTimerNotRequired)
+{
+    // GIVEN
+    EXPECT_CALL(m_objMockIAosNConfiguration, IsCdmalessFeatureTagRequired())
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(IMS_TRUE));
+    AosProvider::GetInstance()->SetNConfiguration(&m_objMockIAosNConfiguration, SLOT_ID);
+
+    EXPECT_FALSE(m_pAosTransaction->IsStarted(IAosTransaction::TYPE_REG));
+    EXPECT_FALSE(m_pAosTransaction->IsStartUpdated());
+
+    // WHEN
+    m_pAosTransaction->StartTraffic(IAosTransaction::TYPE_REG, NW_REPORT_RADIO_LTE);
+
+    // THEN
+    EXPECT_FALSE(m_pAosTransaction->IsTimerRunning(AosTransaction::TIMER_START));
 }

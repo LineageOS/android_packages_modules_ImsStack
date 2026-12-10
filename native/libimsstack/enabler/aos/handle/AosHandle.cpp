@@ -246,6 +246,8 @@ PUBLIC VIRTUAL void AosHandle::ProcessFeatureTagChange()
     }
 }
 
+PUBLIC VIRTUAL void AosHandle::UpdateNoSimFeatureTagsWithCountry() {}
+
 PUBLIC VIRTUAL void AosHandle::Request(IN IMS_UINT32 /*nType*/, IN IMS_UINT32 /*nState = 0*/) {}
 
 PUBLIC VIRTUAL IMS_BOOL AosHandle::App_StateChanged(IN IMS_UINT32 nState, IN IMS_UINT32 nParam)
@@ -294,8 +296,15 @@ PUBLIC VIRTUAL IMS_BOOL AosHandle::App_Notify()
                     m_piAppContext->GetApp()->GetDataFailureReason());
             break;
         case STATE_CONNECTED:
-            m_piListener->ImsAos_Connected(
-                    GetFeatures(), m_piAppContext->GetConnection()->GetIpcanCategory());
+            if (m_nServiceType == ImsAosService::MTS && GetFeatures() == ImsAosFeature::NONE)
+            {
+                m_piListener->ImsAos_Disconnected(ImsAosReason::NOT_SPECIFIED, 0);
+            }
+            else
+            {
+                m_piListener->ImsAos_Connected(
+                        GetFeatures(), m_piAppContext->GetConnection()->GetIpcanCategory());
+            }
             break;
         case STATE_DISCONNECTING:
             m_piListener->ImsAos_Disconnecting(GetImsAosReason(m_nReason));
@@ -495,7 +504,12 @@ PUBLIC VIRTUAL void AosHandle::NetTracker_StatusChanged()
         {
             if (IsSupportedNetworkType(GetNetworkType()))
             {
-                if (IsHandleBlocked(BLOCK_3G))
+                // The holding blocks for mobile are also checked so that the stale BLOCK_3G is
+                // cleared and never restored once the cellular network type itself is supported.
+                if (IsHandleBlocked(BLOCK_3G) ||
+                        (IsHandleBlocked(m_nHoldingBlocksForMobile, BLOCK_3G) &&
+                                AosUtil::GetInstance()->IsSupportedNetworkTypeForCellular(
+                                        GetMobileNetworkType())))
                 {
                     ProcessBlock(BLOCK_3G, IMS_FALSE);
                 }
@@ -775,24 +789,39 @@ IMS_BOOL AosHandle::IsCapabilityExistedForNetworkType(
     switch (nNetworkType)
     {
         case NW_REPORT_RADIO_LTE:
-            nCapabilities =
-                    m_objCapabilities.GetValue(static_cast<IMS_UINT32>(AosNetworkType::LTE));
+            if (m_objCapabilities.GetIndexOfKey(static_cast<IMS_UINT32>(AosNetworkType::LTE)) >= 0)
+            {
+                nCapabilities =
+                        m_objCapabilities.GetValue(static_cast<IMS_UINT32>(AosNetworkType::LTE));
+            }
             break;
 
         case NW_REPORT_RADIO_NR:
-            nCapabilities = m_objCapabilities.GetValue(static_cast<IMS_UINT32>(AosNetworkType::NR));
+            if (m_objCapabilities.GetIndexOfKey(static_cast<IMS_UINT32>(AosNetworkType::NR)) >= 0)
+            {
+                nCapabilities =
+                        m_objCapabilities.GetValue(static_cast<IMS_UINT32>(AosNetworkType::NR));
+            }
             break;
 
         case NW_REPORT_RADIO_WLAN:
-            nCapabilities =
-                    m_objCapabilities.GetValue(static_cast<IMS_UINT32>(AosNetworkType::IWLAN));
+            if (m_objCapabilities.GetIndexOfKey(static_cast<IMS_UINT32>(AosNetworkType::IWLAN)) >=
+                    0)
+            {
+                nCapabilities =
+                        m_objCapabilities.GetValue(static_cast<IMS_UINT32>(AosNetworkType::IWLAN));
+            }
             break;
 
         default:
             if (Is3G(nNetworkType))
             {
-                nCapabilities =
-                        m_objCapabilities.GetValue(static_cast<IMS_UINT32>(AosNetworkType::UTRAN));
+                if (m_objCapabilities.GetIndexOfKey(
+                            static_cast<IMS_UINT32>(AosNetworkType::UTRAN)) >= 0)
+                {
+                    nCapabilities = m_objCapabilities.GetValue(
+                            static_cast<IMS_UINT32>(AosNetworkType::UTRAN));
+                }
             }
             break;
     }
@@ -1099,8 +1128,15 @@ void AosHandle::ProcessFeatureChangedWithoutReg()
 
     if (nState == STATE_CONNECTED && m_piListener != IMS_NULL)
     {
-        m_piListener->ImsAos_Connected(
-                GetFeatures(), m_piAppContext->GetConnection()->GetIpcanCategory());
+        if (m_nServiceType == ImsAosService::MTS && GetFeatures() == ImsAosFeature::NONE)
+        {
+            m_piListener->ImsAos_Disconnected(ImsAosReason::NOT_SPECIFIED, 0);
+        }
+        else
+        {
+            m_piListener->ImsAos_Connected(
+                    GetFeatures(), m_piAppContext->GetConnection()->GetIpcanCategory());
+        }
     }
 }
 
@@ -1144,6 +1180,17 @@ void AosHandle::RestoreBlocks(
         IMS_UINT32 nBlock = objHoldingBlocksPolicy.GetAt(i);
         if (IsHandleBlocked(nHoldingBlocks, nBlock))
         {
+            if (nBlock == BLOCK_3G &&
+                    AosUtil::GetInstance()->IsSupportedNetworkTypeForCellular(
+                            GetMobileNetworkType()))
+            {
+                A_IMS_TRACE_D(APPPROFILE,
+                        "RestoreBlocks :: Drop BLOCK_3G on supported cellular network type", 0, 0,
+                        0);
+                RemoveBlock(nBlock, nHoldingBlocks);
+                continue;
+            }
+
             A_IMS_TRACE_D(APPPROFILE, "RestoreBlocks :: Set block[%x] and reset from HoldingBlocks",
                     nBlock, 0, 0);
             RemoveBlock(nBlock, nHoldingBlocks);

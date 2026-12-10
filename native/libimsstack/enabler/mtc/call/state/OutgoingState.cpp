@@ -387,6 +387,7 @@ PUBLIC VIRTUAL CallStateName OutgoingState::SessionForkedResponseReceived(
 
 PUBLIC VIRTUAL CallStateName OutgoingState::SessionPrackDelivered(IN ISession* piSession)
 {
+    m_objContext.GetTimer().Stop(TIMER_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK);
     RestartTimerIfActive(TIMER_MO_CONFERENCE_CALL_SETUP_WATCHDOG);
 
     const IMessage* piMessage = piSession->GetPreviousResponse(IMessage::SESSION_PRACK);
@@ -500,7 +501,7 @@ PUBLIC VIRTUAL CallStateName OutgoingState::SessionProvisionalResponseReceived(
     StopTimer(TIMER_MO_CALL_SETUP_WATCHDOG);
     StopTimer(TIMER_MO_18X_WAIT);
     StopTimer(TIMER_MO_CALL_INITIATION_TO_18X_WAIT);
-    StartTimer(TIMER_MO_NOANSWER);
+    StartRingbackTimer(nStatusCode);
     m_objContext.GetPassiveTimerHolder().RemoveTimer(
             IPassiveTimerHolder::Type::REGISTRATION_TO_18X);
 
@@ -582,7 +583,7 @@ PUBLIC VIRTUAL CallStateName OutgoingState::SessionRprReceived(
     else
     {
         StopTimer(TIMER_MO_CALL_SETUP_WATCHDOG);
-        StartTimer(TIMER_MO_NOANSWER);
+        StartRingbackTimer(piMessage->GetStatusCode());
     }
 
     m_objContext.GetPreconditionManager().OnMessageReceived(piSession, piMessage);
@@ -888,6 +889,16 @@ PUBLIC VIRTUAL CallStateName OutgoingState::OnTimerExpired(IN IMS_SINT32 nType)
         case TIMER_MO_RESPONSE_TIMEOUT_FOR_REASON:
             m_bMoResponseTimeoutForReasonTimerExpired = IMS_TRUE;
             return GetStateName();
+        case TIMER_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK:
+        {
+            const IMtcAosConnector* pAosConnector = m_objContext.GetService().GetAosConnector();
+            if (pAosConnector)
+            {
+                pAosConnector->Control(ImsAosControl::PCSCF_NEXT_WITH_DISCOVERY);
+            }
+            CallReasonInfo objReason(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_WITH_NEXT_PCSCF);
+            return HandleSilentRedialReason(objReason);
+        }
         default:
             return GetStateName();
     }
@@ -903,13 +914,30 @@ PUBLIC VIRTUAL CallStateName OutgoingState::OnConnectionFailed(
         return GetStateName();
     }
 
+    if (nFailureReason == IImsRadio::REASON_ACCESS_DENIED)
+    {
+        IMS_TRACE_D("OnConnectionFailed : Access class check failed", 0, 0, 0);
+        ICoreService* piCoreService = m_objContext.GetService().GetICoreService();
+        if (piCoreService != IMS_NULL)
+        {
+            piCoreService->CloseClientInitiatedTcpConnection();
+        }
+
+        IMtcSession* pSession = m_objContext.GetSession();
+        if (pSession != IMS_NULL)
+        {
+            pSession->SetSessionTerminatedOrStartFailed();
+        }
+    }
+
     if (m_objContext.GetService().IsNr())
     {
-        if (EpsFallbackTrigger::ShouldTriggerByReasonInfo(m_objContext,
-                    ConvertConnectionFailureToCallReasonInfo(nFailureReason, nWaitTimeMillis)))
+        CallReasonInfo objReason =
+                ConvertConnectionFailureToCallReasonInfo(nFailureReason, nWaitTimeMillis);
+        if (EpsFallbackTrigger::ShouldTriggerByReasonInfo(m_objContext, objReason))
         {
             m_objContext.GetEpsFallbackTrigger().TriggerEpsFallback(
-                    EpsFallbackReason::RADIO_CHECK_BLOCK);
+                    EpsFallbackReason::RADIO_CHECK_BLOCK, objReason);
             return GetStateName();
         }
 
@@ -1043,11 +1071,13 @@ CallStateName OutgoingState::HandleSilentRedialReason(IN const CallReasonInfo& o
     switch (objReason.nExtraCode)
     {
         case EXTRA_CODE_REDIAL_WITH_NEXT_PCSCF:
+            m_bWaitingServiceConnectedForRedial = IMS_TRUE;
+            StartTimer(TIMER_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK);
+            StartTimer(TIMER_MO_REGISTRATION_FOR_SILENT_REDIAL);
+            break;
         case EXTRA_CODE_REDIAL_WITH_NEXT_PCSCF_ONCE:
             m_bWaitingServiceConnectedForRedial = IMS_TRUE;
-            m_objContext.GetTimer().Start(TIMER_MO_REGISTRATION_FOR_SILENT_REDIAL,
-                    m_objContext.GetConfigurationProxy().GetInt(
-                            ConfigVoice::KEY_SILENT_REDIAL_REGISTRATION_WAIT_TIME_MILLIS_INT));
+            StartTimer(TIMER_MO_REGISTRATION_FOR_SILENT_REDIAL);
             break;
         case EXTRA_CODE_REDIAL_EMERGENCY_WITH_NEXT_PCSCF:
         case EXTRA_CODE_REDIAL_EMERGENCY_WITH_ANONYMOUS:
@@ -1174,27 +1204,46 @@ CallStateName OutgoingState::HandleAudioPortZero(IN ISession* piSession)
         return GetStateName();
     }
 
-    IMS_SINT32 nExtraCode;
+    CallReasonInfo objReason(CODE_MEDIA_NOT_ACCEPTABLE);
+
     if (m_objContext.GetCallInfo().IsEmergency())
     {
         const IMtcSession* piMtcSession = m_objContext.GetSession(piSession);
         if (piMtcSession != IMS_NULL && piMtcSession->GetCallType() == CallType::RTT)
         {
-            const CallReasonInfo objReason(
+            objReason = CallReasonInfo(
                     CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_BY_RTT_EMERGENCY_REJECTION);
             HandleCancel(piSession, objReason);
             return HandleSilentRedialReason(objReason);
         }
-        nExtraCode = EXTRA_CODE_CALL_RETRY_EMERGENCY;
+
+        objReason =
+                CallReasonInfo(CODE_LOCAL_CALL_CS_RETRY_REQUIRED, EXTRA_CODE_CALL_RETRY_EMERGENCY);
     }
-    else
+    else if (m_objContext.IsCsfbAvailable())
     {
-        nExtraCode = EXTRA_CODE_CALL_RETRY_SILENT_REDIAL;
+        objReason = CallReasonInfo(
+                CODE_LOCAL_CALL_CS_RETRY_REQUIRED, EXTRA_CODE_CALL_RETRY_SILENT_REDIAL);
     }
 
-    const CallReasonInfo objReason(CODE_LOCAL_CALL_CS_RETRY_REQUIRED, nExtraCode);
     HandleCancel(piSession, objReason);
     OnStartFailed(objReason);
-
     return CallStateName::TERMINATING;
+}
+
+PRIVATE
+void OutgoingState::StartRingbackTimer(IN IMS_SINT32 nStatusCode)
+{
+    if (m_objContext.GetCallInfo().IsEmergency())
+    {
+        StartTimer(TIMER_MO_NOANSWER);
+        return;
+    }
+
+    if (!m_objContext.GetConfigurationProxy().GetBoolean(
+                ConfigVoice::KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL) ||
+            nStatusCode == SipStatusCode::SC_180)
+    {
+        StartTimer(TIMER_MO_NOANSWER);
+    }
 }

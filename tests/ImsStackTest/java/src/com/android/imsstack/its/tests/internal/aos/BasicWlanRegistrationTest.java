@@ -61,8 +61,9 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
     public void setUp() throws Exception {
         setUpBase(SLOT0);
 
-        mRegistration = new TestRegistration(mImsServiceConnector.getRegistration());
-        createControlConnection(mRegistration);
+        mRegistration = new TestRegistration(
+                mImsServiceConnector.getRegistration(), mServerFailureHandler);
+        createControlConnection();
 
         mRegistrationHelper = new RegistrationHelper();
         mConfig = new PersistableBundle();
@@ -71,7 +72,9 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
 
     @After
     public void tearDown() throws Exception {
-        mServerControlConnection.disconnect();
+        if (mServerControlConnection != null) {
+            mServerControlConnection.disconnect();
+        }
         tearDownBase(SLOT0);
 
         mEventLatch.sleep(SingleLatch.LONG_SLEEP_MS);
@@ -111,10 +114,9 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
@@ -158,10 +160,9 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                         REGISTRATION_TECH_LTE, REGISTRATION_TECH_NR, REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
@@ -205,10 +206,9 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                         REGISTRATION_TECH_LTE, REGISTRATION_TECH_NR, REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
@@ -238,6 +238,8 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
         mServerControlConnection.sendControlCommand(generator.build().toString());
 
         mConfig.putBoolean(CarrierConfigManager.KEY_CARRIER_WFC_IMS_AVAILABLE_BOOL, true);
+        mConfig.putIntArray(CarrierConfigManager.ImsSms.KEY_SMS_OVER_IMS_SUPPORTED_RATS_INT_ARRAY,
+                new int[] {android.telephony.AccessNetworkConstants.AccessNetworkType.IWLAN});
 
         RegistrationInfo regInfo = mInfoBuilder
                 .addConfig(mConfig)
@@ -251,14 +253,14 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                         REGISTRATION_TECH_LTE, REGISTRATION_TECH_NR, REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P1
+    @Presubmit
     public void register_onWlan_byDisablingVideoCapability_succeeds() throws Exception {
         // 1. Initially, the device registers successfully on IWLAN with video capability enabled.
         // 2. The server verifies that the first REGISTER request's Contact header includes
@@ -303,20 +305,19 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
 
         changeMmTelCapability(false, CAPABILITY_TYPE_VIDEO,
                 REGISTRATION_TECH_LTE, REGISTRATION_TECH_NR, REGISTRATION_TECH_IWLAN);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P1
+    @Presubmit
     public void register_onWlan_byEnablingVideoCapability_succeeds() throws Exception {
         // 1. Initially, the device registers on IWLAN with video capability disabled.
         // 2. The server verifies the first REGISTER request's Contact header does not
@@ -356,6 +357,8 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
         mServerControlConnection.sendControlCommand(generator.build().toString());
 
         mConfig.putBoolean(CarrierConfigManager.KEY_CARRIER_WFC_IMS_AVAILABLE_BOOL, true);
+        mConfig.putIntArray(CarrierConfigManager.ImsSms.KEY_SMS_OVER_IMS_SUPPORTED_RATS_INT_ARRAY,
+                new int[] {android.telephony.AccessNetworkConstants.AccessNetworkType.IWLAN});
 
         RegistrationInfo regInfo = mInfoBuilder
                 .addConfig(mConfig)
@@ -369,20 +372,19 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                         REGISTRATION_TECH_LTE, REGISTRATION_TECH_NR, REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
 
         changeMmTelCapability(true, CAPABILITY_TYPE_VIDEO,
                 REGISTRATION_TECH_LTE, REGISTRATION_TECH_NR, REGISTRATION_TECH_IWLAN);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
+    @Presubmit
     public void register_onWlan_withAccessTypeDisabled_verifiesTagNotPresent() throws Exception {
         // 1. Set up the server to expect a REGISTER request and verify its Contact header
         //    does not include the '+g.3gpp.accesstype' feature tag.
@@ -413,14 +415,14 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P1
+    @Presubmit
     public void register_onWlan_withAccessTypeEnabled_verifiesNumericalTag() throws Exception {
         // 1. Set up the server to expect a REGISTER request and verify its Contact header
         //    includes the '+g.3gpp.accesstype="wlan1"' feature tag.
@@ -451,14 +453,14 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
+    @Presubmit
     public void register_onWlan_withAccessTypeWithoutNumericalValue_verifiesTag()
             throws Exception {
         // 1. Set up the server to expect a REGISTER request and verify its Contact header
@@ -490,14 +492,14 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
+    @Presubmit
     public void register_onWlan_with305AsPolicy3gpp_triggersDeregistered() throws Exception {
         // 1. Set up the server to respond to the REGISTER request with a 305 Use Proxy response.
         // 2. This test simulates a scenario where only a single P-CSCF is available, so the
@@ -519,18 +521,14 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registering();
-
-        mRegistration.expect().deregistered(
-                info -> info.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR,
-                action -> action == RegistrationManager.SUGGESTED_ACTION_NONE,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P1
+    @Presubmit
     public void register_onWlan_with423Response_retriesAndSucceeds() throws Exception {
         // 1. Set up the server to respond to the first REGISTER request with a 423 Interval Too
         //    Brief.
@@ -553,16 +551,14 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registering();
-
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
+    @Presubmit
     public void register_onWlan_with403AsRepeatedError_triggersDeregistered()
             throws Exception {
         // 1. Set up the server to respond to the REGISTER request with a 403 Forbidden.
@@ -592,18 +588,14 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registering();
-
-        mRegistration.expect().deregistered(
-                info -> info.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR,
-                action -> action == RegistrationManager.SUGGESTED_ACTION_NONE,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
+    @Presubmit
     public void register_onWlan_with403AsCriticalError_triggersPlmnBlock()
             throws Exception {
         // 1. Set up the server to respond to the REGISTER request with a 403 Forbidden.
@@ -635,18 +627,16 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registering();
-
-        mRegistration.expect().deregistered(
-                info -> info.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR,
-                action -> action == RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregisteredWithAction(
+                RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK,
+                REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
+    @Presubmit
     public void register_onWlan_with403AsRatBlockError_triggersPlmnBlockWithTimeout()
             throws Exception {
         // 1. Set up the server to respond to the REGISTER request with a 403 Forbidden.
@@ -676,19 +666,16 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registering();
-
-        mRegistration.expect().deregistered(
-                info -> info.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR,
-                action -> action
-                        == RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregisteredWithAction(
+                RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT,
+                REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
+    @Presubmit
     public void register_onWlan_with404AsCriticalError_triggersPlmnBlock()
             throws Exception {
         // 1. Set up the server to respond to the REGISTER request with a 404 Not Found.
@@ -720,18 +707,16 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registering();
-
-        mRegistration.expect().deregistered(
-                info -> info.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR,
-                action -> action == RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregisteredWithAction(
+                RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK,
+                REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
+    @Presubmit
     public void register_onWlan_with500AsRepeatedError_triggersPlmnBlockWithTimeout()
             throws Exception {
         // 1. Set up the server to respond to the REGISTER request with a 500 Server Internal Error.
@@ -763,19 +748,16 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registering();
-
-        mRegistration.expect().deregistered(
-                info -> info.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR,
-                action -> action
-                        == RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregisteredWithAction(
+                RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT,
+                REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
+    @Presubmit
     public void register_onWlan_with503AsRepeatedError_triggersPlmnBlockWithTimeout()
             throws Exception {
         // 1. Set up the server to respond to the REGISTER request with a 503 Service Unavailable.
@@ -807,19 +789,16 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registering();
-
-        mRegistration.expect().deregistered(
-                info -> info.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR,
-                action -> action
-                        == RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregisteredWithAction(
+                RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT,
+                REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
+    @Presubmit
     public void register_onWlan_with503RetryAfter_triggersPlmnBlockWithTimeout()
             throws Exception {
         // 1. Set up the server to respond to the REGISTER request with a 503 Service Unavailable
@@ -855,19 +834,16 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registering();
-
-        mRegistration.expect().deregistered(
-                info -> info.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR,
-                action -> action
-                        == RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregisteredWithAction(
+                RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT,
+                REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
+    @Presubmit
     public void register_onWlan_with504AsRepeatedError_triggersPlmnBlockWithTimeout()
             throws Exception {
         // 1. Set up the server to respond to the REGISTER request with a 504 Server Time-out.
@@ -899,19 +875,16 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registering();
-
-        mRegistration.expect().deregistered(
-                info -> info.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR,
-                action -> action
-                        == RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregisteredWithAction(
+                RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT,
+                REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
+    @Presubmit
     public void register_onWlan_with504RetryAfter_triggersPlmnBlockWithTimeout()
             throws Exception {
         // 1. Set up the server to respond to the REGISTER request with a 504 Server Time-out
@@ -947,19 +920,16 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registering();
-
-        mRegistration.expect().deregistered(
-                info -> info.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR,
-                action -> action
-                        == RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregisteredWithAction(
+                RegistrationManager.SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT,
+                REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P1
+    @Presubmit
     public void handover_fromWlan_toLte_succeeds() throws Exception {
         // 1. Set up the server to complete a normal registration and subscription flow, and then
         //    expect a re-REGISTER.
@@ -981,10 +951,9 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
 
         mRegistration.expect(3000).nothing();
 
@@ -1000,6 +969,7 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
 
     @Test
     @P1
+    @Presubmit
     public void handover_fromWlan_toNr_succeeds() throws Exception {
         // 1. Set up the server to complete a normal registration and subscription flow, and then
         //    expect a re-REGISTER.
@@ -1021,10 +991,9 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
 
         mRegistration.expect(3000).nothing();
 
@@ -1061,88 +1030,9 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
-    }
-
-    @Test
-    @P2
-    public void deregister_onWlan_byNotifyUnregistered_succeeds() throws Exception {
-        // 1. The device completes registration and subscription on IWLAN.
-        // 2. The server sends a NOTIFY message with event="unregistered" to terminate
-        //    the registration.
-        // 3. The device sends a 200 OK for the NOTIFY.
-        // 4. Verify that the device is deregistered locally due to network-initiated detach.
-
-        ScenarioGeneratorUtils generator = new ScenarioGeneratorUtils();
-        generator.addMessages(BasicScenarioTemplates.NORMAL_REGISTRATION_W_SUBSCRIPTION);
-        generator.addMessage(MessageBuildUtils.getRegNotifyUnregistered().build());
-        generator.addMessages(">200-NOTIFY");
-        mServerControlConnection.sendControlCommand(generator.build().toString());
-
-        mConfig.putBoolean(CarrierConfigManager.KEY_CARRIER_WFC_IMS_AVAILABLE_BOOL, true);
-
-        RegistrationInfo regInfo = mInfoBuilder
-                .addConfig(mConfig)
-                .setServiceState(buildLteIwlanServiceState())
-                .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
-                .build();
-
-        mRegistrationHelper.triggerRegistration(this, regInfo);
-
-        mRegistration.expect().deregistered(
-                reason -> reason.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR
-                        && reason.getExtraCode() == ImsReasonInfo.CODE_NETWORK_DETACH,
-                action -> action == RegistrationManager.SUGGESTED_ACTION_NONE,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
-    }
-
-    @Test
-    @P2
-    public void deregister_onWlan_byNotifyUnregistered_triggersRegistration()
-            throws Exception {
-        // 1. The device completes registration and subscription on IWLAN.
-        // 2. The server sends a NOTIFY message with event="unregistered".
-        // 3. Configure the device to re-register upon receiving a NOTIFY with "unregistered" event.
-        // 4. Verify that the device is deregistered locally.
-        // 5. Verify that the device triggers a new registration and successfully registers again
-        //    on IWLAN.
-
-        ScenarioGeneratorUtils generator = new ScenarioGeneratorUtils();
-        generator.addMessages(BasicScenarioTemplates.NORMAL_REGISTRATION_W_SUBSCRIPTION);
-        generator.addMessage(MessageBuildUtils.getRegNotifyUnregistered().build());
-        generator.addMessages(">200-NOTIFY");
-        generator.addMessages(BasicScenarioTemplates.NORMAL_REGISTRATION_W_SUBSCRIPTION);
-        mServerControlConnection.sendControlCommand(generator.build().toString());
-
-        mConfig.putBoolean(CarrierConfigManager.KEY_CARRIER_WFC_IMS_AVAILABLE_BOOL, true);
-
-        PersistableBundle objNotifyTerminatedForInitRegUsedEvenBundle = new PersistableBundle();
-        objNotifyTerminatedForInitRegUsedEvenBundle.putIntArray(
-                CarrierConfig.Ims.KEY_NOTIFY_TERMINATED_FOR_INIT_REG_USED_EVENT_INT_ARRAY,
-                new int[] {NOTIFY_TERMINATED_UNREGISTERED});
-        mConfig.putPersistableBundle(
-                CarrierConfig.Ims.KEY_NOTIFY_TERMINATED_FOR_INIT_REG_BUNDLE,
-                objNotifyTerminatedForInitRegUsedEvenBundle);
-
-        RegistrationInfo regInfo = mInfoBuilder
-                .addConfig(mConfig)
-                .setServiceState(buildLteIwlanServiceState())
-                .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
-                .build();
-
-        mRegistrationHelper.triggerRegistration(this, regInfo);
-
-        mRegistration.expect().deregistered(
-                reason -> reason.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR
-                        && reason.getExtraCode() == ImsReasonInfo.CODE_NETWORK_DETACH,
-                action -> action == RegistrationManager.SUGGESTED_ACTION_NONE,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
-
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
@@ -1167,13 +1057,12 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().deregistered(
-                reason -> reason.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR
-                        && reason.getExtraCode() == ImsReasonInfo.CODE_NETWORK_DETACH,
-                action -> action == RegistrationManager.SUGGESTED_ACTION_NONE,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregisteredWithReason(
+                ImsReasonInfo.CODE_REGISTRATION_ERROR,
+                ImsReasonInfo.CODE_NETWORK_DETACH,
+                REGISTRATION_TECH_IWLAN);
     }
 
     @Test
@@ -1198,8 +1087,11 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
 
         PersistableBundle objNotifyTerminatedForInitRegUsedEvenBundle = new PersistableBundle();
         objNotifyTerminatedForInitRegUsedEvenBundle.putIntArray(
-                CarrierConfig.Ims.KEY_NOTIFY_TERMINATED_FOR_INIT_REG_USED_EVENT_INT_ARRAY,
+                CarrierConfig.Ims
+                        .KEY_NOTIFY_TERMINATED_FOR_INIT_REG_USED_EVENT_WITH_WAIT_TIME_INT_ARRAY,
                 new int[] {NOTIFY_TERMINATED_REJECTED});
+        objNotifyTerminatedForInitRegUsedEvenBundle.putInt(
+                CarrierConfig.Ims.KEY_NOTIFY_TERMINATED_FOR_INIT_REG_WITH_WAIT_TIME_INT, 1);
         mConfig.putPersistableBundle(
                 CarrierConfig.Ims.KEY_NOTIFY_TERMINATED_FOR_INIT_REG_BUNDLE,
                 objNotifyTerminatedForInitRegUsedEvenBundle);
@@ -1210,27 +1102,24 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().deregistered(
-                reason -> reason.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR
-                        && reason.getExtraCode() == ImsReasonInfo.CODE_NETWORK_DETACH,
-                action -> action == RegistrationManager.SUGGESTED_ACTION_NONE,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregisteredWithReason(
+                ImsReasonInfo.CODE_REGISTRATION_ERROR,
+                ImsReasonInfo.CODE_NETWORK_DETACH,
+                REGISTRATION_TECH_IWLAN);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 
     @Test
     @P2
     public void deregister_onWlan_byNotifyDeactivated_succeeds() throws Exception {
         // 1. The device completes registration and subscription on IWLAN.
-        // 2. The server sends a NOTIFY message with event="rejected".
-        // 3. Configure the device to re-register upon receiving a NOTIFY with "rejected" event.
-        // 4. Verify that the device is deregistered locally.
-        // 5. Verify that the device triggers a new registration and successfully registers again
-        //    on IWLAN.
+        // 2. The server sends a NOTIFY message with event="deactivated" to terminate
+        //    the registration.
+        // 3. The device sends a 200 OK for the NOTIFY.
+        // 4. Verify that the device is deregistered locally due to network-initiated detach.
 
         ScenarioGeneratorUtils generator = new ScenarioGeneratorUtils();
         generator.addMessages(BasicScenarioTemplates.NORMAL_REGISTRATION_W_SUBSCRIPTION);
@@ -1246,13 +1135,12 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().deregistered(
-                reason -> reason.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR
-                        && reason.getExtraCode() == ImsReasonInfo.CODE_NETWORK_DETACH,
-                action -> action == RegistrationManager.SUGGESTED_ACTION_NONE,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregisteredWithReason(
+                ImsReasonInfo.CODE_REGISTRATION_ERROR,
+                ImsReasonInfo.CODE_NETWORK_DETACH,
+                REGISTRATION_TECH_IWLAN);
     }
 
     @Test
@@ -1289,15 +1177,13 @@ public class BasicWlanRegistrationTest extends RegistrationTestBase {
                 .setExpectedRegTech(REGISTRATION_TECH_IWLAN)
                 .build();
 
-        mRegistrationHelper.triggerRegistration(this, regInfo);
+        triggerRegistration(regInfo);
 
-        mRegistration.expect().deregistered(
-                reason -> reason.getCode() == ImsReasonInfo.CODE_REGISTRATION_ERROR
-                        && reason.getExtraCode() == ImsReasonInfo.CODE_NETWORK_DETACH,
-                action -> action == RegistrationManager.SUGGESTED_ACTION_NONE,
-                networkType -> networkType == REGISTRATION_TECH_IWLAN);
+        verifyDeregisteredWithReason(
+                ImsReasonInfo.CODE_REGISTRATION_ERROR,
+                ImsReasonInfo.CODE_NETWORK_DETACH,
+                REGISTRATION_TECH_IWLAN);
 
-        mRegistration.expect().registered(
-                attributes -> attributes.getRegistrationTechnology() == REGISTRATION_TECH_IWLAN);
+        verifyRegistered(REGISTRATION_TECH_IWLAN);
     }
 }

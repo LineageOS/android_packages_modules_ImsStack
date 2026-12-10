@@ -29,8 +29,10 @@
 #include "TestUtilService.h"
 
 using ::testing::_;
+using ::testing::DoAll;
 using ::testing::Eq;
 using ::testing::Return;
+using ::testing::SetArgReferee;
 
 namespace android
 {
@@ -399,6 +401,83 @@ TEST_F(SubscriberConfigTest, OnIsimLoadedWithZeroHdnAndDomainlessImpus)
     EXPECT_EQ(m_pSubscriberConfig->GetScscfAddress(), AString::ConstNull());
 }
 
+TEST_F(SubscriberConfigTest, ConstructImsiBasedImpuSuccess)
+{
+    AStringArray objEmptyImpu;
+
+    ON_CALL(m_objConfigService.GetMockCarrierConfig(),
+            GetBoolean(
+                    Eq(CarrierConfig::Ims::KEY_SUPPORT_IMSI_BASED_IMPU_WHEN_EF_IMPU_EMPTY_BOOL), _))
+            .WillByDefault(Return(IMS_TRUE));
+
+    MockIIsim& objIsim = m_objPhoneInfoService.GetMockIsim();
+    ON_CALL(objIsim, GetImpu()).WillByDefault(Return(objEmptyImpu));
+
+    MockISubscriberInfo& objSubInfo = m_objPhoneInfoService.GetMockSubscriberInfo();
+    ON_CALL(objSubInfo, GetSubscriberId(_))
+            .WillByDefault(DoAll(SetArgReferee<0>("001010123456789"), Return(IMS_TRUE)));
+    ON_CALL(objSubInfo, GetSimMcc(_))
+            .WillByDefault(DoAll(SetArgReferee<0>("001"), Return(IMS_TRUE)));
+    ON_CALL(objSubInfo, GetSimMnc(_))
+            .WillByDefault(DoAll(SetArgReferee<0>("010"), Return(IMS_TRUE)));
+
+    m_pSubscriberConfig->Init();
+    StartSubscriberConfig();
+    m_piIsimListener->Isim_OnStateChanged(IIsim::STATE_LOADED);
+
+    IImsSubscriberInfo* piSubsInfo = m_pSubscriberConfig->GetSubscriberInfo();
+    ASSERT_NE(piSubsInfo, nullptr);
+    ASSERT_EQ(piSubsInfo->GetPublicUserIds().GetCount(), 1);
+    EXPECT_TRUE(piSubsInfo->GetPublicUserIds().GetElementAt(0).Equals(
+            "sip:001010123456789@ims.mnc010.mcc001.3gppnetwork.org"));
+}
+
+TEST_F(SubscriberConfigTest, NoImsiBasedImpuWhenConfigDisabled)
+{
+    AStringArray objEmptyImpu;
+
+    ON_CALL(m_objConfigService.GetMockCarrierConfig(),
+            GetBoolean(
+                    Eq(CarrierConfig::Ims::KEY_SUPPORT_IMSI_BASED_IMPU_WHEN_EF_IMPU_EMPTY_BOOL), _))
+            .WillByDefault(Return(IMS_FALSE));
+
+    MockIIsim& objIsim = m_objPhoneInfoService.GetMockIsim();
+    ON_CALL(objIsim, GetImpu()).WillByDefault(Return(objEmptyImpu));
+    ON_CALL(objIsim, GetHomeDomainName()).WillByDefault(Return("ims.test.org"));
+
+    m_pSubscriberConfig->Init();
+    StartSubscriberConfig();
+    m_piIsimListener->Isim_OnStateChanged(IIsim::STATE_LOADED);
+
+    IImsSubscriberInfo* piSubsInfo = m_pSubscriberConfig->GetSubscriberInfo();
+    ASSERT_NE(piSubsInfo, nullptr);
+    EXPECT_EQ(piSubsInfo->GetPublicUserIds().GetCount(), 0);
+}
+
+TEST_F(SubscriberConfigTest, NoImsiBasedImpuWhenImpusAlreadyExist)
+{
+    AStringArray objExistingImpus;
+    objExistingImpus.AddElement("sip:existing@domain.com");
+
+    ON_CALL(m_objConfigService.GetMockCarrierConfig(),
+            GetBoolean(
+                    Eq(CarrierConfig::Ims::KEY_SUPPORT_IMSI_BASED_IMPU_WHEN_EF_IMPU_EMPTY_BOOL), _))
+            .WillByDefault(Return(IMS_TRUE));
+
+    MockIIsim& objIsim = m_objPhoneInfoService.GetMockIsim();
+    ON_CALL(objIsim, GetImpu()).WillByDefault(Return(objExistingImpus));
+    ON_CALL(objIsim, GetHomeDomainName()).WillByDefault(Return("ims.test.org"));
+
+    m_pSubscriberConfig->Init();
+    StartSubscriberConfig();
+    m_piIsimListener->Isim_OnStateChanged(IIsim::STATE_LOADED);
+
+    IImsSubscriberInfo* piSubsInfo = m_pSubscriberConfig->GetSubscriberInfo();
+    ASSERT_NE(piSubsInfo, nullptr);
+    ASSERT_EQ(piSubsInfo->GetPublicUserIds().GetCount(), 1);
+    EXPECT_TRUE(piSubsInfo->GetPublicUserIds().GetElementAt(0).Equals("sip:existing@domain.com"));
+}
+
 TEST_F(SubscriberConfigTest, OnIsimRefreshed)
 {
     VerifyIsimInit();
@@ -445,6 +524,33 @@ TEST_F(SubscriberConfigTest, OnIsimNotPresent)
     m_piIsimListener->Isim_OnStateChanged(IIsim::STATE_NOT_PRESENT);
 
     EXPECT_TRUE(m_pSubscriberConfig->IsProvisioningDone());
+}
+
+TEST_F(SubscriberConfigTest, OnIsimIdle)
+{
+    VerifyIsimInit();
+    VerifyIsimReadRecords(1);
+    VerifyStoreSubscriptionAttributes(2);
+    VerifyStoreSubscriberInfo(1);
+    EXPECT_CALL(m_objSubsInfoListener, SubscriberInfo_UpdateImpu(_, _, _, _))
+            .Times(m_objImpu.GetCount() + 1);
+    EXPECT_CALL(m_objDefaultSubsConfigListener, SubscriberConfig_InitCompleted()).Times(1);
+    EXPECT_CALL(m_objIsimProvisioningListener, SubscriberConfig_InitCompleted()).Times(1);
+    EXPECT_CALL(m_objManualProvisioningListener, SubscriberConfig_InitCompleted()).Times(0);
+
+    IMS_BOOL bResult = m_pSubscriberConfig->Init();
+    ASSERT_TRUE(bResult);
+
+    StartSubscriberConfig();
+    m_piIsimListener->Isim_OnStateChanged(IIsim::STATE_LOADED);
+
+    VerifySubscriberInfo();
+    EXPECT_EQ(m_pSubscriberConfig->GetSubscriberCount(), 1);
+
+    m_piIsimListener->Isim_OnStateChanged(IIsim::STATE_IDLE);
+
+    EXPECT_EQ(m_pSubscriberConfig->GetSubscriberCount(), 0);
+    EXPECT_FALSE(m_pSubscriberConfig->IsProvisioningDone());
 }
 
 TEST_F(SubscriberConfigTest, EnableIsim)

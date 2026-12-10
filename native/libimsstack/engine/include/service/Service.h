@@ -93,6 +93,7 @@ public:
             IN const AString& strPhrase = AString::ConstNull(), IN IMS_BOOL bPrivacy = IMS_FALSE);
     virtual IMS_BOOL InitAck(IN ISipClientConnection* piScc);
 
+    void CloseClientInitiatedTcpConnection();
     IMS_BOOL Equals(IN const Service* pService) const;
     IMS_UINT32 EvaluateFilterCriteria(IN const ISipMessage* piSipMsg) const;
     inline const AString& GetServiceId() const { return m_strServiceId; }
@@ -211,18 +212,6 @@ protected:
     inline IRegBinding* GetRegBinding() const { return m_piRegBinding; }
     inline IMS_BOOL IsUserIdProvisioned() const { return m_bProvisionedUserId; }
     void SetGruuOptionTagInMidDialog(IN const ISipDialog* piDialog, IN_OUT ISipMessage*& piSipMsg);
-
-private:
-    void CreateDefaultPublicUserId();
-    inline IMS_UINT32 GetServiceCode() const
-    {
-        AString strServiceCode = m_strAppId + m_strServiceId;
-        return strServiceCode.GetHashCode();
-    }
-    inline IMS_BOOL IsRegBindingOnActive() const
-    {
-        return (IsImsConnected() && (m_piRegBinding != IMS_NULL));
-    }
     // RFC 3325: INVITE/BYE/OPTIONS/SUBSCRIBE/NOTIFY/REFER
     // RFC 5876: all requests except for ACK/CANCEL
     // 3GPP Profile: INVITE/BYE/MESSAGE/PUBLISH/REFER/SUBSCRIBE/OPTIONS
@@ -235,6 +224,18 @@ private:
     }
     IMS_BOOL SetPPreferredIdentityHeader(
             IN IMS_SINT32 nPreferredId, IN_OUT ISipMessage*& piSipMsg) const;
+
+private:
+    void CreateDefaultPublicUserId();
+    inline IMS_UINT32 GetServiceCode() const
+    {
+        AString strServiceCode = m_strAppId + m_strServiceId;
+        return strServiceCode.GetHashCode();
+    }
+    inline IMS_BOOL IsRegBindingOnActive() const
+    {
+        return (IsImsConnected() && (m_piRegBinding != IMS_NULL));
+    }
     void SetRegBinding(IN IRegBinding* piRegBinding);
     void UpdateAuthorizedUserIds();
     void UpdateCallerCapabilityNPreference();

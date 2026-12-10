@@ -15,6 +15,7 @@
  */
 #include <gtest/gtest.h>
 
+#include "AString.h"
 #include "msg/SipContentTypeHeader.h"
 #include "msg/SipMsgBody.h"
 #include "msg/SipUnknownHeader.h"
@@ -25,11 +26,31 @@ namespace android
 
 class SipMsgBodyTest : public ::testing::Test
 {
-public:
 protected:
     virtual void SetUp() override {}
 
     virtual void TearDown() override {}
+
+    AString GenerateNestedMime(SIP_UINT32 nDepth)
+    {
+        AString strMime;
+        for (SIP_UINT32 i = 1; i < nDepth; ++i)
+        {
+            AString strPart;
+            strPart.Sprintf(
+                    "Content-Type: multipart/mixed;boundary=b%02u\r\n\r\n--b%02u\r\n", i, i);
+            strMime.Append(strPart);
+        }
+        // Leaf
+        strMime.Append("Content-Type: text/plain\r\n\r\nLeaf\r\n");
+        for (SIP_UINT32 i = nDepth - 1; i >= 1; --i)
+        {
+            AString strPart;
+            strPart.Sprintf("--b%02u--\r\n", i);
+            strMime.Append(strPart);
+        }
+        return strMime;
+    }
 };
 
 TEST_F(SipMsgBodyTest, EncodeSingleMsgBody)
@@ -41,31 +62,33 @@ TEST_F(SipMsgBodyTest, EncodeSingleMsgBody)
     SIP_CHAR aBuffer[BUFFER_SIZE] = {
             0,
     };
-    SIP_CHAR* pBuff = &(aBuffer[0]);
 
-    EXPECT_EQ(SIP_FALSE, pMessageBody->EncodeSingleMsgBody(&pBuff));
+    SipBuffer objSipBuffer1(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_FALSE, pMessageBody->EncodeSingleMsgBody(objSipBuffer1));
 
     EXPECT_EQ(SIP_FALSE, pMessageBody->SetMsgBuffer(nullptr, 0));
 
     EXPECT_EQ(SIP_TRUE, pMessageBody->SetMsgBuffer("This is single body", 19));
 
-    EXPECT_EQ(SIP_TRUE, pMessageBody->EncodeSingleMsgBody(&pBuff));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer2(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pMessageBody->EncodeSingleMsgBody(objSipBuffer2));
 
-    EXPECT_STREQ("This is single body", &(aBuffer[0]));
+    EXPECT_STREQ("This is single body", objSipBuffer2.GetCharBuffer());
 
     pMessageBody->SipDelete();
 
     pMessageBody = new SipMsgBody();
     ASSERT_TRUE(pMessageBody != nullptr);
-
-    pBuff = &(aBuffer[0]);
-    memset(pBuff, 0, BUFFER_SIZE);
+    memset(aBuffer, 0, BUFFER_SIZE);
 
     EXPECT_EQ(SIP_TRUE, pMessageBody->SetMsgBuffer("", 0));
 
-    EXPECT_EQ(SIP_TRUE, pMessageBody->EncodeSingleMsgBody(&pBuff));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer3(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pMessageBody->EncodeSingleMsgBody(objSipBuffer3));
 
-    EXPECT_STREQ("", &(aBuffer[0]));
+    EXPECT_STREQ("", objSipBuffer3.GetCharBuffer());
 
     pMessageBody->SipDelete();
 }
@@ -98,8 +121,14 @@ TEST_F(SipMsgBodyTest, EncodeMIMEMsgBody)
     SipMsgBody* pEmptyMessageBody = new SipMsgBody();
     ASSERT_TRUE(pEmptyMessageBody != nullptr);
 
+    const SIP_INT32 BUFFER_SIZE = 4096;
+    SIP_CHAR aBuffer[BUFFER_SIZE] = {
+            0,
+    };
+    SipBuffer objSipBuffer1(aBuffer, BUFFER_SIZE);
+
     /* Empty message body, fail */
-    EXPECT_EQ(SIP_FALSE, pEmptyMessageBody->EncodeMIMEMsgBody(nullptr));
+    EXPECT_EQ(SIP_FALSE, pEmptyMessageBody->EncodeMIMEMsgBody(objSipBuffer1));
 
     pEmptyMessageBody->SipDelete();
 
@@ -177,13 +206,9 @@ TEST_F(SipMsgBodyTest, EncodeMIMEMsgBody)
     pMessageLevel1->SipDelete();
     pMsgBobyList->SipDelete();
 
-    const SIP_INT32 BUFFER_SIZE = 4096;
-    SIP_CHAR aBuffer[BUFFER_SIZE] = {
-            0,
-    };
-    SIP_CHAR* pBuff = &(aBuffer[0]);
-
-    EXPECT_EQ(SIP_TRUE, pMessageBodyLevel1->EncodeMIMEMsgBody(&pBuff));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer2(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pMessageBodyLevel1->EncodeMIMEMsgBody(objSipBuffer2));
 
     const SIP_CHAR* pMessage = "--abcxz\r\n\
 Content-Type: application/test;boundary=12345\r\n\
@@ -205,7 +230,7 @@ UnknownHeaderName1: UnknownHeaderValue1\r\n\
 level1 - message body 2\r\n\
 --abcxz--\r\n";
 
-    EXPECT_STREQ(pMessage, &(aBuffer[0]));
+    EXPECT_STREQ(pMessage, objSipBuffer2.GetCharBuffer());
 
     pMessageBodyLevel1->SipDelete();
 }
@@ -219,17 +244,16 @@ TEST_F(SipMsgBodyTest, EncodeBody)
     SIP_CHAR aBuffer[BUFFER_SIZE] = {
             0,
     };
-    SIP_CHAR* pBuff = &(aBuffer[0]);
 
     /* Empty message body, fail */
-    EXPECT_EQ(SIP_FALSE, pMessageBody->EncodeBody(&pBuff));
+    SipBuffer objSipBuffer1(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_FALSE, pMessageBody->EncodeBody(objSipBuffer1));
 
     EXPECT_EQ(SIP_TRUE, pMessageBody->SetMsgBuffer("single body", 11));
+    memset(aBuffer, 0, BUFFER_SIZE);
 
-    pBuff = &(aBuffer[0]);
-    memset(pBuff, 0, BUFFER_SIZE);
-
-    EXPECT_EQ(SIP_TRUE, pMessageBody->EncodeBody(&pBuff));
+    SipBuffer objSipBuffer2(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pMessageBody->EncodeBody(objSipBuffer2));
 
     EXPECT_STREQ("single body", pMessageBody->GetBuffer());
     pMessageBody->SipDelete();
@@ -263,11 +287,10 @@ TEST_F(SipMsgBodyTest, EncodeBody)
     EXPECT_EQ(SIP_TRUE, pMsgBobyList->AddBody(pBody1));
     pBody1->SipDelete();
     pMsgBobyList->SipDelete();
+    memset(aBuffer, 0, BUFFER_SIZE);
 
-    pBuff = &(aBuffer[0]);
-    memset(pBuff, 0, BUFFER_SIZE);
-
-    EXPECT_EQ(SIP_TRUE, pMessageBody->EncodeBody(&pBuff));
+    SipBuffer objSipBuffer3(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pMessageBody->EncodeBody(objSipBuffer3));
 
     const SIP_CHAR* pMsg = "\r\nContent-Type: multipart/mixed;boundary=abcxz\r\n\
 \r\n\
@@ -277,7 +300,7 @@ Content-Type: application/sdp\r\n\
 sdp message body\r\n\
 --abcxz--\r\n";
 
-    EXPECT_STREQ(pMsg, &(aBuffer[0]));
+    EXPECT_STREQ(pMsg, objSipBuffer3.GetCharBuffer());
 
     pMessageBody->SipDelete();
 }
@@ -480,6 +503,26 @@ level1 - message body 2\r\n\
     EXPECT_EQ(SIP_FALSE, pMessageBody->DecodeMIMEMsgBody(pMessage, pMessage + nLen));
 
     pMessageBody->SipDelete();
+}
+
+TEST_F(SipMsgBodyTest, DecodeMIMEMsgBodyWithDeepNesting)
+{
+    for (SIP_UINT32 nDepth = 2; nDepth <= SipMsgBody::MIME_DECODE_MAX_DEPTH + 4; ++nDepth)
+    {
+        AString strMime = GenerateNestedMime(nDepth);
+        SipMsgBody* pMessageBody = new SipMsgBody();
+        ASSERT_TRUE(pMessageBody != nullptr);
+        SIP_INT32 nLen = strMime.GetLength();
+        SIP_BOOL bExpected = (nDepth <= SipMsgBody::MIME_DECODE_MAX_DEPTH) ? SIP_TRUE : SIP_FALSE;
+
+        SIP_BOOL bResult =
+                pMessageBody->DecodeMIMEMsgBody(strMime.GetStr(), strMime.GetStr() + nLen);
+
+        EXPECT_EQ(bExpected, bResult) << "Failed at depth " << nDepth << ", bResult=" << bResult
+                                      << ", bExpected=" << bExpected;
+
+        pMessageBody->SipDelete();
+    }
 }
 
 }  // namespace android

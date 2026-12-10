@@ -42,6 +42,7 @@
 #include "call/termination/DefaultStatusCodeAndReasonCodeSets.h"
 #include "call/termination/EmergencyStartErrorHandler.h"
 #include "call/termination/StartErrorHandler.h"
+#include "com_android_imsstack_flags.h"
 #include "configuration/MtcConfigurationProxy.h"
 #include "configuration/MtcConfigurationResolver.h"
 #include "helper/IMtcAosConnector.h"
@@ -58,6 +59,7 @@ LOCAL const AString REASON_PHRASE_ORIGINATING_USER_NOT_REGISTERED_LOWERCASE =
         "originating user not registered";
 LOCAL const AString REASON_TEXT_MAX_CALL_LIMIT_REACHED_LOWERCASE =
         "simultaneous call limit has already been reached";
+LOCAL const AString REASON_TEXT_VOLTE_BARRED_LOWERCASE = "volte barred";
 
 // clang-format off
 const std::unordered_map<IMS_SINT32, StartErrorHandler::ActionFunc>
@@ -98,6 +100,10 @@ const std::unordered_map<IMS_SINT32, StartErrorHandler::ActionFunc>
             &StartErrorHandler::HandleSilentReinviteToAlternatePcscfOnce},
     {ConfigVoice::START_ERROR_ACTION_SILENT_REINVITE_WITH_AUDIO,
             &StartErrorHandler::HandleSilentReinviteWithAudio},
+    {ConfigVoice::START_ERROR_ACTION_CSFB_IN_ROAMING,
+            &StartErrorHandler::HandleCsfbInRoaming},
+    {ConfigVoice::START_ERROR_ACTION_CSFB_IN_ROAMING_BY_REASON_WITH_VOLTE_BARRED,
+            &StartErrorHandler::HandleCsfbInRoamingByReasonWithVolteBarred},
 };
 // clang-format on
 
@@ -228,8 +234,9 @@ PRIVATE GLOBAL CallReasonInfo StartErrorHandler::GetDefaultCallReasonInfoWithExt
 {
     IMS_SINT32 nReasonCode = GetDefaultReasonCode(objContext, objMessage.GetStatusCode());
 
-    ReasonHeaderValue objReasonResult = objContext.GetMessageUtils().GetPrioritizedReasonHeader(
-            &objMessage, {REASON_SIP_PROTOCOL, REASON_Q850_PROTOCOL, AString::ConstNull()});
+    ReasonHeaderValue objReasonResult =
+            objContext.GetMessageUtils().GetPrioritizedReasonHeader(&objMessage,
+                    {REASON_SIP_PROTOCOL, REASON_Q850_PROTOCOL, AString::ConstNull()}, IMS_TRUE);
 
     AString strExtraMessage =
             CallReasonInfo::FormatExtraMessageFromReason(objReasonResult.strProtocol,
@@ -252,13 +259,15 @@ CallReasonInfo StartErrorHandler::HandleTransactionTimeout() const
                             KEY_REQUIRE_REGISTRATION_AFTER_EPS_FALLBACK_TRIGGER_FOR_SILENT_REDIAL_BOOL))
         {
             m_objContext.GetEpsFallbackTrigger().TriggerEpsFallback(
-                    EpsFallbackReason::NO_NETWORK_RESPONSE_REQUIRING_REG);
+                    EpsFallbackReason::NO_NETWORK_RESPONSE_REQUIRING_REG,
+                    CallReasonInfo(CODE_NETWORK_RESP_TIMEOUT, EXTRA_CODE_METHOD_INVITE));
             return CallReasonInfo(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_BY_EPS_FALLBACK_WITH_REG);
         }
         else
         {
             m_objContext.GetEpsFallbackTrigger().TriggerEpsFallback(
-                    EpsFallbackReason::NO_NETWORK_RESPONSE);
+                    EpsFallbackReason::NO_NETWORK_RESPONSE,
+                    CallReasonInfo(CODE_NETWORK_RESP_TIMEOUT, EXTRA_CODE_METHOD_INVITE));
             return CallReasonInfo(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_BY_EPS_FALLBACK);
         }
     }
@@ -284,11 +293,17 @@ CallReasonInfo StartErrorHandler::HandleTransactionTimeout() const
             }
             ControlAos(ImsAosControl::PCSCF_NEXT_WITH_DISCOVERY);
             break;
-        case ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_CSFB:
+        case ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_CSFB_OR_SILENT_REDIAL_WITH_PCSCF_DISCOVERY:
             if (m_objContext.IsCsfbAvailable())
             {
                 nReason = CODE_LOCAL_CALL_CS_RETRY_REQUIRED;
                 nExtraCode = EXTRA_CODE_CALL_RETRY_SILENT_REDIAL;
+            }
+            else
+            {
+                ControlAos(ImsAosControl::PCSCF_NEXT_WITH_DISCOVERY);
+                nReason = CODE_INTERNAL_REDIAL;
+                nExtraCode = EXTRA_CODE_REDIAL_WITH_NEXT_PCSCF;
             }
             break;
         case ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_INITIAL_REGISTER_AFTER_CSFB_IF_AVAILABLE:
@@ -312,10 +327,17 @@ CallReasonInfo StartErrorHandler::HandleTransactionTimeout() const
             nReason = CODE_INTERNAL_REDIAL;
             nExtraCode = EXTRA_CODE_REDIAL_BY_REQUEST_TIMEOUT;
             break;
-        default:  // ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_SILENT_REDIAL_WITH_INITIAL_REGISTER_PCSCF_DISCOVERY:
+        case ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_SILENT_REDIAL_WITH_PCSCF_DISCOVERY:
             ControlAos(ImsAosControl::PCSCF_NEXT_WITH_DISCOVERY);
             nReason = CODE_INTERNAL_REDIAL;
             nExtraCode = EXTRA_CODE_REDIAL_WITH_NEXT_PCSCF;
+            break;
+        default:  // ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_CSFB:
+            if (m_objContext.IsCsfbAvailable())
+            {
+                nReason = CODE_LOCAL_CALL_CS_RETRY_REQUIRED;
+                nExtraCode = EXTRA_CODE_CALL_RETRY_SILENT_REDIAL;
+            }
             break;
     }
 
@@ -603,13 +625,13 @@ CallReasonInfo StartErrorHandler::HandleBlockCallByTimer(IN const IMessage& objM
 }
 
 PRIVATE
-CallReasonInfo StartErrorHandler::HandleTriggerEpsfb(IN const IMessage& /*objMessage*/) const
+CallReasonInfo StartErrorHandler::HandleTriggerEpsfb(IN const IMessage& objMessage) const
 {
     IMS_TRACE_D("HandleTriggerEpsfb", 0, 0, 0);
     if (m_objContext.GetService().IsNr() && EpsFallbackTrigger::IsEpsFbAvailable(m_objContext))
     {
-        m_objContext.GetEpsFallbackTrigger().TriggerEpsFallback(
-                EpsFallbackReason::FAILURE_RESPONSE);
+        m_objContext.GetEpsFallbackTrigger().TriggerEpsFallback(EpsFallbackReason::FAILURE_RESPONSE,
+                GetDefaultCallReasonInfo(m_objContext, objMessage));
         return CallReasonInfo(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_BY_EPS_FALLBACK);
     }
     return CallReasonInfo(CODE_NONE);
@@ -845,4 +867,45 @@ void StartErrorHandler::SetTimerForImsCallBlocking(IN IMS_SINT32 nRetryAfterInMi
         m_objContext.GetPassiveTimerHolder().AddTimer(
                 IPassiveTimerHolder::Type::CALL_BLOCKED_BY_RETRY_AFTER, nRetryAfterInMillis);
     }
+}
+
+PRIVATE
+CallReasonInfo StartErrorHandler::HandleCsfbInRoaming(IN const IMessage& /*objMessage*/) const
+{
+    IMS_TRACE_D("HandleCsfbInRoaming", 0, 0, 0);
+    if (!com::android::imsstack::flags::mtc_tele2_se_full_csfb())
+    {
+        return CallReasonInfo(CODE_NONE);
+    }
+
+    if (m_objContext.GetService().IsRoaming() && m_objContext.IsCsfbAvailable())
+    {
+        return CallReasonInfo(
+                CODE_LOCAL_CALL_CS_RETRY_REQUIRED, EXTRA_CODE_CALL_RETRY_SILENT_REDIAL);
+    }
+    return CallReasonInfo(CODE_NONE);
+}
+
+PRIVATE
+CallReasonInfo StartErrorHandler::HandleCsfbInRoamingByReasonWithVolteBarred(
+        IN const IMessage& objMessage) const
+{
+    IMS_TRACE_D("HandleCsfbInRoamingByReasonWithVolteBarred", 0, 0, 0);
+    if (!com::android::imsstack::flags::mtc_tele2_se_full_csfb())
+    {
+        return CallReasonInfo(CODE_NONE);
+    }
+
+    if (m_objContext.GetService().IsRoaming())
+    {
+        ReasonHeaderValue objReason =
+                m_objContext.GetMessageUtils().GetCauseAndTextFromReasonHeader(&objMessage);
+        if (objReason.strText.MakeLower().Contains(REASON_TEXT_VOLTE_BARRED_LOWERCASE)
+                && m_objContext.IsCsfbAvailable())
+        {
+            return CallReasonInfo(
+                    CODE_LOCAL_CALL_CS_RETRY_REQUIRED, EXTRA_CODE_CALL_RETRY_SILENT_REDIAL);
+        }
+    }
+    return CallReasonInfo(CODE_NONE);
 }

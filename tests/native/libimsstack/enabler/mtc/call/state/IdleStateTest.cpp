@@ -27,8 +27,11 @@
 #include "MockISession.h"
 #include "MockISipMessage.h"
 #include "MtcDef.h"
+#include "PlatformContext.h"
+#include "SipHeaderName.h"
 #include "SipMethod.h"
 #include "SipStatusCode.h"
+#include "TestPhoneInfoService.h"
 #include "call/IMtcCall.h"
 #include "call/MockEpsFallbackTrigger.h"
 #include "call/MockIMtcCallContext.h"
@@ -62,6 +65,7 @@
 #include <gtest/gtest.h>
 
 using ::testing::_;
+using ::testing::Invoke;
 using ::testing::Ref;
 using ::testing::Return;
 using ::testing::ReturnRef;
@@ -92,6 +96,7 @@ public:
     MockIMtcCallManager objCallManager;
     MockIMtcRadioChecker objMockIMtcRadioChecker;
     MockIMtcBlockChecker* pBlockChecker;
+    IMS_BOOL bSkipDeleteBlockChecker;
     MockEpsFallbackTrigger* pEpsfbTrigger;
     MockIMtcSession objMtcSession;
     MockIMtcUiNotifier objUiNotifier;
@@ -105,6 +110,7 @@ public:
     MockILastComeFirstServedHelper objLastComeFirstServedHelper;
     MockILocationInfo objLocationInfo;
     MtcLocationRefresher* pLocationRefresher;
+    TestPhoneInfoService objPhoneInfoService;
 
     MediaInfo objInputMediaInfo;
     MediaInfo objOutputMediaInfo;
@@ -127,12 +133,15 @@ protected:
                 .WillByDefault(ReturnRef(*pSupplementaryService));
 
         pBlockChecker = new MockIMtcBlockChecker();
+        bSkipDeleteBlockChecker = IMS_FALSE;
 
         pParticipantInfo = new ParticipantInfo(objCallContext);
         ON_CALL(objCallContext, GetParticipantInfo).WillByDefault(ReturnRef(*pParticipantInfo));
 
         pEpsfbTrigger = new MockEpsFallbackTrigger(objCallContext);
 
+        PlatformContext::GetInstance()->SetService(
+                PlatformContext::SERVICE_PHONE_INFO, &objPhoneInfoService);
         ON_CALL(objCallContext, GetDialingPlan).WillByDefault(ReturnRef(objDialingPlan));
         ON_CALL(objCallContext, GetCallInfo).WillByDefault(ReturnRef(objCallInfo));
         ON_CALL(objCallContext, GetService).WillByDefault(ReturnRef(objService));
@@ -142,7 +151,13 @@ protected:
         ON_CALL(objCallContext, GetRadioChecker).WillByDefault(ReturnRef(objMockIMtcRadioChecker));
         ON_CALL(objMockIMtcRadioChecker, Check(_, _, _, _, _, _))
                 .WillByDefault(Return(IMtcRadioChecker::CheckResult::Blocked()));
-        ON_CALL(objCallContext, CreateBlockChecker).WillByDefault(Return(pBlockChecker));
+        ON_CALL(objCallContext, CreateBlockChecker)
+                .WillByDefault(Invoke(
+                        [this](const ImsList<IMtcBlockRule*>&) -> IMtcBlockChecker*
+                        {
+                            bSkipDeleteBlockChecker = IMS_TRUE;
+                            return pBlockChecker;
+                        }));
         ON_CALL(objCallContext, GetSession()).WillByDefault(Return(&objMtcSession));
         ON_CALL(objCallContext, GetUiNotifier).WillByDefault(ReturnRef(objUiNotifier));
         ON_CALL(objCallContext, GetPreconditionManager)
@@ -179,6 +194,11 @@ protected:
         delete pUssiController;
         delete pEpsfbTrigger;
         delete pLocationRefresher;
+        PlatformContext::GetInstance()->SetService(PlatformContext::SERVICE_PHONE_INFO, IMS_NULL);
+        if (!bSkipDeleteBlockChecker)
+        {
+            delete pBlockChecker;
+        }
     }
 
     MtcExtensionSet GetTestExtensionSet(IN const AString& strOptionTag)
@@ -1245,6 +1265,89 @@ TEST_F(IdleStateTest, HandleIncomingReturnsIdleStateIfBlockCheckResultIsPending)
     delete pMessage;
 }
 
+TEST_F(IdleStateTest, HandleIncomingExtractsSipInviteFields)
+{
+    ON_CALL(objCallContext, CreateSession(&objSession)).WillByDefault(Return(&objMtcSession));
+    MockIMessage* pMessage = new MockIMessage();
+    ON_CALL(objSession, GetPreviousRequest(IMessage::SESSION_START))
+            .WillByDefault(Return(pMessage));
+
+    MockISipMessage* pSipMessage = new MockISipMessage();
+    ON_CALL(*pMessage, GetMessage()).WillByDefault(Return(pSipMessage));
+
+    ImsList<AString> lstSessionId;
+    lstSessionId.Append(AString("12345"));
+    ON_CALL(*pSipMessage, GetHeaders(ISipHeader::SESSION_ID, _))
+            .WillByDefault(Return(lstSessionId));
+
+    ImsList<AString> lstPai;
+    lstPai.Append(AString("<tel:+1234567890>"));
+    ON_CALL(*pSipMessage, GetHeaders(ISipHeader::P_ASSERTED_IDENTITY, _))
+            .WillByDefault(Return(lstPai));
+
+    ON_CALL(objMessageUtils, GetHeaders(pMessage, ISipHeader::REQUIRE, _))
+            .WillByDefault(Return(ImsList<AString>()));
+    ON_CALL(*pConfigurationProxy, GetBoolean(ConfigVoice::KEY_REJECT_OFFERLESS_INVITE_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    ON_CALL(*pBlockChecker, Check)
+            .WillByDefault(
+                    Return(IMtcBlockChecker::Result(IMtcBlockChecker::Result::Status::PENDING)));
+
+    MtcExtensionSet objMtcExtensionSet(GetTestExtensionSet(AString("supportedExtension")));
+    ON_CALL(objMtcSession, GetExtensionSet).WillByDefault(ReturnRef(objMtcExtensionSet));
+
+    pIdleState->HandleIncoming(&objSession);
+
+    EXPECT_EQ(AString("Session-ID: 12345\r\nP-Asserted-Identity: <tel:+1234567890>\r\n"),
+            objCallInfo.strAdditionalSipInviteFields);
+
+    delete pSipMessage;
+    delete pMessage;
+}
+
+TEST_F(IdleStateTest, HandleIncomingExtractsSipInviteFieldsWithMultiplePaiAndVerstat)
+{
+    ON_CALL(objCallContext, CreateSession(&objSession)).WillByDefault(Return(&objMtcSession));
+    MockIMessage* pMessage = new MockIMessage();
+    ON_CALL(objSession, GetPreviousRequest(IMessage::SESSION_START))
+            .WillByDefault(Return(pMessage));
+
+    MockISipMessage* pSipMessage = new MockISipMessage();
+    ON_CALL(*pMessage, GetMessage()).WillByDefault(Return(pSipMessage));
+
+    ImsList<AString> lstSessionId;
+    lstSessionId.Append(AString("12345"));
+    ON_CALL(*pSipMessage, GetHeaders(ISipHeader::SESSION_ID, _))
+            .WillByDefault(Return(lstSessionId));
+
+    ImsList<AString> lstPai;
+    lstPai.Append(AString("<sip:123@domain.com>"));
+    lstPai.Append(AString("<tel:+1234567890>;verstat=TN-Validation-Passed"));
+    ON_CALL(*pSipMessage, GetHeaders(ISipHeader::P_ASSERTED_IDENTITY, _))
+            .WillByDefault(Return(lstPai));
+
+    ON_CALL(objMessageUtils, GetHeaders(pMessage, ISipHeader::REQUIRE, _))
+            .WillByDefault(Return(ImsList<AString>()));
+    ON_CALL(*pConfigurationProxy, GetBoolean(ConfigVoice::KEY_REJECT_OFFERLESS_INVITE_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    ON_CALL(*pBlockChecker, Check)
+            .WillByDefault(
+                    Return(IMtcBlockChecker::Result(IMtcBlockChecker::Result::Status::PENDING)));
+
+    MtcExtensionSet objMtcExtensionSet(GetTestExtensionSet(AString("supportedExtension")));
+    ON_CALL(objMtcSession, GetExtensionSet).WillByDefault(ReturnRef(objMtcExtensionSet));
+
+    pIdleState->HandleIncoming(&objSession);
+
+    EXPECT_EQ(AString("Session-ID: 12345\r\n"
+                      "P-Asserted-Identity: <tel:+1234567890>;verstat=TN-Validation-Passed\r\n"
+                      "P-Asserted-Identity: <sip:123@domain.com>\r\n"),
+            objCallInfo.strAdditionalSipInviteFields);
+
+    delete pSipMessage;
+    delete pMessage;
+}
+
 TEST_F(IdleStateTest, HandleIncomingRejectsIfBlockCheckResultIsBlocked)
 {
     objCallInfo.ePeerType = PeerType::MT;
@@ -1511,6 +1614,20 @@ TEST_F(IdleStateTest, OnAttachedRejectsIfSendProvisionalResponseFailed)
     EXPECT_EQ(CallStateName::TERMINATING, pIdleState->OnAttached());
 }
 
+TEST_F(IdleStateTest, OnAttachedDoesNothingIfSessionIsAlreadyTerminatingOrTerminated)
+{
+    ON_CALL(objMtcSession, SendProvisionalResponse(_, _)).WillByDefault(Return(IMS_FAILURE));
+    for (IMS_SINT32 nState : {ISession::STATE_TERMINATING, ISession::STATE_TERMINATED})
+    {
+        ON_CALL(objSession, GetState).WillByDefault(Return(nState));
+        EXPECT_CALL(objMtcSession, SendProvisionalResponse(_, _)).Times(0);
+        EXPECT_CALL(objMtcSession, Reject(_)).Times(0);
+        EXPECT_CALL(objUiNotifier, SendIncomingCallRejected(_)).Times(0);
+
+        EXPECT_EQ(CallStateName::IDLE, pIdleState->OnAttached());
+    }
+}
+
 TEST_F(IdleStateTest, OnAttachedTransitsIncomingState)
 {
     ON_CALL(*pConfigurationProxy, GetBoolean(ConfigVoice::KEY_REQUIRE_PRACK_FOR_ALERT_BOOL))
@@ -1720,6 +1837,62 @@ TEST_F(IdleStateTest, HandleIncomingUssiReturnsIdleStateIfBlockCheckResultIsPend
     delete pMessage;
 }
 
+TEST_F(IdleStateTest, HandleIncomingUssiExtractsSipInviteFields)
+{
+    ON_CALL(objCallContext, CreateSession(&objSession)).WillByDefault(Return(&objMtcSession));
+    MockIMessage* pMessage = new MockIMessage();
+    ON_CALL(objSession, GetPreviousRequest(IMessage::SESSION_START))
+            .WillByDefault(Return(pMessage));
+
+    MockISipMessage* pSipMessage = new MockISipMessage();
+    ON_CALL(*pMessage, GetMessage()).WillByDefault(Return(pSipMessage));
+
+    ImsList<AString> lstSessionId;
+    lstSessionId.Append(AString("12345"));
+    ON_CALL(*pSipMessage, GetHeaders(ISipHeader::SESSION_ID, _))
+            .WillByDefault(Return(lstSessionId));
+
+    ImsList<AString> lstPai;
+    lstPai.Append(AString("<tel:+1234567890>"));
+    ON_CALL(*pSipMessage, GetHeaders(ISipHeader::P_ASSERTED_IDENTITY, _))
+            .WillByDefault(Return(lstPai));
+
+    ON_CALL(*pConfigurationProxy, GetBoolean(ConfigVoice::KEY_REJECT_OFFERLESS_INVITE_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    ON_CALL(*pUssiController, HasValidXmlBodyForNetworkInitiatedUssi(pMessage))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(*pBlockChecker, Check)
+            .WillByDefault(
+                    Return(IMtcBlockChecker::Result(IMtcBlockChecker::Result::Status::PENDING)));
+
+    pIdleState->HandleIncomingUssi(&objSession);
+
+    EXPECT_EQ(AString("Session-ID: 12345\r\nP-Asserted-Identity: <tel:+1234567890>\r\n"),
+            objCallInfo.strAdditionalSipInviteFields);
+
+    delete pSipMessage;
+    delete pMessage;
+}
+
+TEST_F(IdleStateTest, HandleIncomingUssiExtractsSipInviteFieldsWhenMessageIsNull)
+{
+    ON_CALL(objCallContext, CreateSession(&objSession)).WillByDefault(Return(&objMtcSession));
+    ON_CALL(objSession, GetPreviousRequest(IMessage::SESSION_START))
+            .WillByDefault(Return(nullptr));
+
+    ON_CALL(*pConfigurationProxy, GetBoolean(ConfigVoice::KEY_REJECT_OFFERLESS_INVITE_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    ON_CALL(*pUssiController, HasValidXmlBodyForNetworkInitiatedUssi(nullptr))
+            .WillByDefault(Return(IMS_TRUE));
+    ON_CALL(*pBlockChecker, Check)
+            .WillByDefault(
+                    Return(IMtcBlockChecker::Result(IMtcBlockChecker::Result::Status::PENDING)));
+
+    pIdleState->HandleIncomingUssi(&objSession);
+
+    EXPECT_EQ(AString::ConstEmpty(), objCallInfo.strAdditionalSipInviteFields);
+}
+
 TEST_F(IdleStateTest, HandleIncomingUssiRejectsIfBlockCheckResultIsBlocked)
 {
     objCallInfo.ePeerType = PeerType::MT;
@@ -1898,7 +2071,7 @@ TEST_F(IdleStateTest, OnBlockCheckedDoesNotInvokeEpsfbIfNotRequired)
             IMtcBlockChecker::Result::Status::BLOCKED, objReasonInfo);
 
     EXPECT_CALL(objUiNotifier, SendIncomingCallRejected(objReasonInfo));
-    EXPECT_CALL(*pEpsfbTrigger, TriggerEpsFallback(_)).Times(0);
+    EXPECT_CALL(*pEpsfbTrigger, TriggerEpsFallback(_, _)).Times(0);
     EXPECT_EQ(CallStateName::TERMINATING, pIdleState->OnBlockChecked(objBlockResult));
 }
 
@@ -1914,7 +2087,9 @@ TEST_F(IdleStateTest, OnBlockCheckedTriggersEpsfbIfRequired)
             IMtcBlockChecker::Result::Status::BLOCKED, objReasonInfo);
 
     EXPECT_CALL(objUiNotifier, SendStartFailed(_)).Times(0);
-    EXPECT_CALL(*pEpsfbTrigger, TriggerEpsFallback(EpsFallbackReason::RADIO_CHECK_BLOCK));
+    EXPECT_CALL(*pEpsfbTrigger,
+            TriggerEpsFallback(EpsFallbackReason::RADIO_CHECK_BLOCK,
+                    CallReasonInfo(CODE_ACCESS_CLASS_BLOCKED)));
     EXPECT_EQ(CallStateName::IDLE, pIdleState->OnBlockChecked(objBlockResult));
 }
 
@@ -1936,6 +2111,58 @@ TEST_F(IdleStateTest, OnTimerExpiredRejectIncomingCallIfAlertingTimerExpired)
 
     EXPECT_EQ(CallStateName::TERMINATING,
             pIdleState->OnTimerExpired(MtcCallState::TIMER_MT_ALERTING));
+}
+
+TEST_F(IdleStateTest, OnRatChangedTerminatesCallIfTransitionIsNotSupported)
+{
+    MockIMtcSession objSession;
+    ON_CALL(objCallContext, GetSession()).WillByDefault(Return(&objSession));
+    EXPECT_CALL(objSession, Terminate(IMS_TRUE, CallReasonInfo(CODE_LOCAL_NETWORK_NO_SERVICE)));
+    EXPECT_CALL(objUiNotifier, SendTerminated(CallReasonInfo(CODE_LOCAL_NETWORK_NO_SERVICE)));
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), IsImsServiceContinuitySupported(_, _))
+            .WillByDefault(Return(IMS_FALSE));
+
+    const IMS_SINT32 eAnyRat = INetworkWatcher::RADIOTECH_TYPE_UNKNOWN;
+    EXPECT_EQ(CallStateName::TERMINATING, pIdleState->OnRatChanged(eAnyRat, eAnyRat));
+}
+
+TEST_F(IdleStateTest, OnRatChangedDoesNothingIfNoEpsFb)
+{
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), IsImsServiceContinuitySupported(_, _))
+            .WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_CALL(*pEpsfbTrigger, OnEpsFallbackCompleted()).Times(0);
+
+    const IMS_SINT32 eAnyRat = INetworkWatcher::RADIOTECH_TYPE_UNKNOWN;
+    EXPECT_EQ(CallStateName::IDLE, pIdleState->OnRatChanged(eAnyRat, eAnyRat));
+}
+
+TEST_F(IdleStateTest, OnRatChangedDoesNothingIfNotWaitingEpsFb)
+{
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), IsImsServiceContinuitySupported(_, _))
+            .WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_CALL(*pEpsfbTrigger, IsWaitingEpsFallback).WillOnce(Return(IMS_FALSE));
+    EXPECT_CALL(*pEpsfbTrigger, OnEpsFallbackCompleted()).Times(0);
+
+    EXPECT_EQ(CallStateName::IDLE, pIdleState->OnRatChanged(
+            INetworkWatcher::RADIOTECH_TYPE_NR, INetworkWatcher::RADIOTECH_TYPE_LTE));
+}
+
+TEST_F(IdleStateTest, OnRatChangedCompletesEpsFbIfWaitingEpsFb)
+{
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), IsImsServiceContinuitySupported(_, _))
+            .WillByDefault(Return(IMS_TRUE));
+
+    EXPECT_CALL(*pEpsfbTrigger, IsWaitingEpsFallback).WillOnce(Return(IMS_TRUE));
+
+    EXPECT_CALL(*pEpsfbTrigger, OnEpsFallbackCompleted());
+    EXPECT_CALL(*pBlockChecker, Check)
+            .WillOnce(
+                    Return(IMtcBlockChecker::Result(IMtcBlockChecker::Result::Status::PENDING)));
+
+    EXPECT_EQ(CallStateName::IDLE, pIdleState->OnRatChanged(
+            INetworkWatcher::RADIOTECH_TYPE_NR, INetworkWatcher::RADIOTECH_TYPE_LTE_CA));
 }
 
 TEST_F(IdleStateTest, HandleAosConnectedDoesNothingIfNoEpsFallbackOngoing)
@@ -2023,4 +2250,73 @@ TEST_F(IdleStateTest, NonEmergencyCallStartFailsNoDeregistration)
 
     EXPECT_EQ(CallStateName::TERMINATING,
             pIdleState->Start(eCallType, strTarget, objInputMediaInfo, objInputSuppServices));
+}
+
+TEST_F(IdleStateTest, StartWhenServiceIsSuspendedStartsTimerAndStaysInIdleState)
+{
+    CallType eCallType = CallType::VOIP;
+    AString strTarget("some_target");
+
+    ON_CALL(objService, GetStatus).WillByDefault(Return(ServiceStatus::SERVICE_SUSPENDED));
+
+    EXPECT_CALL(
+            objTimerWrapper, Start(MtcCallState::TimerType::TIMER_SERVICE_SUSPENDED_WAIT, 1000));
+
+    EXPECT_EQ(CallStateName::IDLE,
+            pIdleState->Start(eCallType, strTarget, objInputMediaInfo, objInputSuppServices));
+}
+
+TEST_F(IdleStateTest, OnTimerExpiredServiceSuspendedWaitDoesNothingIfNoPendingStartParams)
+{
+    EXPECT_CALL(objUiNotifier, SendStartFailed(_)).Times(0);
+
+    EXPECT_EQ(CallStateName::IDLE,
+            pIdleState->OnTimerExpired(MtcCallState::TimerType::TIMER_SERVICE_SUSPENDED_WAIT));
+}
+
+TEST_F(IdleStateTest, OnTimerExpiredServiceSuspendedWaitFailsCallIfServiceStillNotActive)
+{
+    CallType eCallType = CallType::VOIP;
+    AString strTarget("some_target");
+
+    ON_CALL(objService, GetStatus).WillByDefault(Return(ServiceStatus::SERVICE_SUSPENDED));
+
+    EXPECT_CALL(
+            objTimerWrapper, Start(MtcCallState::TimerType::TIMER_SERVICE_SUSPENDED_WAIT, 1000));
+
+    pIdleState->Start(eCallType, strTarget, objInputMediaInfo, objInputSuppServices);
+
+    EXPECT_CALL(objUiNotifier, SendStartFailed(CallReasonInfo(CODE_LOCAL_NETWORK_NO_SERVICE)));
+
+    EXPECT_EQ(CallStateName::TERMINATING,
+            pIdleState->OnTimerExpired(MtcCallState::TimerType::TIMER_SERVICE_SUSPENDED_WAIT));
+}
+
+TEST_F(IdleStateTest, HandleAosConnectedContinuesStartIfWaitingForSuspendedService)
+{
+    CallType eCallType = CallType::VOIP;
+    AString strTarget("some_target");
+
+    ON_CALL(objService, GetStatus).WillByDefault(Return(ServiceStatus::SERVICE_SUSPENDED));
+
+    EXPECT_CALL(
+            objTimerWrapper, Start(MtcCallState::TimerType::TIMER_SERVICE_SUSPENDED_WAIT, 1000));
+
+    pIdleState->Start(eCallType, strTarget, objInputMediaInfo, objInputSuppServices);
+
+    ON_CALL(objService, GetStatus).WillByDefault(Return(ServiceStatus::SERVICE_ACTIVE));
+    ON_CALL(objCallContext, IsUssi).WillByDefault(Return(IMS_FALSE));
+    ON_CALL(*pBlockChecker, Check)
+            .WillByDefault(
+                    Return(IMtcBlockChecker::Result(IMtcBlockChecker::Result::Status::UNBLOCKED)));
+    ON_CALL(objCallContext, CreateSession()).WillByDefault(Return(&objMtcSession));
+    ON_CALL(objMtcSession, Start).WillByDefault(Return(IMS_SUCCESS));
+
+    ON_CALL(objTimerWrapper, IsActive(MtcCallState::TimerType::TIMER_SERVICE_SUSPENDED_WAIT))
+            .WillByDefault(Return(IMS_TRUE));
+    EXPECT_CALL(objTimerWrapper, Stop(MtcCallState::TimerType::TIMER_SERVICE_SUSPENDED_WAIT));
+    EXPECT_CALL(objTimerWrapper,
+            Start(MtcCallState::TimerType::TIMER_MO_RESPONSE_TIMEOUT_FOR_REASON, _));
+
+    EXPECT_EQ(CallStateName::OUTGOING, pIdleState->OnAosStateChanged(MtcAosState::CONNECTED, 0, 0));
 }

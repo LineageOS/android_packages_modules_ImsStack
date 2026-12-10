@@ -85,10 +85,19 @@ public:
     {
         m_bTxnFlowControlRequired = bFlowControlRequired;
     }
+    inline void SetSocketReusabilityCheckEnabled(IN IMS_BOOL bEnabled)
+    {
+        m_bSocketReusabilityCheckEnabled = bEnabled;
+    }
+    inline IMS_BOOL IsSocketReusabilityCheckEnabled() const
+    {
+        return m_bSocketReusabilityCheckEnabled;
+    }
     void SetTransportTuple(IN const IpAddress& objIp, IN IMS_SINT32 nPortS, IN IMS_SINT32 nPortC,
             IN IMS_SINT32 nPortFc = Sip::PORT_UNSPECIFIED,
             IN IMS_SINT32 nTransportExt = Sip::TRANSPORT_EXT_ANY);
     void StoreResource();
+    void UpdateClientPortIfChanged();
 
     inline virtual IMS_BOOL FormViaHeader(
             IN_OUT ::SipMessage*& /*pSipMsg*/, IN const SipProfile* pProfile = IMS_NULL)
@@ -177,6 +186,8 @@ public:
     // 200 bytes is a buffer for collecting the Record-Route.
     // enum { MSG_THRESHOLD = 1300 };
 
+    static constexpr IMS_SINT32 ZERO_BYTE_SENT_THRESHOLD = 5;
+
 private:
     // Type of transport: client, server
     IMS_SINT32 m_nType;
@@ -190,6 +201,8 @@ private:
     // By using this information, the transport layer can make a decision
     // whether TCP connection SHOULD be created or opened(just refers).
     IMS_BOOL m_bTxnFlowControlRequired;
+    // Indicates whether socket reusability check should be performed.
+    IMS_BOOL m_bSocketReusabilityCheckEnabled;
     // Device's client port number to send an outgoing request
     IMS_SINT32 m_nNearEndPortC;
     SipTransportAddress m_objNearEnd;
@@ -203,6 +216,8 @@ private:
     // Socket for message transmission
     SipSocket* m_pSocket;
     ISipTransportListener* m_piListener;
+    // To track continuous writable events to avoid busy loop for some reasons.
+    IMS_SINT32 m_nZeroByteSentCount;
 };
 
 #endif

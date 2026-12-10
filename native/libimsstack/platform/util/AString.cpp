@@ -229,7 +229,10 @@ static IMS_SINT64 astring_AToLL(IN const IMS_CHAR* pszLL, IN IMS_SINT32 nBase, O
     }
     else if (nNegative)
     {
-        nAcc = (~nAcc) + 1;
+        if (nAcc != static_cast<IMS_ULONG>(IMS_LONG_MIN))
+        {
+            nAcc = (~nAcc) + 1;
+        }
     }
 
     if (ppEndPtr)
@@ -237,7 +240,7 @@ static IMS_SINT64 astring_AToLL(IN const IMS_CHAR* pszLL, IN IMS_SINT32 nBase, O
         *ppEndPtr = (nAny ? p - 1 : pszLL);
     }
 
-    return nAcc;
+    return static_cast<IMS_SINT64>(nAcc);
 }
 
 static IMS_UINT64 astring_AToULL(IN const IMS_CHAR* pszULL, IN IMS_SINT32 nBase, OUT IMS_BOOL* pbOk,
@@ -421,6 +424,10 @@ static AString astring_ULLToA(IN IMS_UINT64 nULL, IN IMS_SINT32 nBase)
 
 static AString astring_LLToA(IN IMS_SINT64 nLL, IN IMS_SINT32 nBase)
 {
+    if (nLL == IMS_LLONG_MIN)
+    {
+        return astring_ULLToA(IMS_LLONG_MAX + 1ULL, nBase);
+    }
     return astring_ULLToA(nLL < 0 ? -nLL : nLL, nBase);
 }
 
@@ -445,7 +452,9 @@ static IMS_SINT32 astring_AllocateMore(IN IMS_SIZE_T nAlloc, IN IMS_SIZE_T nExtr
         }
     }
 
-    return LONG_TO_INT(nNumAlloc - nExtra);
+    IMS_SIZE_T nNewAlloc = nNumAlloc - nExtra;
+
+    return (nNewAlloc > IMS_INT_MAX) ? -1 : LONG_TO_INT(nNewAlloc);
 }
 
 static AString& astring_Insert(
@@ -457,8 +466,19 @@ static AString& astring_Insert(
     }
 
     const IMS_SINT32 nOldLen = pStr->GetLength();
+    IMS_SINT32 nNewSize;
 
-    pStr->Resize(IMS_MAX(nOffset, nOldLen) + nCount);
+    if (__builtin_add_overflow(IMS_MAX(nOffset, nOldLen), nCount, &nNewSize))
+    {
+        return (*pStr);
+    }
+
+    pStr->Resize(nNewSize);
+
+    if (pStr->GetLength() < nNewSize)
+    {
+        return (*pStr);
+    }
 
     IMS_CHAR* pDest = pStr->GetStr();
 
@@ -893,6 +913,11 @@ AString& AString::operator=(IN const AString& other)
                     ((nLen < m_pData->nSize) && (nLen < (m_pData->nAlloc >> 1))))
             {
                 Realloc(nLen);
+
+                if (m_pData->nAlloc < nLen)
+                {
+                    return (*this);
+                }
             }
 
             // include NULL character
@@ -933,6 +958,11 @@ AString& AString::operator=(IN const IMS_CHAR* pszValue)
                 ((nLen < m_pData->nSize) && (nLen < (m_pData->nAlloc >> 1))))
         {
             Realloc(nLen);
+
+            if (m_pData->nAlloc < nLen)
+            {
+                return (*this);
+            }
         }
 
         // include NULL character
@@ -965,6 +995,11 @@ AString& AString::operator=(IN const IMS_WCHAR* pwszValue)
                 ((nLen < m_pData->nSize) && (nLen < (m_pData->nAlloc >> 1))))
         {
             Realloc(nLen);
+
+            if (m_pData->nAlloc < nLen)
+            {
+                return (*this);
+            }
         }
 
         astring_WideCharToChar(pwszValue, nLen, m_pData->pValue, nLen + 1);
@@ -1533,9 +1568,21 @@ IMS_BOOL AString::EqualsIgnoreCase(IN const AString& objStr) const
 PUBLIC
 AString& AString::Append(IN const IMS_CHAR c)
 {
-    if (m_pData->nSize + 1 > m_pData->nAlloc)
+    IMS_SINT32 nNewSize;
+
+    if (__builtin_add_overflow(m_pData->nSize, 1, &nNewSize))
     {
-        Realloc(astring_AllocateMore(m_pData->nSize + 1, sizeof(Data)));
+        return (*this);
+    }
+
+    if (nNewSize > m_pData->nAlloc)
+    {
+        Realloc(astring_AllocateMore(nNewSize, sizeof(Data)));
+
+        if (m_pData->nAlloc < nNewSize)
+        {
+            return (*this);
+        }
     }
 
     m_pData->pValue[m_pData->nSize++] = c;
@@ -1550,15 +1597,56 @@ AString& AString::Append(IN const IMS_CHAR* pszValue)
     if (pszValue != IMS_NULL)
     {
         IMS_SINT32 nLen = IMS_StrLen(pszValue);
+        IMS_SINT32 nNewSize;
 
-        if (m_pData->nSize + nLen > m_pData->nAlloc)
+        if (__builtin_add_overflow(m_pData->nSize, nLen, &nNewSize))
         {
-            Realloc(astring_AllocateMore(m_pData->nSize + nLen, sizeof(Data)));
+            return (*this);
+        }
+
+        if (nNewSize > m_pData->nAlloc)
+        {
+            Realloc(astring_AllocateMore(nNewSize, sizeof(Data)));
+
+            if (m_pData->nAlloc < nNewSize)
+            {
+                return (*this);
+            }
         }
 
         // include NULL character
         IMS_MEM_Memcpy(m_pData->pValue + m_pData->nSize, pszValue, nLen + 1);
-        m_pData->nSize += nLen;
+        m_pData->nSize = nNewSize;
+    }
+
+    return (*this);
+}
+
+PUBLIC
+AString& AString::Append(IN const IMS_CHAR* pszValue, IN IMS_SINT32 nSize)
+{
+    if (pszValue != IMS_NULL && nSize > 0)
+    {
+        IMS_SINT32 nNewSize;
+
+        if (__builtin_add_overflow(m_pData->nSize, nSize, &nNewSize))
+        {
+            return (*this);
+        }
+
+        if (nNewSize > m_pData->nAlloc)
+        {
+            Realloc(astring_AllocateMore(nNewSize, sizeof(Data)));
+
+            if (m_pData->nAlloc < nNewSize)
+            {
+                return (*this);
+            }
+        }
+
+        IMS_MEM_Memcpy(m_pData->pValue + m_pData->nSize, pszValue, nSize);
+        m_pData->nSize = nNewSize;
+        m_pData->pValue[m_pData->nSize] = '\0';
     }
 
     return (*this);
@@ -1573,14 +1661,26 @@ AString& AString::Append(IN const AString& objStr)
     }
     else if (objStr.m_pData != &SHARED_NULL)
     {
-        if (m_pData->nSize + objStr.m_pData->nSize > m_pData->nAlloc)
+        IMS_SINT32 nNewSize;
+
+        if (__builtin_add_overflow(m_pData->nSize, objStr.m_pData->nSize, &nNewSize))
         {
-            Realloc(astring_AllocateMore(m_pData->nSize + objStr.m_pData->nSize, sizeof(Data)));
+            return (*this);
+        }
+
+        if (nNewSize > m_pData->nAlloc)
+        {
+            Realloc(astring_AllocateMore(nNewSize, sizeof(Data)));
+
+            if (m_pData->nAlloc < nNewSize)
+            {
+                return (*this);
+            }
         }
 
         IMS_MEM_Memcpy(
                 m_pData->pValue + m_pData->nSize, objStr.m_pData->pValue, objStr.m_pData->nSize);
-        m_pData->nSize += objStr.m_pData->nSize;
+        m_pData->nSize = nNewSize;
         m_pData->pValue[m_pData->nSize] = '\0';
     }
 
@@ -1643,9 +1743,21 @@ AString& AString::Insert(IN IMS_SINT32 i, IN const AString& objStr)
 PUBLIC
 AString& AString::Prepend(IN const IMS_CHAR c)
 {
-    if (m_pData->nSize + 1 > m_pData->nAlloc)
+    IMS_SINT32 nNewSize;
+
+    if (__builtin_add_overflow(m_pData->nSize, 1, &nNewSize))
     {
-        Realloc(astring_AllocateMore(m_pData->nSize + 1, sizeof(Data)));
+        return (*this);
+    }
+
+    if (nNewSize > m_pData->nAlloc)
+    {
+        Realloc(astring_AllocateMore(nNewSize, sizeof(Data)));
+
+        if (m_pData->nAlloc < nNewSize)
+        {
+            return (*this);
+        }
     }
 
     IMS_MEM_Memmove(m_pData->pValue + 1, m_pData->pValue, m_pData->nSize);
@@ -1662,15 +1774,26 @@ AString& AString::Prepend(IN const IMS_CHAR* pszValue)
     if (pszValue != IMS_NULL)
     {
         IMS_SINT32 nLen = IMS_StrLen(pszValue);
+        IMS_SINT32 nNewSize;
 
-        if (m_pData->nSize + nLen > m_pData->nAlloc)
+        if (__builtin_add_overflow(m_pData->nSize, nLen, &nNewSize))
         {
-            Realloc(astring_AllocateMore(m_pData->nSize + nLen, sizeof(Data)));
+            return (*this);
+        }
+
+        if (nNewSize > m_pData->nAlloc)
+        {
+            Realloc(astring_AllocateMore(nNewSize, sizeof(Data)));
+
+            if (m_pData->nAlloc < nNewSize)
+            {
+                return (*this);
+            }
         }
 
         IMS_MEM_Memmove(m_pData->pValue + nLen, m_pData->pValue, m_pData->nSize);
         IMS_MEM_Memcpy(m_pData->pValue, pszValue, nLen);
-        m_pData->nSize += nLen;
+        m_pData->nSize = nNewSize;
         m_pData->pValue[m_pData->nSize] = '\0';
     }
 
@@ -1870,7 +1993,12 @@ AString& AString::Replace(IN const AString& strOld, IN const AString& strNew)
                 break;
             }
 
-            IMS_SINT32 nAdjustSize = nNumOfMatch * (nNewSize - nOldSize);
+            IMS_SINT32 nAdjustSize;
+
+            if (__builtin_mul_overflow(nNumOfMatch, (nNewSize - nOldSize), &nAdjustSize))
+            {
+                return (*this);
+            }
 
             if (nIndex != NPOS)
             {
@@ -1878,7 +2006,13 @@ AString& AString::Replace(IN const AString& strOld, IN const AString& strNew)
             }
 
             // Calculate a new size of data
-            IMS_SINT32 nNewDataSize = nDataSize + nAdjustSize;
+            IMS_SINT32 nNewDataSize;
+
+            if (__builtin_add_overflow(nDataSize, nAdjustSize, &nNewDataSize))
+            {
+                return (*this);
+            }
+
             // Store the end of the original data
             IMS_SINT32 nMoveEnd = nDataSize;
 
@@ -2586,6 +2720,33 @@ IMS_UINT64 AString::ToUInt64(OUT IMS_BOOL* pbOk /*= IMS_NULL*/, IN IMS_SINT32 nB
 PUBLIC
 AString AString::ToBase64() const
 {
+    if (m_pData == &SHARED_NULL)
+    {
+        return AString::ConstNull();
+    }
+
+    IMS_SINT32 nTempSize;
+
+    if (__builtin_mul_overflow(m_pData->nSize, 4, &nTempSize))
+    {
+        return AString::ConstNull();
+    }
+
+    IMS_SINT32 nTargetSize;
+
+    if (__builtin_add_overflow(nTempSize / 3, 3, &nTargetSize))
+    {
+        return AString::ConstNull();
+    }
+
+    AString strTmp;
+    strTmp.Resize(nTargetSize);
+
+    if (strTmp.GetCapacity() < nTargetSize)
+    {
+        return AString::ConstNull();
+    }
+
     const IMS_CHAR acAlphabet[] = "ABCDEFGH"
                                   "IJKLMNOP"
                                   "QRSTUVWX"
@@ -2596,10 +2757,6 @@ AString AString::ToBase64() const
                                   "456789+/";
     const IMS_CHAR cPad = '=';
     IMS_SINT32 nPadLen = 0;
-    AString strTmp;
-
-    strTmp.Resize(((m_pData->nSize * 4) / 3) + 3);
-
     IMS_SINT32 i = 0;
     IMS_CHAR* pOut = strTmp.GetStr();
 
@@ -2698,8 +2855,15 @@ AString AString::ToUtf8() const
     }
     else
     {
+        IMS_SINT32 nNewSize;
+
+        if (__builtin_mul_overflow(m_pData->nSize, 2, &nNewSize))
+        {
+            return AString::ConstNull();
+        }
+
         IMS_CHAR cOut[3];
-        AString strUtf8(m_pData->nSize * 2);
+        AString strUtf8(nNewSize);
 
         for (IMS_SINT32 i = 0; i < m_pData->nSize; ++i)
         {
@@ -3378,12 +3542,25 @@ PUBLIC GLOBAL IMS_SINT32 AString::CompareIgnoreCase(
 
 PUBLIC GLOBAL AString AString::FromBase64(IN const AString& strBase64)
 {
-    IMS_UINT32 nBuf = 0;
-    IMS_SINT32 nBits = 0;
+    IMS_SINT32 nTempSize;
+
+    if (__builtin_mul_overflow(strBase64.GetLength(), 3, &nTempSize))
+    {
+        return AString::ConstNull();
+    }
+
+    IMS_SINT32 nTargetSize = nTempSize / 4;
     AString strTmp;
 
-    strTmp.Resize((strBase64.GetLength() * 3) / 4);
+    strTmp.Resize(nTargetSize);
 
+    if (strTmp.GetCapacity() < nTargetSize)
+    {
+        return AString::ConstNull();
+    }
+
+    IMS_UINT32 nBuf = 0;
+    IMS_SINT32 nBits = 0;
     IMS_SINT32 nOffset = 0;
 
     for (IMS_SINT32 i = 0; i < strBase64.GetLength(); ++i)
@@ -3500,6 +3677,12 @@ void AString::Clear()
 PRIVATE
 void AString::Realloc(IN IMS_SINT32 nAlloc)
 {
+    if (nAlloc < 0)
+    {
+        // Overflow: do not alloc/realloc if the size is provided as a minus value.
+        return;
+    }
+
     Data* pNewData;
 
     if ((m_pData == &SHARED_NULL) || (m_pData == &SHARED_EMPTY) ||
@@ -3545,9 +3728,21 @@ WCharPtr::WCharPtr(IN const AString& str) :
 {
     m_nSize = astring_CharToWideChar(str.GetStr(), str.GetLength(), m_pwszData, 0);
 
-    m_pwszData = static_cast<IMS_WCHAR*>(IMS_MEM_Malloc((m_nSize + 1) * sizeof(IMS_WCHAR)));
+    IMS_SINT32 nAllocSize = GetAllocSize();
 
-    astring_CharToWideChar(str.GetStr(), str.GetLength(), m_pwszData, m_nSize + 1);
+    if (nAllocSize == 0)
+    {
+        // Overflow fallback: allocate empty wide string
+        SetEmptyValue();
+        return;
+    }
+
+    m_pwszData = static_cast<IMS_WCHAR*>(IMS_MEM_Malloc(nAllocSize));
+
+    if (m_pwszData != IMS_NULL)
+    {
+        astring_CharToWideChar(str.GetStr(), str.GetLength(), m_pwszData, m_nSize + 1);
+    }
 }
 
 PUBLIC
@@ -3556,7 +3751,16 @@ WCharPtr::WCharPtr(IN const WCharPtr& other) :
         m_nSize(other.m_nSize),
         m_pwszData(IMS_NULL)
 {
-    m_pwszData = static_cast<IMS_WCHAR*>(IMS_MEM_Malloc((m_nSize + 1) * sizeof(IMS_WCHAR)));
+    IMS_SINT32 nAllocSize = GetAllocSize();
+
+    if (nAllocSize == 0)
+    {
+        // Overflow fallback: allocate empty wide string
+        SetEmptyValue();
+        return;
+    }
+
+    m_pwszData = static_cast<IMS_WCHAR*>(IMS_MEM_Malloc(nAllocSize));
     IMS_UcStrCpy(m_pwszData, m_nSize, other.m_pwszData);
 }
 
@@ -3578,9 +3782,45 @@ WCharPtr& WCharPtr::operator=(IN const WCharPtr& other)
             IMS_MEM_Free(m_pwszData);
         }
 
-        m_pwszData = static_cast<IMS_WCHAR*>(IMS_MEM_Malloc((m_nSize + 1) * sizeof(IMS_WCHAR)));
+        IMS_SINT32 nAllocSize = GetAllocSize();
+
+        if (nAllocSize == 0)
+        {
+            // Overflow fallback: allocate empty wide string
+            SetEmptyValue();
+            return (*this);
+        }
+
+        m_pwszData = static_cast<IMS_WCHAR*>(IMS_MEM_Malloc(nAllocSize));
         IMS_UcStrCpy(m_pwszData, m_nSize, other.m_pwszData);
     }
 
     return (*this);
+}
+
+PRIVATE
+IMS_SINT32 WCharPtr::GetAllocSize() const
+{
+    IMS_SINT32 nNumChars;
+    IMS_SINT32 nAllocSize;
+
+    if (__builtin_add_overflow(m_nSize, 1, &nNumChars) ||
+            __builtin_mul_overflow(nNumChars, sizeof(IMS_WCHAR), &nAllocSize))
+    {
+        return 0;
+    }
+
+    return nAllocSize;
+}
+
+PRIVATE
+void WCharPtr::SetEmptyValue()
+{
+    m_nSize = 0;
+    m_pwszData = static_cast<IMS_WCHAR*>(IMS_MEM_Malloc(sizeof(IMS_WCHAR)));
+
+    if (m_pwszData != IMS_NULL)
+    {
+        *m_pwszData = 0;
+    }
 }

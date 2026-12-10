@@ -51,6 +51,7 @@ import androidx.annotation.Nullable;
 
 import com.android.imsstack.ServiceLoader;
 import com.android.imsstack.base.AppContext;
+import com.android.imsstack.base.ImsMediaManagerProxy;
 import com.android.imsstack.base.ImsPrivateProperties;
 import com.android.imsstack.base.MSimUtils;
 import com.android.imsstack.base.TelephonyManagerProxy;
@@ -137,7 +138,7 @@ public class ImsStackTestBase {
     private final SingleLatch mEventLatch = new SingleLatch("ImsStackTestBase");
     private TestValueInitializer mTestValueInitializer = this::initTestValues;
     private boolean mEnablerStoppable = true;
-    private ImsMediaManager mImsMediaManager;
+    private ImsMediaManagerProxy mImsMediaManager;
 
     /**
      * A constant, immutable {@link ApnSetting} configured for IMS (IPv6) over cellular.
@@ -339,8 +340,9 @@ public class ImsStackTestBase {
     public void tearDownBase(int slotId) {
         clearImsStackState(slotId);
         if (mImsMediaManager != null) {
-            mImsMediaManager.release();
+            ImsMediaManagerProxy manager = mImsMediaManager;
             mImsMediaManager = null;
+            manager.release();
         }
     }
 
@@ -635,25 +637,30 @@ public class ImsStackTestBase {
 
     private void setUpImsMedia() {
         if (mImsMediaManager == null) {
-            mImsMediaManager = new ImsMediaManager(AppContext.getInstance(),
-                Executors.newSingleThreadExecutor(), new ImsMediaManager.OnConnectedCallback() {
-                @Override
-                public void onConnected() {
-                    logi(this, "ImsMedia - connected");
-                    if (mImsMediaManager != null) {
-                        mImsMediaManager.setTestMode(DEFAULT_TEST_MODE);
-                        logi(this, "ImsMedia - setTestMode - " + DEFAULT_TEST_MODE);
-                    }
-                }
+            mImsMediaManager = AppContext.getInstance()
+                    .getSystemServiceProxy(ImsMediaManagerProxy.class);
+            mImsMediaManager.initialize(AppContext.getInstance(),
+                    Executors.newSingleThreadExecutor(),
+                    new ImsMediaManager.OnConnectedCallback() {
+                        @Override
+                        public void onConnected() {
+                            logi(this, "ImsMedia - connected");
+                            ImsMediaManagerProxy manager = mImsMediaManager;
+                            if (manager != null) {
+                                manager.setTestMode(DEFAULT_TEST_MODE);
+                                logi(this, "ImsMedia - setTestMode - " + DEFAULT_TEST_MODE);
+                            }
+                        }
 
-                @Override
-                public void onDisconnected() {
-                    logi(this, "ImsMedia - disconnected");
-                    if (mImsMediaManager != null) {
-                        mImsMediaManager.setTestMode(0);
-                    }
-                }
-                });
+                        @Override
+                        public void onDisconnected() {
+                            logi(this, "ImsMedia - disconnected");
+                            ImsMediaManagerProxy manager = mImsMediaManager;
+                            if (manager != null) {
+                                manager.setTestMode(0);
+                            }
+                        }
+                    });
         }
     }
 

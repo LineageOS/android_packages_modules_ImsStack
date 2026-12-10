@@ -51,6 +51,7 @@ android_library {
         "androidx.appcompat_appcompat",
         "ImsMediaFramework",
         "imsstack_flags_java_lib",
+        "imsstack-framework",
         "imsstack-prebuilt",
         "libphonenumber",
     ] + select(soong_config_variable("imsstack_namespace", "use_carrier_config_ext"), {
@@ -59,7 +60,6 @@ android_library {
     }),
     libs: [
         "framework-annotations-lib",
-        "ims-common",
         "telephony-common",
     ],
     errorprone: {

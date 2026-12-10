@@ -23,13 +23,16 @@
 #include "MediaDef.h"
 #include "MockIMessage.h"
 #include "MockIMtcService.h"
+#include "MockIPhoneInfoLocation.h"
 #include "MockISession.h"
 #include "MockISipClientConnection.h"
 #include "MockISipMessage.h"
 #include "MockISipServerConnection.h"
 #include "MtcDef.h"
+#include "PlatformContext.h"
 #include "SipMethod.h"
 #include "SipStatusCode.h"
+#include "TestPhoneInfoService.h"
 #include "aos/ImsAosReason.h"
 #include "call/IMtcCall.h"
 #include "call/MockEpsFallbackTrigger.h"
@@ -53,6 +56,7 @@
 #include "emergency/MockCurrentLocationDiscoveryController.h"
 #include "helper/ISrvccStateListener.h"
 #include "helper/MockMtcTimerWrapper.h"
+#include "helper/MtcLocationRefresher.h"
 #include "helper/MtcSupplementaryService.h"
 #include "media/MockIMtcMediaManager.h"
 #include "precondition/MockIMtcPreconditionManager.h"
@@ -104,6 +108,9 @@ public:
     UpdatingInfo* pUpdatingInfo;
     MediaInfo objMediaInfo;
     CallInfo objCallInfo;
+    TestPhoneInfoService objPhoneInfoService;
+    MockILocationInfo objLocationInfo;
+    MtcLocationRefresher* pLocationRefresher;
     MtcSupplementaryService* pSupplementaryService;
     MockIMtcCallManager objMockIMtcCallManager;
     MockUssiController* pMockUssiController;
@@ -112,6 +119,9 @@ public:
 protected:
     virtual void SetUp() override
     {
+        PlatformContext::GetInstance()->SetService(
+                PlatformContext::SERVICE_PHONE_INFO, &objPhoneInfoService);
+
         ON_CALL(objMockCallContext, GetService).WillByDefault(ReturnRef(objService));
         ON_CALL(objMockCallContext, GetMediaManager).WillByDefault(ReturnRef(objMockMediaManager));
         ON_CALL(objMockMediaManager, GetMediaInfo(Ref(objMockISession)))
@@ -126,6 +136,10 @@ protected:
         pConfigurationProxy = new MockMtcConfigurationProxy();
         ON_CALL(objMockCallContext, GetConfigurationProxy)
                 .WillByDefault(ReturnRef(*pConfigurationProxy));
+
+        pLocationRefresher = new MtcLocationRefresher(objLocationInfo);
+        ON_CALL(objMockCallContext, GetLocationRefresher)
+                .WillByDefault(ReturnRef(*pLocationRefresher));
 
         pUpdatingInfo = new UpdatingInfo(objMockCallContext);
         ON_CALL(objMockCallContext, GetUpdatingInfo).WillByDefault(ReturnRef(*pUpdatingInfo));
@@ -161,11 +175,14 @@ protected:
     virtual void TearDown() override
     {
         delete pConfigurationProxy;
+        delete pLocationRefresher;
         delete pUpdatingInfo;
         delete pEstablishedState;
         delete pSupplementaryService;
         delete pMockUssiController;
         delete pEpsFbTrigger;
+
+        PlatformContext::GetInstance()->SetService(PlatformContext::SERVICE_PHONE_INFO, IMS_NULL);
     }
 
     MtcExtensionSet GetTestExtensionSet(IN const AString& strOptionTag1,
@@ -320,7 +337,9 @@ TEST_F(EstablishedStateTest, RefreshNotifyCompletedRunsPendingOperationAsynchron
 
 TEST_F(EstablishedStateTest, OnReceivingMediaDataFailedWithAudioTerminatesCall)
 {
-    EXPECT_CALL(objService, IsWlanIpCanType).WillOnce(Return(IMS_TRUE)).WillOnce(Return(IMS_FALSE));
+    ON_CALL(*pConfigurationProxy,
+            GetInt(ConfigWfc::KEY_POLICY_FOR_OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_INT))
+            .WillByDefault(Return(ConfigWfc::OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_NEVER));
     EXPECT_CALL(objMockMtcSession,
             Terminate(IMS_TRUE, IsEqualCallReason(CallReasonInfo(CODE_MEDIA_NO_DATA))))
             .Times(2);
@@ -334,12 +353,37 @@ TEST_F(EstablishedStateTest, OnReceivingMediaDataFailedWithAudioTerminatesCall)
             pEstablishedState->OnReceivingMediaDataFailed(MEDIATYPE_AUDIO, MEDIA_PROTOCOL_RTP));
 }
 
-TEST_F(EstablishedStateTest, OnReceivingMediaDataFailedWithAudioOverridesReasonHeader)
+TEST_F(EstablishedStateTest, OnReceivingMediaDataFailedWithAudioOverridesReasonHeaderOnWlan)
 {
     ON_CALL(*pConfigurationProxy,
-            GetBoolean(ConfigWfc::KEY_OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_BOOL))
-            .WillByDefault(Return(IMS_TRUE));
+            GetInt(ConfigWfc::KEY_POLICY_FOR_OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_INT))
+            .WillByDefault(Return(ConfigWfc::OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_ON_WLAN));
 
+    EXPECT_CALL(objService, IsWlanIpCanType).WillOnce(Return(IMS_TRUE)).WillOnce(Return(IMS_FALSE));
+    EXPECT_CALL(objMockMtcSession,
+            Terminate(IMS_TRUE, IsEqualCallReason(CallReasonInfo(CODE_WIFI_LOST))));
+    EXPECT_CALL(objMockMtcSession,
+            Terminate(IMS_TRUE, IsEqualCallReason(CallReasonInfo(CODE_MEDIA_NO_DATA))));
+    EXPECT_CALL(objUiNotifier, SendTerminated(IsEqualCallReason(CallReasonInfo(CODE_WIFI_LOST))));
+    EXPECT_CALL(
+            objUiNotifier, SendTerminated(IsEqualCallReason(CallReasonInfo(CODE_MEDIA_NO_DATA))));
+
+    EXPECT_EQ(CallStateName::TERMINATING,
+            pEstablishedState->OnReceivingMediaDataFailed(MEDIATYPE_AUDIO, MEDIA_PROTOCOL_RTP));
+    EXPECT_EQ(CallStateName::TERMINATING,
+            pEstablishedState->OnReceivingMediaDataFailed(MEDIATYPE_AUDIO, MEDIA_PROTOCOL_RTP));
+}
+
+TEST_F(EstablishedStateTest,
+        OnReceivingMediaDataFailedWithAudioOverridesReasonHeaderIfWifiDisconnected)
+{
+    ON_CALL(*pConfigurationProxy,
+            GetInt(ConfigWfc::KEY_POLICY_FOR_OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_INT))
+            .WillByDefault(Return(
+                    ConfigWfc::OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_WHEN_WIFI_DISCONNECTED));
+
+    ON_CALL(objPhoneInfoService.GetMockWifiWatcher(), GetState())
+            .WillByDefault(Return(IWifiWatcher::STATE_DISCONNECTED));
     EXPECT_CALL(objService, IsWlanIpCanType).WillOnce(Return(IMS_TRUE)).WillOnce(Return(IMS_FALSE));
     EXPECT_CALL(objMockMtcSession,
             Terminate(IMS_TRUE, IsEqualCallReason(CallReasonInfo(CODE_WIFI_LOST))));
@@ -1034,6 +1078,7 @@ TEST_F(EstablishedStateTest,
     EXPECT_EQ(CallStateName::TERMINATING,
             pEstablishedState->OnAosStateChanged(
                     MtcAosState::DISCONNECTED, ImsAosReason::REG_TERMINATING, 0));
+    delete pEpsFbTrigger;
 }
 
 TEST_F(EstablishedStateTest,

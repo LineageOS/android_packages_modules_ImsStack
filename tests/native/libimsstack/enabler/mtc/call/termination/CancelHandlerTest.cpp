@@ -56,6 +56,9 @@ protected:
         ON_CALL(objMessage, GetMessage).WillByDefault(Return(&objSipMessage));
         pConfigurationProxy = new MockMtcConfigurationProxy();
         ON_CALL(objContext, GetConfigurationProxy).WillByDefault(ReturnRef(*pConfigurationProxy));
+        ON_CALL(*pConfigurationProxy,
+                GetBoolean(ConfigVoice::KEY_USE_CAUSE_CODE_TO_DETERMINE_CANCEL_REASON_BOOL))
+                .WillByDefault(Return(IMS_TRUE));
     }
 
     virtual void TearDown() override { delete pConfigurationProxy; }
@@ -67,7 +70,7 @@ protected:
         objResult.strProtocol = strProtocol;
         objResult.nCause = nCause;
         objResult.strText = strText;
-        ON_CALL(objMessageUtils, GetPrioritizedReasonHeader(&objMessage, _))
+        ON_CALL(objMessageUtils, GetPrioritizedReasonHeader(&objMessage, _, _))
                 .WillByDefault(Return(objResult));
     }
 };
@@ -226,6 +229,14 @@ TEST_F(CancelHandlerTest, GetCodeFromReason_SipProtocolCause200_ReturnsAnsweredE
     EXPECT_EQ(CallReasonInfo(CODE_ANSWERED_ELSEWHERE), objHandler.Handle(objMessage));
 }
 
+TEST_F(CancelHandlerTest,
+        GetCodeFromReason_SipProtocolCause200CallRejectedByUser_ReturnsTerminatedByRemote)
+{
+    SetUpPrioritizedReasonHeader(REASON_SIP_PROTOCOL, 200, " Call Rejected By User ");
+
+    EXPECT_EQ(CallReasonInfo(CODE_USER_TERMINATED_BY_REMOTE), objHandler.Handle(objMessage));
+}
+
 TEST_F(CancelHandlerTest, GetCodeFromReason_SipProtocolCause600_ReturnsRejectedElsewhere)
 {
     SetUpPrioritizedReasonHeader(REASON_SIP_PROTOCOL, 600, "any text");
@@ -240,11 +251,43 @@ TEST_F(CancelHandlerTest, GetCodeFromReason_SipProtocolCause603_ReturnsRejectedE
     EXPECT_EQ(CallReasonInfo(CODE_REJECTED_ELSEWHERE), objHandler.Handle(objMessage));
 }
 
+TEST_F(CancelHandlerTest, GetCodeFromReason_SipProtocolCause603BusyHere_ReturnsTerminatedByRemote)
+{
+    SetUpPrioritizedReasonHeader(REASON_SIP_PROTOCOL, 603, " Busy Here ");
+
+    EXPECT_EQ(CallReasonInfo(CODE_USER_TERMINATED_BY_REMOTE), objHandler.Handle(objMessage));
+}
+
 TEST_F(CancelHandlerTest, GetCodeFromReason_SipProtocolNoMatch_ReturnsTerminatedByRemote)
 {
     SetUpPrioritizedReasonHeader(REASON_SIP_PROTOCOL, 999, "any text");
 
     EXPECT_EQ(CallReasonInfo(CODE_USER_TERMINATED_BY_REMOTE), objHandler.Handle(objMessage));
+}
+
+TEST_F(CancelHandlerTest, GetCodeFromReason_SipProtocolCause503_ReturnsServiceUnavailable)
+{
+    SetUpPrioritizedReasonHeader(REASON_SIP_PROTOCOL, 503, "any text");
+
+    EXPECT_EQ(CallReasonInfo(CODE_SIP_SERVICE_UNAVAILABLE, 503), objHandler.Handle(objMessage));
+}
+
+TEST_F(CancelHandlerTest, GetCodeFromReason_SipProtocolCause480_ReturnsTemporarilyUnavailable)
+{
+    SetUpPrioritizedReasonHeader(REASON_SIP_PROTOCOL, 480, "any text");
+
+    EXPECT_EQ(CallReasonInfo(CODE_SIP_TEMPRARILY_UNAVAILABLE, 480), objHandler.Handle(objMessage));
+}
+
+TEST_F(CancelHandlerTest, HandleMessageWithSip503ReasonHeaderEnrichedWhenConfigEnabled)
+{
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_ENRICH_CALLREASONINFO_WITH_REASON_HEADER_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+    SetUpPrioritizedReasonHeader(REASON_SIP_PROTOCOL, 503, "\"Service Unavailable (1:223)\"");
+
+    EXPECT_EQ(CallReasonInfo(CODE_SIP_SERVICE_UNAVAILABLE, 503, "Service Unavailable (1:223)"),
+            objHandler.Handle(objMessage));
 }
 
 TEST_F(CancelHandlerTest, HandleMessageWithBusySubstringReturnsRejectedElsewhere)
@@ -263,4 +306,68 @@ TEST_F(CancelHandlerTest, HandleMessageWithCompletedSubstringReturnsAnsweredElse
 
     // Expect the call to be classified as answered elsewhere.
     EXPECT_EQ(CallReasonInfo(CODE_ANSWERED_ELSEWHERE), objHandler.Handle(objMessage));
+}
+
+TEST_F(CancelHandlerTest, GetCodeFromReasonReturnsTerminatedByRemoteForCauseCode200IfConfigDisabled)
+{
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_USE_CAUSE_CODE_TO_DETERMINE_CANCEL_REASON_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    SetUpPrioritizedReasonHeader(REASON_SIP_PROTOCOL, 200, "any text");
+
+    EXPECT_EQ(CallReasonInfo(CODE_USER_TERMINATED_BY_REMOTE), objHandler.Handle(objMessage));
+}
+
+TEST_F(CancelHandlerTest, GetCodeFromReasonReturnsTerminatedByRemoteForCauseCode600IfConfigDisabled)
+{
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_USE_CAUSE_CODE_TO_DETERMINE_CANCEL_REASON_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    SetUpPrioritizedReasonHeader(REASON_SIP_PROTOCOL, 600, "any text");
+
+    EXPECT_EQ(CallReasonInfo(CODE_USER_TERMINATED_BY_REMOTE), objHandler.Handle(objMessage));
+}
+
+TEST_F(CancelHandlerTest,
+        GetCodeFromReasonReturnsTerminatedByRemoteForCauseCause603IfConfigDisabled)
+{
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_USE_CAUSE_CODE_TO_DETERMINE_CANCEL_REASON_BOOL))
+            .WillByDefault(Return(IMS_FALSE));
+    SetUpPrioritizedReasonHeader(REASON_SIP_PROTOCOL, 603, "any text");
+
+    EXPECT_EQ(CallReasonInfo(CODE_USER_TERMINATED_BY_REMOTE), objHandler.Handle(objMessage));
+}
+
+TEST_F(CancelHandlerTest, EnrichReasonInfoFallsBackToSecondaryReasonHeaderWhenPrimaryHasNoText)
+{
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_ENRICH_CALLREASONINFO_WITH_REASON_HEADER_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+
+    ReasonHeaderValue objSipReason;
+    objSipReason.strProtocol = REASON_SIP_PROTOCOL;
+    objSipReason.nCause = 480;
+    objSipReason.strText = "\"CC_Q850_031_NORMAL_UNSPECIFIED\"";
+
+    EXPECT_CALL(objMessageUtils, GetPrioritizedReasonHeader(&objMessage, _, IMS_TRUE))
+            .WillOnce(Return(objSipReason));
+
+    AString strExpectedMessage = "CC_Q850_031_NORMAL_UNSPECIFIED";
+    EXPECT_EQ(CallReasonInfo(CODE_SIP_TEMPRARILY_UNAVAILABLE, 480, strExpectedMessage),
+            objHandler.Handle(objMessage));
+}
+
+TEST_F(CancelHandlerTest, GetCodeFromReason_SipProtocolCause0_ReturnsTerminatedByRemote)
+{
+    SetUpPrioritizedReasonHeader(REASON_SIP_PROTOCOL, 0, "any text");
+
+    EXPECT_EQ(CallReasonInfo(CODE_USER_TERMINATED_BY_REMOTE), objHandler.Handle(objMessage));
+}
+
+TEST_F(CancelHandlerTest, GetCodeFromReason_SipProtocolCause50_ReturnsTerminatedByRemote)
+{
+    SetUpPrioritizedReasonHeader(REASON_SIP_PROTOCOL, 50, "any text");
+
+    EXPECT_EQ(CallReasonInfo(CODE_USER_TERMINATED_BY_REMOTE), objHandler.Handle(objMessage));
 }

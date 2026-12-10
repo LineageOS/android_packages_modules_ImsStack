@@ -51,8 +51,9 @@ public class SimProvisioningTest extends RegistrationTestBase {
     public void setUp() throws Exception {
         setUpBase(SLOT0);
 
-        mRegistration = new TestRegistration(mImsServiceConnector.getRegistration());
-        createControlConnection(mRegistration);
+        mRegistration = new TestRegistration(
+                mImsServiceConnector.getRegistration(), mServerFailureHandler);
+        createControlConnection();
 
         mRegistrationHelper = new RegistrationHelper();
         mConfig = new PersistableBundle();
@@ -179,6 +180,7 @@ public class SimProvisioningTest extends RegistrationTestBase {
 
     @Test
     @P2
+    @Presubmit
     public void provisioning_supportIncompIsimAndUsim_priorityIsim_fails()
             throws Exception {
         // 1. Configure the IMS identity priority to support only ISIM.
@@ -249,6 +251,7 @@ public class SimProvisioningTest extends RegistrationTestBase {
 
     @Test
     @P2
+    @Presubmit
     public void provisioning_supportUsim_priorityIsim_fails()
             throws Exception {
         // 1. Configure the IMS identity priority to support only ISIM.

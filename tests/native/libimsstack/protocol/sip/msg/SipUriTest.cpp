@@ -57,18 +57,17 @@ TEST_F(SipUriTest, IsValidComponent)
 
     EXPECT_EQ(SIP_FALSE, pSipUri->IsValidComponent(nullptr));
     EXPECT_EQ(SIP_FALSE, pSipUri->IsValidComponent("sip"));
-    EXPECT_EQ(SIP_TRUE, pSipUri->IsValidComponent(SIP_USER));
-    EXPECT_EQ(SIP_TRUE, pSipUri->IsValidComponent(SIP_PASSWORD));
-    EXPECT_EQ(SIP_TRUE, pSipUri->IsValidComponent(SIP_HOST));
-    EXPECT_EQ(SIP_TRUE, pSipUri->IsValidComponent(SIP_PORT));
+    EXPECT_EQ(SIP_FALSE, pSipUri->IsValidComponent(SIP_PASSWORD));
+    EXPECT_EQ(SIP_FALSE, pSipUri->IsValidComponent(SIP_HOST));
+    EXPECT_EQ(SIP_FALSE, pSipUri->IsValidComponent(SIP_PORT));
     EXPECT_EQ(SIP_TRUE, pSipUri->IsValidComponent(SIP_USER_PRM));
     EXPECT_EQ(SIP_TRUE, pSipUri->IsValidComponent(SIP_METHOD));
     EXPECT_EQ(SIP_TRUE, pSipUri->IsValidComponent(SIP_MADDR_PRM));
     EXPECT_EQ(SIP_TRUE, pSipUri->IsValidComponent(SIP_TTL_PRM));
     EXPECT_EQ(SIP_TRUE, pSipUri->IsValidComponent(SIP_TRNSPORT_PRM));
     EXPECT_EQ(SIP_TRUE, pSipUri->IsValidComponent(SIP_LR_PRM));
-    EXPECT_EQ(SIP_TRUE, pSipUri->IsValidComponent(SIP_OTHER_PRM));
-    EXPECT_EQ(SIP_TRUE, pSipUri->IsValidComponent(SIP_HEADERS));
+    EXPECT_EQ(SIP_FALSE, pSipUri->IsValidComponent(SIP_OTHER_PRM));
+    EXPECT_EQ(SIP_FALSE, pSipUri->IsValidComponent(SIP_HEADERS));
 
     pSipUri->SipDelete();
 }
@@ -82,12 +81,12 @@ TEST_F(SipUriTest, Encode)
     SIP_CHAR aBuffer[BUFFER_SIZE] = {
             0,
     };
-    SIP_CHAR* pBuff = &(aBuffer[0]);
 
     AStringBuffer objBuffer(256);
 
     /* Empty SipUri, fail */
-    EXPECT_EQ(SIP_FALSE, pSipUri->Encode(&pBuff));
+    SipBuffer objSipBuffer1(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_FALSE, pSipUri->Encode(objSipBuffer1));
     EXPECT_EQ(SIP_FALSE, pSipUri->Encode(objBuffer, SIP_FALSE));
 
     /* user, password, host, port, uri params and header params present. success */
@@ -97,25 +96,27 @@ OnlyHeaderName&HeaderName=HeaderValue",
                     101));
 
     /* user,password,host,port,uri-params and header params present, SUCCESS */
-    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(&pBuff));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer2(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objSipBuffer2));
     EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objBuffer, SIP_TRUE));
     EXPECT_STREQ("UserName:password@192.168.1.2:9090;OnlyUriName;UriName=UriValue?\
 OnlyHeaderName&HeaderName=HeaderValue",
-            &(aBuffer[0]));
+            objSipBuffer2.GetCharBuffer());
     EXPECT_STREQ("UserName:password@192.168.1.2:9090;OnlyUriName;UriName=UriValue?\
 OnlyHeaderName&HeaderName=HeaderValue",
             objBuffer.GetCharString());
-
-    pBuff = &(aBuffer[0]);
-    memset(pBuff, 0, BUFFER_SIZE);
+    memset(aBuffer, 0, BUFFER_SIZE);
     objBuffer = AString::ConstNull();
 
     pSipUri->RemoveHdrParam("HeaderName");
-    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(&pBuff));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer3(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objSipBuffer3));
     EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objBuffer, SIP_TRUE));
     EXPECT_STREQ("UserName:password@192.168.1.2:9090;OnlyUriName;UriName=UriValue?\
 OnlyHeaderName",
-            &(aBuffer[0]));
+            objSipBuffer3.GetCharBuffer());
     EXPECT_STREQ("UserName:password@192.168.1.2:9090;OnlyUriName;UriName=UriValue?\
 OnlyHeaderName",
             objBuffer.GetCharString());
@@ -126,15 +127,15 @@ OnlyHeaderName",
     ASSERT_TRUE(pSipUri != nullptr);
 
     EXPECT_EQ(SIP_TRUE, pSipUri->Decode("192.168.1.2:9090", 16));
-
-    pBuff = &(aBuffer[0]);
-    memset(pBuff, 0, BUFFER_SIZE);
+    memset(aBuffer, 0, BUFFER_SIZE);
     objBuffer = AString::ConstNull();
 
     /* Only host and port present, SUCCESS */
-    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(&pBuff));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer4(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objSipBuffer4));
     EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objBuffer, SIP_FALSE));
-    EXPECT_STREQ("192.168.1.2:9090", &(aBuffer[0]));
+    EXPECT_STREQ("192.168.1.2:9090", objSipBuffer4.GetCharBuffer());
     EXPECT_STREQ("192.168.1.2:9090", objBuffer.GetCharString());
 
     pSipUri->SipDelete();
@@ -158,22 +159,20 @@ UriName=UriValue?OnlyHeaderName&HeaderName=HeaderValue",
             pSipUri->Decode("hostName;OnlyUriName;\
 UriName=UriValue?OnlyHeaderName&HeaderName=HeaderValue",
                     75));
-
-    pBuff = &(aBuffer[0]);
-    memset(pBuff, 0, BUFFER_SIZE);
+    memset(aBuffer, 0, BUFFER_SIZE);
     objBuffer = AString::ConstNull();
 
-    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(&pBuff));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer5(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objSipBuffer5));
     EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objBuffer, SIP_TRUE));
     EXPECT_STREQ("hostName;OnlyUriName;\
 UriName=UriValue?OnlyHeaderName&HeaderName=HeaderValue",
-            &(aBuffer[0]));
+            objSipBuffer5.GetCharBuffer());
     EXPECT_STREQ("hostName;OnlyUriName;\
 UriName=UriValue?OnlyHeaderName&HeaderName=HeaderValue",
             objBuffer.GetCharString());
-
-    pBuff = &(aBuffer[0]);
-    memset(pBuff, 0, BUFFER_SIZE);
+    memset(aBuffer, 0, BUFFER_SIZE);
     objBuffer = AString::ConstNull();
 
     pSipUri->SipDelete();
@@ -184,13 +183,13 @@ UriName=UriValue?OnlyHeaderName&HeaderName=HeaderValue",
     EXPECT_EQ(SIP_TRUE, pSipUri->Decode("UserName:password@192.168.1.2:9090", 34));
 
     /* user,password,host,port present.uri-params and header params absent, SUCCESS */
-    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(&pBuff));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer6(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objSipBuffer6));
     EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objBuffer, SIP_FALSE));
-    EXPECT_STREQ("UserName:password@192.168.1.2:9090", &(aBuffer[0]));
+    EXPECT_STREQ("UserName:password@192.168.1.2:9090", objSipBuffer6.GetCharBuffer());
     EXPECT_STREQ("UserName:password@192.168.1.2:9090", objBuffer.GetCharString());
-
-    pBuff = &(aBuffer[0]);
-    memset(pBuff, 0, BUFFER_SIZE);
+    memset(aBuffer, 0, BUFFER_SIZE);
     objBuffer = AString::ConstNull();
 
     pSipUri->SipDelete();
@@ -204,14 +203,15 @@ OnlyUriName;UriName=UriValue",
                     63));
 
     /* user,password,host,port,uri-params present.header params absent, SUCCESS */
-    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(&pBuff));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer7(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objSipBuffer7));
     EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objBuffer, SIP_TRUE));
-    EXPECT_STREQ("UserName:password@192.168.1.2:9090;OnlyUriName;UriName=UriValue", &(aBuffer[0]));
+    EXPECT_STREQ("UserName:password@192.168.1.2:9090;OnlyUriName;UriName=UriValue",
+            objSipBuffer7.GetCharBuffer());
     EXPECT_STREQ("UserName:password@192.168.1.2:9090;OnlyUriName;UriName=UriValue",
             objBuffer.GetCharString());
-
-    pBuff = &(aBuffer[0]);
-    memset(pBuff, 0, BUFFER_SIZE);
+    memset(aBuffer, 0, BUFFER_SIZE);
     objBuffer = AString::ConstNull();
 
     pSipUri->SipDelete();
@@ -225,15 +225,15 @@ OnlyHeaderName&HeaderName=HeaderValue",
                     72));
 
     /* user,password,host,port,header params present.uri-params absent, SUCCESS */
-    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(&pBuff));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer8(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objSipBuffer8));
     EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objBuffer, SIP_TRUE));
     EXPECT_STREQ("UserName:password@192.168.1.2:9090?OnlyHeaderName&HeaderName=HeaderValue",
-            &(aBuffer[0]));
+            objSipBuffer8.GetCharBuffer());
     EXPECT_STREQ("UserName:password@192.168.1.2:9090?OnlyHeaderName&HeaderName=HeaderValue",
             objBuffer.GetCharString());
-
-    pBuff = &(aBuffer[0]);
-    memset(pBuff, 0, BUFFER_SIZE);
+    memset(aBuffer, 0, BUFFER_SIZE);
     objBuffer = AString::ConstNull();
 
     pSipUri->SipDelete();
@@ -244,9 +244,11 @@ OnlyHeaderName&HeaderName=HeaderValue",
     EXPECT_EQ(SIP_TRUE, pSipUri->Decode("UserName:password@[2001::2]:9090", 32));
 
     /* user,password,host IPv6,port,header params present.uri-params absent, SUCCESS */
-    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(&pBuff));
+    memset(aBuffer, 0, BUFFER_SIZE);
+    SipBuffer objSipBuffer9(aBuffer, BUFFER_SIZE);
+    EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objSipBuffer9));
     EXPECT_EQ(SIP_TRUE, pSipUri->Encode(objBuffer, SIP_FALSE));
-    EXPECT_STREQ("UserName:password@[2001::2]:9090", &(aBuffer[0]));
+    EXPECT_STREQ("UserName:password@[2001::2]:9090", objSipBuffer9.GetCharBuffer());
     EXPECT_STREQ("UserName:password@[2001::2]:9090", objBuffer.GetCharString());
 
     pSipUri->SipDelete();

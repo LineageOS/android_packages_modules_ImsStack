@@ -27,9 +27,13 @@ import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.ImsStreamMediaProfile;
 import android.text.TextUtils;
 
+import androidx.annotation.VisibleForTesting;
+
 import com.android.imsstack.core.agents.AgentFactory;
 import com.android.imsstack.core.agents.ConfigInterface;
 import com.android.imsstack.core.agents.TelephonyInterface;
+import com.android.imsstack.core.agents.dcm.DcFactory;
+import com.android.imsstack.core.agents.dcmif.IDcUtils;
 import com.android.imsstack.core.config.CarrierConfig;
 import com.android.imsstack.enabler.mtc.CallFeature;
 import com.android.imsstack.enabler.mtc.CallInfo;
@@ -46,7 +50,6 @@ import com.android.imsstack.enabler.mtc.SuppServiceUtils.SuppService;
 import com.android.imsstack.enabler.mtc.conf.UsersInfo;
 import com.android.imsstack.imsservice.mmtel.base.ICallContext;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.imsphone.ImsExternalCallTracker;
 
 import java.util.Arrays;
@@ -107,6 +110,16 @@ public class ImsCallUtils {
      * Wildcard MNC used in configurations to match any MNC.
      */
     private static final String WILDCARD_MNC = "";
+
+    /**
+     * Definition of the index as configured in
+     * CarrierConfig::ImsEmergency::KEY_NUMBER_AND_SERVICE_URN_SET_PER_PLMN_STRING_ARRAY
+     * Format: "MCC,MNC,Number,URN"
+     */
+    private static final int PLMN_URN_CONFIG_INDEX_MCC = 0;
+    private static final int PLMN_URN_CONFIG_INDEX_MNC = 1;
+    private static final int PLMN_URN_CONFIG_INDEX_NUMBER = 2;
+    private static final int PLMN_URN_CONFIG_INDEX_URN = 3;
 
     /** "sos" URN for IMS emergency call */
     private static final String SOS_SERVICE_URN_POLICE = "urn:service:sos.police";
@@ -262,6 +275,13 @@ public class ImsCallUtils {
             profile.setCallExtra(ImsCallProfile.EXTRA_CHILD_NUMBER, incomingCall.calleePartyNum);
         }
 
+        if (!TextUtils.isEmpty(incomingCall.callInfo.additionalSipInviteFields)) {
+            profile.setCallExtra(ImsCallProfile.EXTRA_ADDITIONAL_SIP_INVITE_FIELDS,
+                    incomingCall.callInfo.additionalSipInviteFields);
+            ImsLog.i("ImsCallUtils - Extract additionalSipInviteFields: "
+                    + ImsLog.hiddenString(incomingCall.callInfo.additionalSipInviteFields));
+        }
+
 
         profile.setCallExtra(ImsCallProfile.EXTRA_CALL_DISCONNECT_CAUSE,
                 Integer.toString(getCodeFromCallReasonInfo(incomingCall.rejectedReason)));
@@ -369,7 +389,7 @@ public class ImsCallUtils {
 
     public static SuppInfo createSuppInfoFromCallProfile(
             ICallContext context, final ImsCallProfile profile, @Nullable String callee,
-            String countryIso) {
+            String countryIso, int emergencyCallRouting) {
         SuppInfo si = new SuppInfo();
 
         // OIR (0 : default, 1 : presentation restricted, 2 : presentation not restricted)
@@ -411,23 +431,20 @@ public class ImsCallUtils {
                 List<String> urns = profile.getEmergencyUrns();
 
                 if (urns.isEmpty()) {
-                    @EmergencyCallRouting
-                    int emergencyRouting = getEmergencyRoutingFromCallProfile(profile);
-                    if (callee != null && !callee.isEmpty()) {
-                        emergencyRouting = maybeUpdateEmergencyRouting(
-                                context, emergencyRouting, callee, countryIso);
-                    }
-
-                    if (emergencyRouting != EmergencyNumber.EMERGENCY_CALL_ROUTING_NORMAL) {
+                    if (emergencyCallRouting != EmergencyNumber.EMERGENCY_CALL_ROUTING_NORMAL) {
                         ConfigInterface config = AgentFactory.getInstance().getAgent(
                                 ConfigInterface.class, context.getSlotId());
                         CarrierConfig cc = config != null ? config.getCarrierConfig() : null;
-                        int[] policies = cc != null ? cc.getIntArray(
-                            CarrierConfig.ImsEmergency.KEY_POLICY_FOR_EMERGENCY_URN_INT_ARRAY) : null;
-                        urn = getSosUrnFromECallServiceCategory(
-                                resolveEmergencyServiceCategory(
-                                        context, callee, countryIso, profile),
-                                policies, context);
+                        urn = getUrnFromPlmnConfig(cc, callee, context.getSlotId());
+                        if (urn == null) {
+                            int[] policies = cc != null ? cc.getIntArray(
+                                CarrierConfig.ImsEmergency.KEY_POLICY_FOR_EMERGENCY_URN_INT_ARRAY)
+                                    : null;
+                            urn = getSosUrnFromECallServiceCategory(
+                                    resolveEmergencyServiceCategory(
+                                            context, callee, countryIso, profile),
+                                    policies, context);
+                        }
                     }
                 } else {
                     // The first item has priority ??
@@ -1186,6 +1203,52 @@ public class ImsCallUtils {
         }
 
         return profile.getEmergencyServiceCategories();
+    }
+
+    private static String getUrnFromPlmnConfig(CarrierConfig cc, String callee, int slotId) {
+        if (cc == null || TextUtils.isEmpty(callee)) {
+            return null;
+        }
+
+        IDcUtils utils = DcFactory.getDcAgent(IDcUtils.class, slotId);
+        String plmn = (utils != null) ? utils.getAccessNetworkPlmn() : "";
+        String currentMcc = null;
+        String currentMnc = null;
+        if (!TextUtils.isEmpty(plmn) && plmn.length() >= 3) {
+            currentMcc = plmn.substring(0, 3);
+            if (plmn.length() > 3) {
+                currentMnc = plmn.substring(3);
+            }
+        }
+        if (TextUtils.isEmpty(currentMcc)) {
+            return null;
+        }
+
+        String[] plmnUrnConfigs = cc.getStringArray(
+                CarrierConfig.ImsEmergency.KEY_NUMBER_AND_SERVICE_URN_SET_PER_PLMN_STRING_ARRAY);
+        if (plmnUrnConfigs == null) {
+            return null;
+        }
+
+        for (String config : plmnUrnConfigs) {
+            String[] fields = config.split(",", 4);
+            if (fields.length == 4) {
+                String mcc = fields[PLMN_URN_CONFIG_INDEX_MCC];
+                String mnc = fields[PLMN_URN_CONFIG_INDEX_MNC];
+                String number = fields[PLMN_URN_CONFIG_INDEX_NUMBER];
+                String urn = fields[PLMN_URN_CONFIG_INDEX_URN];
+
+                if (callee.equals(number) && currentMcc.equals(mcc)) {
+                    boolean mncMatch = TextUtils.isEmpty(mnc) || mnc.equals(currentMnc);
+                    if (mncMatch) {
+                        ImsLog.d("getUrnFromPlmnConfig: Found URN");
+                        return urn;
+                    }
+                }
+            }
+        }
+
+        return null;
     }
 
     @VisibleForTesting

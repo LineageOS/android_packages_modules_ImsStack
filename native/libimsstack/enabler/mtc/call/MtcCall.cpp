@@ -19,6 +19,7 @@
 #include "MediaManager.h"
 #include "IImsAosMonitor.h"
 #include "IMessage.h"
+#include "IMtcService.h"
 #include "INetworkWatcher.h"
 #include "IReference.h"
 #include "ISession.h"
@@ -88,6 +89,7 @@ MtcCall::MtcCall(IN IMtcContext& objContext, IN IMtcService& objService,
         m_pUssiController(IMS_NULL),
         m_pEpsFallbackTrigger(IMS_NULL),
         m_pCurrentLocationDiscoveryController(IMS_NULL),
+        m_eRatAtTermination(std::nullopt),
         m_objStateMachine(
                 MtcCallStateMachine(*this, CallStateName::IDLE, std::move(pStateFactory), this))
 {
@@ -400,8 +402,8 @@ PUBLIC VIRTUAL IMS_BOOL MtcCall::IsCsfbAvailable()
     }
 
     if (GetConfigurationProxy().Contains(ConfigVoice::KEY_CSFB_BLOCK_CONDITION_INT_ARRAY,
-                ConfigVoice::CSFB_BLOCK_CONDITION_IF_EPS_ONLY_ATTACH) &&
-            GetService().IsEpsOnlyAttach())
+                ConfigVoice::CSFB_BLOCK_CONDITION_IN_LTE_WITHOUT_CS_VOICE) &&
+            (GetService().IsEpsOnlyAttach() || GetService().IsEpsCombinedAttachWithSmsOnly()))
     {
         return IMS_FALSE;
     }
@@ -462,6 +464,11 @@ PUBLIC VIRTUAL IMtcSession* MtcCall::GetSession() const
 
     const IMS_UINT32 nLastIndex = m_lstSessions.GetSize() - 1;
     return m_lstSessions.GetAt(nLastIndex);
+}
+
+PUBLIC VIRTUAL std::optional<IMS_SINT32> MtcCall::GetRatAtTermination()
+{
+    return m_eRatAtTermination;
 }
 
 PUBLIC VIRTUAL UpdatingInfo& MtcCall::GetUpdatingInfo()
@@ -552,7 +559,9 @@ PUBLIC VIRTUAL JniCallInfo MtcCall::CreateJniCallInfo()
     objJniCallInfo.bRttCapable = GetSession() ? GetSession()->IsRttCapable() : IMS_FALSE;
     objJniCallInfo.bVideoCapable = GetSession() ? GetSession()->IsVideoCapable() : IMS_FALSE;
     objJniCallInfo.bCrossSim = GetService().IsCrossSimConnected();
-    objJniCallInfo.eRatType = GetService().GetRatType();
+    objJniCallInfo.eRatType =
+            m_eRatAtTermination.has_value() ? *m_eRatAtTermination : GetService().GetRatType();
+    objJniCallInfo.strAdditionalSipInviteFields = m_objCallInfo.strAdditionalSipInviteFields;
 
     return objJniCallInfo;
 }
@@ -618,6 +627,11 @@ PUBLIC VIRTUAL void MtcCall::RunPendingOperationIfPossible()
         IMS_TRACE_I("%s - RunPendingOperationIfPossible", ToString().GetStr(), 0, 0);
         m_objStateMachine.RunStateOperation(m_objPendingOperationHolder.PopPendingOperation());
     }
+}
+
+PUBLIC VIRTUAL void MtcCall::SetRatAtTermination(IN IMS_SINT32 eRatType)
+{
+    m_eRatAtTermination = eRatType;
 }
 
 PUBLIC VIRTUAL void MtcCall::SessionAlerting(IN ISession* piSession)
@@ -792,6 +806,14 @@ PUBLIC VIRTUAL void MtcCall::SessionUpdateReceived(IN ISession* piSession)
     if (piSession == IMS_NULL)
     {
         OnInternalFailure();
+        return;
+    }
+
+    if (IsUssi())
+    {
+        IMS_TRACE_I("%s - SessionUpdateReceived : Rejecting USSI session update",
+                ToString().GetStr(), 0, 0);
+        piSession->Reject(SipStatusCode::SC_488);
         return;
     }
 
@@ -1166,7 +1188,8 @@ PUBLIC VIRTUAL void MtcCall::OnStateTransition(IN CallStateName eState)
     {
         m_bEstablished = IMS_TRUE;
     }
-    GetCallStateProxy().UpdateCallState(m_nKey, eState, GetCallType(), m_objCallInfo.IsEmergency());
+    GetCallStateProxy().UpdateCallState(m_nKey, eState, GetCallType(), m_objCallInfo.IsEmergency(),
+            GetService().GetServiceType());
 }
 
 PUBLIC VIRTUAL void MtcCall::OnReceivingMediaDataStarted(

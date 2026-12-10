@@ -17,6 +17,7 @@
 #define AOS_IPSEC_HELPER_H_
 
 #include "registration/AosIpsec.h"
+#include "ImsMap.h"
 
 class IRegContact;
 class IRegParameter;
@@ -60,6 +61,8 @@ public:
 
     virtual void InitIpsec();
     virtual IMS_BOOL IsEstablished();
+    virtual IMS_UINT32 GetIpsecClientPort();
+    virtual IMS_UINT32 GetIpsecServerPort();
     virtual void SetSecurityServerPortInRegContact();
 
     virtual void IgnoreCurrentPolicyExpired();
@@ -96,6 +99,9 @@ protected:
     UeIpsecInfo* m_pUeIpsecInfo;
 
     AString m_strTag;
+
+    inline static ImsMap<IMS_SINT32, IMS_UINT32> m_objLastClientPort;
+    inline static ImsMap<IMS_SINT32, IMS_UINT32> m_objLastServerPort;
 
     static const IMS_UINT32 IPSEC_UPDATE_GUARD_LIFE_TIME_MILLIS = 30000;
     static const IMS_UINT32 IPSEC_PORT_RANGE_MAX_COUNT = 20;

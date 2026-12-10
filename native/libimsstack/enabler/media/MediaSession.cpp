@@ -163,13 +163,12 @@ PUBLIC VIRTUAL IMS_BOOL MediaSession::DestroyProfile(IMS_UINTP nNegoId)
     IMS_BOOL bRet = IMS_TRUE;
     bRet &= m_pMediaNegoHandler->DeleteMediaNego(nNegoId);
 
-    // modify the direction inactive before calling the delete session for forking.
+    // modify the direction inactive
     if (!m_bSessionConfirmed)
     {
         m_pAudioController->UpdateMediaDirection(MEDIA_DIRECTION_INACTIVE);
     }
 
-    bRet &= m_pAudioController->DeleteSession(nNegoId);
     return bRet;
 }
 
@@ -278,6 +277,38 @@ IMS_BOOL MediaSession::IsQosAvailable(IN IMS_UINTP nNegoId, IN MEDIA_CONTENT_TYP
     }
 
     return IMS_FALSE;
+}
+
+PUBLIC
+IMS_BOOL MediaSession::IsQosAcquisitionPossible(
+        IN IMS_UINTP nNegoId, IN MEDIA_CONTENT_TYPE eMediaType)
+{
+    if (m_pMediaNegoHandler == IMS_NULL)
+    {
+        IMS_TRACE_E(0, "IsQosAcquisitionPossible() - MediaNegoHandler is null", 0, 0, 0);
+        return IMS_FALSE;
+    }
+
+    if (eMediaType == MEDIA_TYPE_INVALID)
+    {
+        IMS_TRACE_E(0, "IsQosAcquisitionPossible() - invalid media type", 0, 0, 0);
+        return IMS_FALSE;
+    }
+
+    IMS_SINT32 nPort = m_pMediaNegoHandler->GetRemotePort(nNegoId, eMediaType);
+    const IpAddress& objAddress =
+            m_pMediaNegoHandler->GetNegotiatedRemoteAddress(nNegoId, eMediaType);
+
+    IMS_TRACE_I("IsQosAcquisitionPossible() - NegoId[%" PFLS_x "], IpAddress[%s], Port[%d]",
+            nNegoId, objAddress.ToCharString(), nPort);
+
+    if (objAddress.IsNoneAddress() || nPort <= 0)
+    {
+        IMS_TRACE_I("IsQosAcquisitionPossible() - Qos condition is invalid", 0, 0, 0);
+        return IMS_FALSE;
+    }
+
+    return IMS_TRUE;
 }
 
 PUBLIC VIRTUAL void MediaSession::FinalizeSdp(IN IMS_UINTP nNegoId, IN ISession* pSession)
@@ -557,7 +588,7 @@ PUBLIC VIRTUAL void MediaSession::SetNetworkToneRtpTimer(
 
     if (MEDIA_IS_CONTAINED_THIS_TYPE(eType, MEDIA_TYPE_AUDIO) && m_pAudioController != IMS_NULL)
     {
-        m_pAudioController->SetNetworkToneTimer(nNegoId, nRtpTimer);
+        m_pAudioController->SetNetworkToneTimer(nRtpTimer);
     }
 }
 
@@ -601,7 +632,7 @@ VIRTUAL void MediaSession::SetMediaPemType(IN IMS_UINTP nNegoId, IN MEDIA_PEM_TY
     // audio
     if (pMediaNego != IMS_NULL && pMediaNego->GetAudioNego() != IMS_NULL)
     {
-        m_pAudioController->SetMediaPemType(nNegoId, ePemType);
+        m_pAudioController->SetMediaPemType(ePemType);
 
         if (pMediaNego->IsForking() && ePemType == MEDIA_PEM_TYPE::INACTIVE &&
                 m_nPrevNegoId != UNDEFINED_NEGO_ID && m_nPrevNegoId != nNegoId)
@@ -667,11 +698,18 @@ PROTECTED QosRequestParam* MediaSession::createQosParam(
     }
 
     IMS_SINT32 nPort = m_pMediaNegoHandler->GetRemotePort(nNegoId, eType);
+    const IpAddress& objAddress = m_pMediaNegoHandler->GetNegotiatedRemoteAddress(nNegoId, eType);
 
-    IMS_TRACE_I(
-            "createQosParam() - type[%s], Port[%d]", IJniMedia::PrintMediaType(eType), nPort, 0);
-    return new QosRequestParam(
-            eType, m_pMediaNegoHandler->GetNegotiatedRemoteAddress(nNegoId, eType), nPort);
+    IMS_TRACE_I("createQosParam() - NegoId[%" PFLS_x "], IpAddress[%s], Port[%d]", nNegoId,
+            objAddress.ToCharString(), nPort);
+
+    if (objAddress.IsNoneAddress() || nPort <= 0)
+    {
+        IMS_TRACE_I("createQosParam() - Qos condition is invalid", 0, 0, 0);
+        return IMS_NULL;
+    }
+
+    return new QosRequestParam(eType, objAddress, nPort);
 }
 
 PROTECTED void MediaSession::ClearQosParam()
@@ -926,10 +964,9 @@ IMS_BOOL MediaSession::OnNotify(IN IMS_SINT32 nMsg, IN IMS_UINTP nParam)
                 if (MEDIA_IS_CONTAINED_THIS_TYPE(pParam->m_eMediaType, MEDIA_TYPE_AUDIO) &&
                         m_pAudioController != IMS_NULL)
                 {
-                    if (m_pAudioController->GetInactivityTimer(
-                                NETWORK_TONE_INACTIVITY, UNDEFINED_NEGO_ID) > 0)
+                    if (m_pAudioController->GetInactivityTimer(NETWORK_TONE_INACTIVITY) > 0)
                     {
-                        m_pAudioController->SetNetworkToneTimer(UNDEFINED_NEGO_ID, 0);
+                        m_pAudioController->SetNetworkToneTimer(0);
                     }
                     if (!m_bSessionConfirmed && !bSkipNotification)
                     {
@@ -1070,12 +1107,10 @@ IMS_BOOL MediaSession::HandleNotifyMediaInactivity(IN IMS_UINTP nParam)
         {
             ImsMediaNotifyQualityStatusParam* pParam =
                     reinterpret_cast<ImsMediaNotifyQualityStatusParam*>(nParam);
-            IMS_SINT32 nLocalNetworkToneTimer = m_pAudioController->GetInactivityTimer(
-                    NETWORK_TONE_INACTIVITY, UNDEFINED_NEGO_ID);
-            IMS_SINT32 nLocalRtpTimer =
-                    m_pAudioController->GetInactivityTimer(RTP_INACTIVITY, UNDEFINED_NEGO_ID);
-            IMS_SINT32 nLocalRtcpTimer =
-                    m_pAudioController->GetInactivityTimer(RTCP_INACTIVITY, UNDEFINED_NEGO_ID);
+            IMS_SINT32 nLocalNetworkToneTimer =
+                    m_pAudioController->GetInactivityTimer(NETWORK_TONE_INACTIVITY);
+            IMS_SINT32 nLocalRtpTimer = m_pAudioController->GetInactivityTimer(RTP_INACTIVITY);
+            IMS_SINT32 nLocalRtcpTimer = m_pAudioController->GetInactivityTimer(RTCP_INACTIVITY);
 
             IMS_TRACE_I(
                     "HandleNotifyMediaInactivity() - LocalNetworkToneTimer[%d], LocalRtpTimer[%d], "
@@ -1092,7 +1127,7 @@ IMS_BOOL MediaSession::HandleNotifyMediaInactivity(IN IMS_UINTP nParam)
                 {
                     IMS_TRACE_I(
                             "HandleNotifyMediaInactivity() - Notify netwok tone timeout", 0, 0, 0);
-                    m_pAudioController->SetNetworkToneTimer(UNDEFINED_NEGO_ID, 0);
+                    m_pAudioController->SetNetworkToneTimer(0);
                     m_pClientListener->MediaSession_Notify(REPORT_NW_TONE_RTP_RECEIVE_FAILED,
                             pParam->m_eMediaType, MEDIA_PROTOCOL_RTP);
                     return IMS_TRUE;
@@ -1188,7 +1223,7 @@ void MediaSession::CreateMediaSessions(IN IMS_UINTP nNegoID, IN MEDIA_CONTENT_TY
 
     if (m_pAudioController != IMS_NULL && eType & MEDIA_TYPE_AUDIO)
     {
-        m_pAudioController->CreateSession(this, nNegoID,
+        m_pAudioController->CreateSession(this,
                 MediaConfigUtil::GetAudioConfig(m_nSlotId, m_pEnvironment->eServiceType),
                 m_pEnvironment->eServiceType);
     }
@@ -1216,13 +1251,14 @@ void MediaSession::OpenMediaSessions(
         return;
     }
 
+    IMS_TRACE_D("OpenMediaSessions() - NegoId[%" PFLS_x "], MediaType[%d]", nNegoId, eType, 0);
     // audio
     if (eType & MEDIA_TYPE_AUDIO && m_pAudioController != IMS_NULL &&
             !m_pAudioController->IsSessionOpened())
     {
         m_pAudioController->UpdateLocalAddress(pMediaNego->GetAudioNego());
 
-        if (!m_pAudioController->OpenSession(nNegoId))
+        if (!m_pAudioController->OpenSession())
         {
             IMS_TRACE_I("OpenMediaSessions() - Audio OpenSession Failed", 0, 0, 0);
         }
@@ -1270,6 +1306,11 @@ void MediaSession::UpdateMediaSessions(
     }
 
     // set Access Network
+    if (m_pNetworkConnectionWatcher != IMS_NULL)
+    {
+        m_pNetworkConnectionWatcher->RefreshParameters();
+    }
+
     IMS_UINT32 nAccessNetwork = m_nCurrentAccessNetwork;
     IMS_TRACE_D("UpdateMediaSessions() - NegoId[%" PFLS_x "], MediaType[%d], Network[%d]", nNegoId,
             eType, m_nCurrentAccessNetwork);
@@ -1277,7 +1318,7 @@ void MediaSession::UpdateMediaSessions(
     // Update Audio Session
     if (eType & MEDIA_TYPE_AUDIO && m_pAudioController != IMS_NULL &&
             m_pAudioController->IsSessionOpened() &&
-            !m_pAudioController->UpdateSession(nNegoId, nAccessNetwork, pMediaNego->GetAudioNego()))
+            !m_pAudioController->UpdateSession(nAccessNetwork, pMediaNego->GetAudioNego()))
     {
         IMS_TRACE_E(0, "UpdateMediaSessions() - fail to update audio", 0, 0, 0);
     }
@@ -1299,7 +1340,7 @@ void MediaSession::UpdateMediaSessions(
         if (m_pAudioController != IMS_NULL)
         {
             IMS_TRACE_D("UpdateMediaSessions() - start RequestRtpReceptionStats", 0, 0, 0);
-            m_pAudioController->RequestRtpReceptionStats(nNegoId, AVSYNC_REPORT_INTERVAL_MS);
+            m_pAudioController->RequestRtpReceptionStats(AVSYNC_REPORT_INTERVAL_MS);
             m_pVideoController->RequestRtpReceptionStats(AVSYNC_REPORT_INTERVAL_MS);
         }
     }
@@ -1333,10 +1374,11 @@ void MediaSession::CloseMediaSessions(MEDIA_CONTENT_TYPE eType, IN IMS_UINTP nNe
     if (eType & MEDIA_TYPE_VIDEO && m_pVideoController != IMS_NULL &&
             m_pVideoController->IsSessionOpened())
     {
-        if (m_pAudioController != IMS_NULL && nNegoId != UNDEFINED_NEGO_ID)
+        if (nNegoId != UNDEFINED_NEGO_ID && m_pAudioController != IMS_NULL)
         {
-            IMS_TRACE_D("CloseMediaSessions() - stop reporting av sync", 0, 0, 0);
-            m_pAudioController->RequestRtpReceptionStats(nNegoId, 0);
+            IMS_TRACE_D("CloseMediaSessions() - stop reporting av sync for video", 0, 0, 0);
+            m_pAudioController->RequestRtpReceptionStats(0);
+            m_pVideoController->RequestRtpReceptionStats(0);
         }
 
         if (!m_pVideoController->CloseSession())

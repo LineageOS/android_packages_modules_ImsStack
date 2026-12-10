@@ -43,9 +43,9 @@
 #include "SipRoutingRejectNotifier.h"
 #include "SipStatusCode.h"
 #include "util/CallerPreference.h"
-#include "util/CancellableMethodManager.h"
-#include "util/DialogMethodManager.h"
-#include "util/ForkedDialogMethodManager.h"
+#include "util/ICancellableMethodManager.h"
+#include "util/IDialogMethodManager.h"
+#include "util/IForkedDialogMethodManager.h"
 #include "util/PreferenceHeader.h"
 #include "util/SipConnectionNotifierManager.h"
 #include "util/UserAgentHeader.h"
@@ -158,6 +158,7 @@ private:
     SipServerConnectionListenerProxy* GetServerConnectionListener(IN IMS_SINT32 nSlotId);
     IMS_BOOL IsConnectionNotifierPresent(IN const ISipConnectionNotifier* piScn) const;
 
+    static IMS_BOOL AreAllElementsEqual(IN const IMS_SINT32 nArray[], IN IMS_UINT32 nSize);
     static IMS_BOOL CheckMessageValidity(IN const ISipMessage* piSipMsg, OUT AString& strReason);
     static AString CreateConnectionNotifierKey(IN const IpAddress& objIpAddr, IN IMS_SINT32 nPort);
     static void CreateExtraFeatures(
@@ -456,6 +457,27 @@ IMS_BOOL SipConnectionNotifierManagerPrivate::IsConnectionNotifierPresent(
     }
 
     return IMS_FALSE;
+}
+
+PRIVATE GLOBAL IMS_BOOL SipConnectionNotifierManagerPrivate::AreAllElementsEqual(
+        IN const IMS_SINT32 nArray[], IN IMS_UINT32 nSize)
+{
+    if (nSize <= 1)
+    {
+        return IMS_TRUE;
+    }
+
+    IMS_SINT32 nFirst = nArray[0];
+
+    for (IMS_UINT32 i = 1; i < nSize; ++i)
+    {
+        if (nArray[i] != nFirst)
+        {
+            return IMS_FALSE;
+        }
+    }
+
+    return IMS_TRUE;
 }
 
 PRIVATE GLOBAL IMS_BOOL SipConnectionNotifierManagerPrivate::CheckMessageValidity(
@@ -759,7 +781,9 @@ PRIVATE GLOBAL void SipConnectionNotifierManagerPrivate::HandleSipRequest(
     // First, check if the message is CANCEL request.
     if (piSsc->GetMethod().Equals(SipMethod::CANCEL))
     {
-        IMS_BOOL bHandled = CancellableMethodManager::GetInstance()->HandleCancelRequest(piSsc);
+        ICancellableMethodManager* piCmm =
+                ImsCoreContext::GetInstance()->GetCancellableMethodManager(piSsc->GetSlotId());
+        IMS_BOOL bHandled = (piCmm != IMS_NULL) ? piCmm->HandleCancelRequest(piSsc) : IMS_FALSE;
 
         if (!bHandled)
         {
@@ -807,13 +831,17 @@ PRIVATE GLOBAL void SipConnectionNotifierManagerPrivate::HandleSipRequest(
 
         if (bIsForked)
         {
-            bHandled = ForkedDialogMethodManager::GetInstance()->HandleRequestWithinDialog(
-                    piSsc, piOrigDialog);
+            IForkedDialogMethodManager* piFdmm =
+                    ImsCoreContext::GetInstance()->GetForkedDialogMethodManager(piSsc->GetSlotId());
+            bHandled = (piFdmm != IMS_NULL) ? piFdmm->HandleRequestWithinDialog(piSsc, piOrigDialog)
+                                            : IMS_FALSE;
             piOrigDialog->Destroy();
         }
         else
         {
-            bHandled = DialogMethodManager::GetInstance()->HandleRequestWithinDialog(piSsc);
+            IDialogMethodManager* piDmm =
+                    ImsCoreContext::GetInstance()->GetDialogMethodManager(piSsc->GetSlotId());
+            bHandled = (piDmm != IMS_NULL) ? piDmm->HandleRequestWithinDialog(piSsc) : IMS_FALSE;
         }
 
         if (!bHandled)
@@ -940,7 +968,7 @@ PRIVATE GLOBAL Service* SipConnectionNotifierManagerPrivate::RouteSipRequest(
         IN ISipServerConnection* piSsc, OUT SipStatusCode& objStatusCode)
 {
     ImsList<Service*> objServices =
-            ImsCoreContext::GetInstance()->GetServiceManager()->GetServices();
+            ImsCoreContext::GetInstance()->GetServiceManager()->GetServices(piSsc->GetSlotId());
 
     if (objServices.IsEmpty())
     {
@@ -1108,17 +1136,21 @@ PRIVATE GLOBAL Service* SipConnectionNotifierManagerPrivate::RouteSipRequest(
     }
 
     Service* pService = objCandidates.GetAt(0);
-    IMS_SINT32 nMaxScore = 0;
     IMS_SINT32 nTotalScore = 0;
 
-    for (IMS_UINT32 j = 0; j < objCandidates.GetSize(); ++j)
+    if (!AreAllElementsEqual(pnScore, objCandidates.GetSize()))
     {
-        nTotalScore += pnScore[j];
+        IMS_SINT32 nMaxScore = 0;
 
-        if (pnScore[j] > nMaxScore)
+        for (IMS_UINT32 j = 0; j < objCandidates.GetSize(); ++j)
         {
-            nMaxScore = pnScore[j];
-            pService = objCandidates.GetAt(j);
+            nTotalScore += pnScore[j];
+
+            if (pnScore[j] > nMaxScore)
+            {
+                nMaxScore = pnScore[j];
+                pService = objCandidates.GetAt(j);
+            }
         }
     }
 

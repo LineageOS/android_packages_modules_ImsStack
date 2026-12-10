@@ -21,6 +21,8 @@
 #include "platform/SipMemory.h"
 #include "platform/SipString.h"
 
+static thread_local SIP_UINT32 g_nMimeDecodeDepth = 0;
+
 SipMIMEHdrs::SipMIMEHdrs() :
         m_pContentType(SIP_NULL),
         m_pContentEncoding(SIP_NULL),
@@ -212,7 +214,7 @@ SipHeaderBase* SipMIMEHdrs::GetNewMIMEHdrObj(SIP_INT32 eHdrType)
     }
 }
 
-SIP_BOOL SipMIMEHdrs::Encode(SIP_CHAR** ppCurrPos)
+SIP_BOOL SipMIMEHdrs::Encode(SipBuffer& objBuffer)
 {
     SIP_INT32 nHdr = SipMIMEHdrs::CONTENT_TYPE;
 
@@ -224,10 +226,10 @@ SIP_BOOL SipMIMEHdrs::Encode(SIP_CHAR** ppCurrPos)
             if (pTemp->GetHdrType() != SipHeaderBase::UNKNOWN)
             {
                 SipHeaders::SipEncodeHdrName(
-                        pTemp->GetHdrType(), ppCurrPos, SipConfiguration::MSG_OPT_ENCODE_NONE);
+                        pTemp->GetHdrType(), objBuffer, SipConfiguration::MSG_OPT_ENCODE_NONE);
             }
 
-            if (pTemp->Encode(ppCurrPos) == SIP_FALSE)
+            if (pTemp->Encode(objBuffer) == SIP_FALSE)
             {
                 SIP_DEBUG_WARNING(ESIPTRACE_MODENCODER, "Encode mime header %d failed",
                         pTemp->GetHdrType(), SIP_ZERO);
@@ -235,7 +237,7 @@ SIP_BOOL SipMIMEHdrs::Encode(SIP_CHAR** ppCurrPos)
                 return SIP_FALSE;
             }
             pTemp->SipDelete();
-            SipMsgUtil::EncodeCrlf(*ppCurrPos);
+            objBuffer.Append(SIP_CRLF, SIP_TWO);
         }
         nHdr++;
     }
@@ -415,7 +417,7 @@ SipMsgBody::~SipMsgBody()
     }
 }
 
-SIP_BOOL SipMsgBody::EncodeSingleMsgBody(SIP_CHAR** ppCurrPos)
+SIP_BOOL SipMsgBody::EncodeSingleMsgBody(SipBuffer& objBuffer)
 {
     if (m_pBuffer == SIP_NULL)
     {
@@ -423,16 +425,12 @@ SIP_BOOL SipMsgBody::EncodeSingleMsgBody(SIP_CHAR** ppCurrPos)
                 ESIPTRACE_MODENCODER, "EncodeMsgBody failed - No body", SIP_ZERO, SIP_ZERO);
         return SIP_FALSE;
     }
-    SIP_CHAR* pBody = *ppCurrPos;
-    SipPf_Memcpy(pBody, m_pBuffer, m_nBufLen);
 
-    /*Update the current position*/
-    *ppCurrPos += m_nBufLen;
-
+    objBuffer.Append(m_pBuffer, m_nBufLen);
     return SIP_TRUE;
 }
 
-SIP_BOOL SipMsgBody::EncodeMIMEMsgBody(SIP_CHAR** ppCurrPos)
+SIP_BOOL SipMsgBody::EncodeMIMEMsgBody(SipBuffer& objBuffer)
 {
     /*Check for message body list*/
     if (m_pBodyList == SIP_NULL)
@@ -452,7 +450,7 @@ SIP_BOOL SipMsgBody::EncodeMIMEMsgBody(SIP_CHAR** ppCurrPos)
 
     SIP_CHAR* pszBoundary = pContentType->GetBoundary();
 
-    if (m_pBodyList->EncodeBody(ppCurrPos, pszBoundary) == SIP_FALSE)
+    if (m_pBodyList->EncodeBody(objBuffer, pszBoundary) == SIP_FALSE)
     {
         SIP_DEBUG_WARNING(ESIPTRACE_MODENCODER, "Encode message body failed", SIP_ZERO, SIP_ZERO);
         if (pszBoundary != SIP_NULL)
@@ -471,16 +469,16 @@ SIP_BOOL SipMsgBody::EncodeMIMEMsgBody(SIP_CHAR** ppCurrPos)
     return SIP_TRUE;
 }
 
-SIP_BOOL SipMsgBody::EncodeBody(SIP_CHAR** ppCurrPos)
+SIP_BOOL SipMsgBody::EncodeBody(SipBuffer& objBuffer)
 {
     /*Encode the  MIME headers*/
     if (IsMimeEncoding() == SIP_TRUE)
     {
-        SipMsgUtil::EncodeCrlf(*ppCurrPos);
+        objBuffer.Append(SIP_CRLF, SIP_TWO);
 
         if (m_pMIMEHdrs != SIP_NULL)
         {
-            if (m_pMIMEHdrs->Encode(ppCurrPos) == SIP_FALSE)
+            if (m_pMIMEHdrs->Encode(objBuffer) == SIP_FALSE)
             {
                 SIP_DEBUG_WARNING(
                         ESIPTRACE_MODENCODER, "EncodeBody failed, no body", SIP_ZERO, SIP_ZERO);
@@ -488,11 +486,11 @@ SIP_BOOL SipMsgBody::EncodeBody(SIP_CHAR** ppCurrPos)
         }
 
         /*Put the second CRLF*/
-        SipMsgUtil::EncodeCrlf(*ppCurrPos);
+        objBuffer.Append(SIP_CRLF, SIP_TWO);
     }
 
-    return (GetBodyType() == SipMsgBody::SINGLE_BODY) ? EncodeSingleMsgBody(ppCurrPos)
-                                                      : EncodeMIMEMsgBody(ppCurrPos);
+    return (GetBodyType() == SipMsgBody::SINGLE_BODY) ? EncodeSingleMsgBody(objBuffer)
+                                                      : EncodeMIMEMsgBody(objBuffer);
 }
 
 SIP_BOOL SipMsgBody::DecodeSingleMsgBody(const SIP_CHAR* pStartPt, const SIP_CHAR* pEndPt)
@@ -525,6 +523,18 @@ SIP_BOOL SipMsgBody::DecodeSingleMsgBody(const SIP_CHAR* pStartPt, const SIP_CHA
 
 SIP_BOOL SipMsgBody::DecodeMIMEMsgBody(const SIP_CHAR* pStartPt, const SIP_CHAR* pEndPt)
 {
+    if (g_nMimeDecodeDepth >= MIME_DECODE_MAX_DEPTH)
+    {
+        SIP_DEBUG_WARNING(
+                ESIPTRACE_MODDECODER, "MIME nesting too deep", g_nMimeDecodeDepth, SIP_ZERO);
+        return SIP_FALSE;
+    }
+    g_nMimeDecodeDepth++;
+    struct DepthGuard
+    {
+        ~DepthGuard() { g_nMimeDecodeDepth--; }
+    } _dg;
+
     if (pStartPt == SIP_NULL)
     {
         SIP_DEBUG_WARNING(ESIPTRACE_MODDECODER, "Illegal argument", SIP_ZERO, SIP_ZERO);
@@ -809,14 +819,14 @@ SipMsgBodyList::SipMsgBodyList(const SipMsgBodyList& objMsgBodyList) :
     }
 }
 
-SIP_BOOL SipMsgBodyList::EncodeBody(SIP_CHAR** ppMsgBuffCurrPos, const SIP_CHAR* pszBoundary)
+SIP_BOOL SipMsgBodyList::EncodeBody(SipBuffer& objBuffer, const SIP_CHAR* pszBoundary)
 {
     SIP_UINT32 nNumBodies = m_objBodyList.GetSize();
 
     /*Encoding Of Boundary*/
-    SipMsgUtil::Encode(*ppMsgBuffCurrPos, HYPHEN);
-    SipMsgUtil::Encode(*ppMsgBuffCurrPos, HYPHEN);
-    SipAbnfUtil::Append(*ppMsgBuffCurrPos, pszBoundary);
+    objBuffer.Append(HYPHEN);
+    objBuffer.Append(HYPHEN);
+    objBuffer.Append(pszBoundary);
 
     /*Get the message bodies and encode them*/
     for (SIP_UINT32 nCount = SIP_ZERO; nCount < nNumBodies; nCount++)
@@ -829,7 +839,7 @@ SIP_BOOL SipMsgBodyList::EncodeBody(SIP_CHAR** ppMsgBuffCurrPos, const SIP_CHAR*
             return SIP_FALSE;
         }
 
-        if (pMsgbody->EncodeBody(ppMsgBuffCurrPos) == SIP_FALSE)
+        if (pMsgbody->EncodeBody(objBuffer) == SIP_FALSE)
         {
             SIP_DEBUG_WARNING(
                     ESIPTRACE_MODENCODER, "Encode message body failed", SIP_ZERO, SIP_ZERO);
@@ -837,22 +847,21 @@ SIP_BOOL SipMsgBodyList::EncodeBody(SIP_CHAR** ppMsgBuffCurrPos, const SIP_CHAR*
         }
 
         /*Put the Closing Boundary*/
-        SipMsgUtil::EncodeCrlf(*ppMsgBuffCurrPos);
-        SipMsgUtil::Encode(*ppMsgBuffCurrPos, HYPHEN);
-        SipMsgUtil::Encode(*ppMsgBuffCurrPos, HYPHEN);
-        SipAbnfUtil::Append(*ppMsgBuffCurrPos, pszBoundary);
+        objBuffer.Append(SIP_CRLF, SIP_TWO);
+        objBuffer.Append(HYPHEN);
+        objBuffer.Append(HYPHEN);
+        objBuffer.Append(pszBoundary);
     }
 
     /*End boundary*/
-    SipMsgUtil::Encode(*ppMsgBuffCurrPos, HYPHEN);
-    SipMsgUtil::Encode(*ppMsgBuffCurrPos, HYPHEN);
-    SipMsgUtil::EncodeCrlf(*ppMsgBuffCurrPos);
+    objBuffer.Append(HYPHEN);
+    objBuffer.Append(HYPHEN);
+    objBuffer.Append(SIP_CRLF, SIP_TWO);
 
     return SIP_TRUE;
 }
 
-SIP_BOOL SipMsgBodyList::GetEncodedMessageBody(
-        SIP_CHAR** ppMsgBufer, SIP_UINT32& nMsgLen, const SIP_CHAR* pszBoundary)
+SIP_BOOL SipMsgBodyList::GetEncodedMessageBody(SipBuffer& objBuffer, const SIP_CHAR* pszBoundary)
 {
     SIP_UINT32 nCount = m_objBodyList.GetSize();
     if (nCount == SIP_ZERO)
@@ -860,29 +869,16 @@ SIP_BOOL SipMsgBodyList::GetEncodedMessageBody(
         return SIP_TRUE;
     }
 
-    SIP_CHAR* pBufferCurrPos = *ppMsgBufer;
-
-    SIP_UINT32 nLen = SIP_ZERO;
     /*Now check for length calculation with boundary or without boundary*/
     if (pszBoundary == SIP_NULL)
     {
         SipMsgBody* pBody = m_objBodyList.GetAt(SIP_ZERO);
-        pBody->EncodeSingleMsgBody(&pBufferCurrPos);
-        pBody->GetMsgBuffLen(&nLen);
+        return pBody->EncodeSingleMsgBody(objBuffer);
     }
     else
     {
-        if (EncodeBody(&pBufferCurrPos, pszBoundary) == SIP_FALSE)
-        {
-            SIP_DEBUG_WARNING(ESIPTRACE_MODENCODER, "Encode msg body fail", SIP_ZERO, SIP_ZERO);
-            return SIP_FALSE;
-        }
-        nLen = pBufferCurrPos - *ppMsgBufer;
+        return EncodeBody(objBuffer, pszBoundary);
     }
-
-    nMsgLen = nLen;
-
-    return SIP_TRUE;
 }
 
 SIP_BOOL SipMsgBodyList::AddBody(SipMsgBody* pBody)
@@ -944,13 +940,22 @@ SIP_BOOL SipMsgBodyList::DecodeMIMEBody(
     }
 
     /*Remove CRLF before boundary*/
-    pStartPt = SipAbnfUtil::SkipConsecutiveCrlf(pStartPt);
+    pStartPt = SipAbnfUtil::SkipConsecutiveCrlf(pStartPt, pEndPt);
 
     /*Get the boundrary (Find start of Transport -padding)*/
     /*Update start pt aftr  "--" */
     /*Get the boundrary (In case of No Transport -padding)*/
     /*Update the start point to the sart of boundary*/
-    pStartPt = pStartPt + SIP_TWO;
+    if (pEndPt - pStartPt >= SIP_TWO)
+    {
+        pStartPt = pStartPt + SIP_TWO;
+    }
+    else
+    {
+        SIP_DEBUG_WARNING(
+                ESIPTRACE_MODDECODER, "Buffer too short for boundary", SIP_ZERO, SIP_ZERO);
+        return SIP_FALSE;
+    }
     SIP_CHAR* pszTempBoundary = SIP_NULL;
     const SIP_CHAR* pTempPos = SIP_NULL;
 
@@ -981,7 +986,10 @@ SIP_BOOL SipMsgBodyList::DecodeMIMEBody(
     /*Update the start point till the start of boundary*/
     pStartPt = pStartPt + nBoundaryLen + SIP_ONE;
     /*Update the Start point to the Start Of headers*/
-    pStartPt = SipAbnfUtil::SkipWhiteSpaceFromLeft(pStartPt, pEndPt);
+    if (pStartPt < pEndPt)
+    {
+        pStartPt = SipAbnfUtil::SkipWhiteSpaceFromLeft(pStartPt, pEndPt - SIP_ONE);
+    }
 
     SIP_BOOL bBodyEnd = SIP_FALSE;
     while ((pStartPt <= pEndPt) && (bBodyEnd == SIP_FALSE))

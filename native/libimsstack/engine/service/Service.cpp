@@ -33,6 +33,7 @@
 #include "ISipHeader.h"
 #include "ISipMessage.h"
 #include "ISipServerConnection.h"
+#include "ISipTransportHelper.h"
 #include "ImsCoreContext.h"
 #include "PAccessNetworkInfoHeader.h"
 #include "Service.h"
@@ -40,6 +41,7 @@
 #include "SipConfigProxy.h"
 #include "SipDebug.h"
 #include "SipError.h"
+#include "SipFactory.h"
 #include "SipParameter.h"
 #include "SipParsingHelper.h"
 #include "SipStatusCode.h"
@@ -538,7 +540,7 @@ PUBLIC VIRTUAL ISipClientConnection* Service::CreateConnection(IN ISipDialog* pi
     if (!(SipConfigProxy::IsNoAcceptContactHeaderInBye(GetSlotId(), GetSipProfile()) &&
                 piSipMsg->GetMethod().Equals(SipMethod::BYE)))
     {
-        const ImsList<AString>& objAcceptContactsInDialog =
+        const ImsList<AString> objAcceptContactsInDialog =
                 ImsCoreContext::GetInstance()->GetCallerPreferenceManager()->GetAcceptContacts(
                         strDialogId);
 
@@ -881,6 +883,28 @@ PUBLIC VIRTUAL IMS_BOOL Service::InitAck(IN ISipClientConnection* piScc)
     // }
 
     return IMS_TRUE;
+}
+
+PUBLIC
+void Service::CloseClientInitiatedTcpConnection()
+{
+    const AStringArray& objServiceRoutes = GetServiceRoutes();
+
+    if (objServiceRoutes.IsEmpty())
+    {
+        // no-op
+        return;
+    }
+
+    const SipAddress objSipAddr(objServiceRoutes.GetElementAt(0));
+    const IpAddress objServerIpAddr(objSipAddr.GetHost());
+
+    if (!objServerIpAddr.IsUnknownAddress())
+    {
+        IMS_TRACE_I("Close TCP connection forcibly", 0, 0, 0);
+        SipFactory::GetTransportHelper(GetSlotId())
+                ->DestroyTcpSocket(GetIpAddress(), 0, objServerIpAddr, objSipAddr.GetPort());
+    }
 }
 
 PUBLIC
@@ -1402,6 +1426,14 @@ IMS_BOOL Service::ValidateRequestUri(IN const SipAddress& objRequestUri,
         IN const ISipDialog* piDialog /*= IMS_NULL*/,
         IN IMS_BOOL bIsMidDialogRequest /*= IMS_FALSE*/)
 {
+    const SipConfig* pSipConfig = ConfigurationManager::GetInstance()->GetSipConfig(GetSlotId());
+
+    if (pSipConfig != IMS_NULL && pSipConfig->ShouldSkipRequestUriValidation())
+    {
+        IMS_TRACE_D("Skip R-URI validation", 0, 0, 0);
+        return IMS_TRUE;
+    }
+
     if (bIsMidDialogRequest)
     {
         // Checks GRUU identities if it is supported
@@ -1446,8 +1478,7 @@ IMS_BOOL Service::ValidateRequestUri(IN const SipAddress& objRequestUri,
                     }
                 }
 
-                IMS_TRACE_D("Request-URI contains a 'gr' parameter & GRUU ids are not matched", 0,
-                        0, 0);
+                IMS_TRACE_D("R-URI contains a 'gr' parameter & GRUU ids are not matched", 0, 0, 0);
 
                 return IMS_FALSE;
             }
@@ -1501,7 +1532,7 @@ IMS_BOOL Service::ValidateRequestUri(IN const SipAddress& objRequestUri,
 
         if ((pContact != IMS_NULL) && pContact->Equals(objRequestUri))
         {
-            IMS_TRACE_D("Request-URI matches the contact address for outgoing message", 0, 0, 0);
+            IMS_TRACE_D("R-URI matches the contact address for outgoing message", 0, 0, 0);
             return IMS_TRUE;
         }
     }
@@ -1545,8 +1576,7 @@ IMS_BOOL Service::ValidateRequestUri(IN const SipAddress& objRequestUri,
                     }
                 }
 
-                IMS_TRACE_D("Request-URI contains a 'gr' parameter & GRUU ids are not matched", 0,
-                        0, 0);
+                IMS_TRACE_D("R-URI contains a 'gr' parameter & GRUU ids are not matched", 0, 0, 0);
 
                 return IMS_FALSE;
             }
@@ -1565,13 +1595,21 @@ IMS_BOOL Service::ValidateRequestUri(IN const SipAddress& objRequestUri,
 
         if ((pContact != IMS_NULL) && pContact->Equals(objRequestUri))
         {
-            IMS_TRACE_D("Request-URI matches the contact address for outgoing message", 0, 0, 0);
+            IMS_TRACE_D("R-URI matches the contact address for outgoing message", 0, 0, 0);
             return IMS_TRUE;
         }
     }
 
     IMS_BOOL bIsSameIpAndPort =
             ValidateRequestUriForIpAndPort(objRequestUri, piDialog, bIsMidDialogRequest);
+
+    if (bIsMidDialogRequest && bIsSameIpAndPort)
+    {
+        // Some carriers or TE script case:
+        // - Validate the hostport field only for the mid-dialog requests.
+        // R-URI is verified loosely because extra validation is handled via SIP dialog matching.
+        return IMS_TRUE;
+    }
 
     // Checks if the public user identity matches or not
     for (IMS_UINT32 i = 0; i < m_objAuthorizedUserIds.GetSize(); ++i)
@@ -1600,7 +1638,7 @@ IMS_BOOL Service::ValidateRequestUri(IN const SipAddress& objRequestUri,
         {
             // TE script case:
             // The user-info field is set to the user-info of public user identity, and
-            // the host-info field is set to the IP/port of this UA.
+            // the hostport field is set to the IP/port of this UA.
             return IMS_TRUE;
         }
     }
@@ -1608,7 +1646,7 @@ IMS_BOOL Service::ValidateRequestUri(IN const SipAddress& objRequestUri,
     if (objRequestUri.GetUser().GetLength() == 0)
     {
         // Some carriers or TE script case:
-        // If the user-info field is empty, then validate the host-info (IP/Port) only.
+        // If the user-info field is empty, then validate the hostport field only.
         return bIsSameIpAndPort;
     }
 
@@ -2142,30 +2180,7 @@ void Service::SetGruuOptionTagInMidDialog(
     }
 }
 
-PRIVATE
-void Service::CreateDefaultPublicUserId()
-{
-    const ConfigurationManager* pConfigMngr = ConfigurationManager::GetInstance();
-
-    // Read a default public user identity
-    if (!m_bProvisionedUserId)
-    {
-        const SubscriberConfig* pSubsConfig =
-                pConfigMngr->GetSubscriberConfig(SubscriberConfig::GetDefaultId(), GetSlotId());
-
-        if (pSubsConfig == IMS_NULL)
-        {
-            return;
-        }
-
-        if (!m_objImpu.Create(pSubsConfig->GetPublicUserId()))
-        {
-            IMS_TRACE_E(0, "Creating a default public user identity of the device failed", 0, 0, 0);
-        }
-    }
-}
-
-PRIVATE
+PROTECTED
 IMS_BOOL Service::SetPPreferredIdentityHeader(
         IN IMS_SINT32 nPreferredId, IN_OUT ISipMessage*& piSipMsg) const
 {
@@ -2223,9 +2238,10 @@ IMS_BOOL Service::SetPPreferredIdentityHeader(
     for (IMS_SINT32 i = 0; i < objAssociatedUris.GetCount(); ++i)
     {
         const AString& strId = objAssociatedUris.GetElementAt(i);
+        const AString strIdLower = strId.MakeLower();
 
-        if ((bTopmostSip && (strId.Contains("sip:") || strId.Contains("sips:"))) ||
-                (!bTopmostSip && strId.Contains("tel:")))
+        if ((bTopmostSip && (strIdLower.Contains("sip:") || strIdLower.Contains("sips:"))) ||
+                (!bTopmostSip && strIdLower.Contains("tel:")))
         {
             if (piSipMsg->AddHeader(ISipHeader::P_PREFERRED_IDENTITY, strId) != IMS_SUCCESS)
             {
@@ -2246,9 +2262,10 @@ IMS_BOOL Service::SetPPreferredIdentityHeader(
         for (IMS_SINT32 i = 0; i < objAssociatedUris.GetCount(); ++i)
         {
             const AString& strId = objAssociatedUris.GetElementAt(i);
+            const AString strIdLower = strId.MakeLower();
 
-            if ((bTopmostSip && strId.Contains("tel:")) ||
-                    (!bTopmostSip && (strId.Contains("sip:") || strId.Contains("sips:"))))
+            if ((bTopmostSip && strIdLower.Contains("tel:")) ||
+                    (!bTopmostSip && (strIdLower.Contains("sip:") || strIdLower.Contains("sips:"))))
             {
                 if (piSipMsg->AddHeader(ISipHeader::P_PREFERRED_IDENTITY, strId) != IMS_SUCCESS)
                 {
@@ -2267,8 +2284,9 @@ IMS_BOOL Service::SetPPreferredIdentityHeader(
             for (IMS_SINT32 i = 0; i < objAssociatedUris.GetCount(); ++i)
             {
                 const AString& strId = objAssociatedUris.GetElementAt(i);
+                const AString strIdLower = strId.MakeLower();
 
-                if (strId.Contains("sip:") || strId.Contains("sips:"))
+                if (strIdLower.Contains("sip:") || strIdLower.Contains("sips:"))
                 {
                     if (piSipMsg->AddHeader(ISipHeader::P_PREFERRED_IDENTITY, strId) != IMS_SUCCESS)
                     {
@@ -2282,6 +2300,29 @@ IMS_BOOL Service::SetPPreferredIdentityHeader(
     }
 
     return IMS_TRUE;
+}
+
+PRIVATE
+void Service::CreateDefaultPublicUserId()
+{
+    const ConfigurationManager* pConfigMngr = ConfigurationManager::GetInstance();
+
+    // Read a default public user identity
+    if (!m_bProvisionedUserId)
+    {
+        const SubscriberConfig* pSubsConfig =
+                pConfigMngr->GetSubscriberConfig(SubscriberConfig::GetDefaultId(), GetSlotId());
+
+        if (pSubsConfig == IMS_NULL)
+        {
+            return;
+        }
+
+        if (!m_objImpu.Create(pSubsConfig->GetPublicUserId()))
+        {
+            IMS_TRACE_E(0, "Creating a default public user identity of the device failed", 0, 0, 0);
+        }
+    }
 }
 
 PRIVATE

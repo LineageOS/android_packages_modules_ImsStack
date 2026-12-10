@@ -239,15 +239,27 @@ PUBLIC
 IMS_RESULT SessionEx::RespondToPrack(
         IN IMS_SINT32 nStatusCode, IN const AString& strReason /*= AString::ConstNull()*/)
 {
+    IMS_BOOL bSessionEstablished = (GetState() == STATE_ESTABLISHED);
+
     if (m_pRprHelper == IMS_NULL)
     {
-        Ims::SetLastError(ImsError::ILLEGAL_STATE);
+        if (bSessionEstablished)
+        {
+            IMS_TRACE_I("No ReliableProvResponseHelper in the ESTABLISHED state - "
+                        "Maybe delayed PRACK is being proceeded without helper.",
+                    0, 0, 0);
+        }
+        else
+        {
+            Ims::SetLastError(ImsError::ILLEGAL_STATE);
 
-        IMS_TRACE_E(0, "ReliableProvResponseHelper is null", 0, 0, 0);
-        return IMS_FAILURE;
+            IMS_TRACE_E(0, "ReliableProvResponseHelper is null", 0, 0, 0);
+            return IMS_FAILURE;
+        }
     }
 
-    if (m_pRprHelper->GetState() != ReliableProvResponseHelper::STATE_PRACK_RECEIVED)
+    if (m_pRprHelper != IMS_NULL &&
+            m_pRprHelper->GetState() != ReliableProvResponseHelper::STATE_PRACK_RECEIVED)
     {
         Ims::SetLastError(ImsError::ILLEGAL_STATE);
 
@@ -272,7 +284,7 @@ IMS_RESULT SessionEx::RespondToPrack(
     IMS_BOOL bHasSdpAnswer = IMS_FALSE;
     IMS_BOOL bIsPrackRejected = IMS_FALSE;
 
-    if (SipStatusCode::IsFinal(nStatusCode) &&
+    if (!bSessionEstablished && SipStatusCode::IsFinal(nStatusCode) &&
             GetOfferAnswerState() == SdpOaState::STATE_OFFER_CHANGE_RECEIVED)
     {
         IMS_BOOL bHasSdpInRequest = IMS_FALSE;
@@ -319,7 +331,10 @@ IMS_RESULT SessionEx::RespondToPrack(
         }
 
         CloseConnection(IMessage::SESSION_PRACK);
-        m_pRprHelper->UpdateOnOperationFailed();
+        if (m_pRprHelper != IMS_NULL)
+        {
+            m_pRprHelper->UpdateOnOperationFailed();
+        }
         return IMS_FAILURE;
     }
 
@@ -337,7 +352,10 @@ IMS_RESULT SessionEx::RespondToPrack(
         RestoreEx();
     }
 
-    m_pRprHelper->UpdateOnMessageSent(piSsc->GetMessage());
+    if (m_pRprHelper != IMS_NULL)
+    {
+        m_pRprHelper->UpdateOnMessageSent(piSsc->GetMessage());
+    }
 
     CloseConnection(IMessage::SESSION_PRACK);
 
@@ -840,19 +858,37 @@ PROTECTED VIRTUAL void SessionEx::NotifySipResponse(IN ISipClientConnection* piS
 {
     IMS_SINT32 nSipMethod = piScc->GetMethod().ToInt();
 
-    // If a final response to INVITE request is received, then abort PRACK transaction.
-    if ((nSipMethod == SipMethod::INVITE) && SipStatusCode::IsFinal(piScc->GetStatusCode()))
+    if (nSipMethod == SipMethod::INVITE && m_pRprHelper != IMS_NULL)
     {
-        if ((m_pRprHelper != IMS_NULL) &&
-                (m_pRprHelper->GetState() == ReliableProvResponseHelper::STATE_PRACK_SENT))
+        if (m_pRprHelper->GetState() == ReliableProvResponseHelper::STATE_PRACK_SENT)
         {
-            m_pRprHelper->UpdateOnOperationFailed();
-            CloseConnection(IMessage::SESSION_PRACK);
-
-            if (SipStatusCode::IsFinalSuccess(piScc->GetStatusCode()))
+            // If a final response to INVITE request is received, then abort PRACK transaction.
+            if (SipStatusCode::IsFinal(piScc->GetStatusCode()))
             {
-                PostMessage(AMSG_SESSIONEX_PRACK_DELIVERED, 0, 0);
+                m_pRprHelper->UpdateOnOperationFailed();
+                CloseConnection(IMessage::SESSION_PRACK);
+
+                // A successful response is considered as PRACK is successfully delivered.
+                if (SipStatusCode::IsFinalSuccess(piScc->GetStatusCode()))
+                {
+                    PostMessage(AMSG_SESSIONEX_PRACK_DELIVERED, 0, 0);
+                }
             }
+            else if (SipStatusCode::IsProvisional(piScc->GetStatusCode()) &&
+                    piScc->GetMessage()->IsMessageRpr())
+            {
+                // Add a pending RPR and it will be processed following either a PRACK response or
+                // a transaction timeout.
+                IMS_TRACE_I("PRACK txn is in progress, next RPR is pending", 0, 0, 0);
+                m_pRprHelper->AddPendingRpr(piScc);
+                return;
+            }
+        }
+
+        // Clear all pending RPRs to avoid a dangling pointer (e.g., 422).
+        if (SipStatusCode::IsFinalFailure(piScc->GetStatusCode()))
+        {
+            m_pRprHelper->RemoveAllPendingRprs();
         }
     }
 
@@ -927,6 +963,9 @@ PROTECTED VIRTUAL void SessionEx::NotifySipError(
                 CloseConnection(IMessage::SESSION_PRACK);
 
                 PostMessage(AMSG_SESSIONEX_PRACK_DELIVERY_FAILED, 0, 0);
+
+                // Handle a pending RPR if present
+                HandlePendingRpr();
             }
             break;
         case SipMethod::UPDATE:
@@ -975,7 +1014,7 @@ PROTECTED VIRTUAL IMS_BOOL SessionEx::SendRequestToChallenge(IN ISipClientConnec
 
         return IMS_TRUE;
     }
-    else if (objMethod.Equals(SipMethod::UPDATE) && (m_nEarlyState != EARLY_STATE_UPDATE_SENT))
+    else if (objMethod.Equals(SipMethod::UPDATE) && (m_nEarlyState == EARLY_STATE_UPDATE_SENT))
     {
         // Clear the connection to preserve the SIP connection
         ClearConnection(IMessage::SESSION_EARLY_UPDATE);
@@ -1217,25 +1256,11 @@ PROTECTED VIRTUAL IMS_RESULT SessionEx::HandleRequestToUpdate(IN ISipServerConne
             }
         }
         // 140818, CONDITION_ACK_WAITING_STATE
+        // [b/494796864] In STATE_REESTABLISHING (re-INVITE 200 OK sent), incoming UPDATE
+        // is accepted and handled in Session::HandleRequestToUpdate as an early ACK confirmation.
         else if (nState == STATE_REESTABLISHING)
         {
-            if ((piSipMsg != IMS_NULL) && (piSipMsg->GetSdpBodyPart() != IMS_NULL))
-            {
-                const IMessage* piMessage = GetPreviousRequest(IMessage::SESSION_UPDATE);
-
-                // re-INVITE only case
-                if (piMessage != IMS_NULL)
-                {
-                    if (piMessage->GetState() == IMessage::STATE_RECEIVED)
-                    {
-                        nStatusCode = SipStatusCode::SC_500;
-                    }
-                    else
-                    {
-                        nStatusCode = SipStatusCode::SC_491;
-                    }
-                }
-            }
+            IMS_TRACE_D("UPDATE received in STATE_REESTABLISHING; delegate to Session", 0, 0, 0);
         }
         else if (IsSdpOaInPreviewMode())
         {
@@ -1584,6 +1609,23 @@ PROTECTED VIRTUAL void SessionEx::Timer_TimerExpired(IN ITimer* piTimer)
     }
 }
 
+PROTECTED
+void SessionEx::HandlePendingRpr()
+{
+    if (m_pRprHelper == IMS_NULL)
+    {
+        return;
+    }
+
+    ISipClientConnection* piScc = m_pRprHelper->RemovePendingRpr();
+
+    if (piScc != IMS_NULL)
+    {
+        IMS_TRACE_I("Handle a pending RPR", 0, 0, 0);
+        NotifySipResponse(piScc);
+    }
+}
+
 PRIVATE
 AString SessionEx::AdjustSessionExpiresHeader(
         IN const AString& strRequestSe, IN const AString& strResponseSe)
@@ -1854,8 +1896,10 @@ void SessionEx::HandleResponseToPrack(IN ISipClientConnection* piScc)
     }
 
     m_pRprHelper->UpdateOnMessageReceived(piScc->GetMessage());
-
     CloseConnection(IMessage::SESSION_PRACK);
+
+    // Handle a pending RPR if present
+    HandlePendingRpr();
 }
 
 PRIVATE

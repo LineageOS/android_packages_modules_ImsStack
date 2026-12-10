@@ -17,11 +17,13 @@
 package com.android.imsstack.enabler.ssc;
 
 import android.annotation.NonNull;
+import android.text.TextUtils;
+
+import androidx.annotation.VisibleForTesting;
 
 import com.android.imsstack.enabler.ssc.data.SscServiceData;
 import com.android.imsstack.enabler.ssc.data.SscServiceQueryData;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -96,6 +98,19 @@ public class SscXmlGov {
         return mSimservDoc != null;
     }
 
+    protected boolean hasRule(SscServiceData data) {
+        int mediaType = (data.getServiceClass() == SscServiceClassUtil.SERVICE_CLASS_VIDEO)
+                ? SscXmlFormat.MEDIA_TYPE_VIDEO : SscXmlFormat.MEDIA_TYPE_AUDIO;
+        String ruleId = SscXmlFormat.getRuleId(data.getSlotId(), mediaType,
+                data.getSsType().getSsName(), data.getCondition());
+
+        if (TextUtils.isEmpty(ruleId)) {
+            return false;
+        }
+
+        return mSimservDoc != null && (mSimservDoc.getElementById(ruleId) != null);
+    }
+
     protected SscServiceData parseXmlStream(@NonNull SscServiceQueryData queryData,
             @NonNull Document document) {
         Element rootElement = document.getDocumentElement();
@@ -114,7 +129,7 @@ public class SscXmlGov {
             document = getDocFromString(strDocument);
         }
 
-        if (queryData.getSsType() == ESsType.NONE
+        if ((queryData.getSsType() == ESsType.NONE || queryData.getSsType() == ESsType.CB)
                 && queryData.getResponseCode() == SscConstant.HTTP_OK) {
             if (SscConfig.isOmitNamespaceOfDocumentElement(slotId)) {
                 ImsLog.d(slotId, "remove namespace of root element");
@@ -155,7 +170,11 @@ public class SscXmlGov {
         mSimservDocForUpdate.appendChild(rootElement);
 
         Element resultXml = mSscXmlCreator.createXml(mSimservDocForUpdate, data);
-        return getStringFromDoc(resultXml);
+        String xmlStream = getStringFromDoc(resultXml);
+        if (xmlStream != null && SscConfig.shouldRemoveNamespaceDeclarationsInXml(mSlotId)) {
+            xmlStream = xmlStream.replaceAll("\\s*xmlns:[a-zA-Z0-9]+=\"[^\"]*\"", "");
+        }
+        return xmlStream;
     }
 
     private void cacheXmlData(Document doc) {

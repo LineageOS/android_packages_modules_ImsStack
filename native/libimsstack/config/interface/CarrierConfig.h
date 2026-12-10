@@ -210,18 +210,40 @@ public:
 
         static const IMS_CHAR KEY_SDP_NEGOTIATION_REQUIRED_FOR_NON_RPR_BOOL[];
         static const IMS_CHAR KEY_REQUEST_URI_VALIDATION_REQUIRED_IN_MID_DIALOG_BOOL[];
+
+        /**
+         * Specifies whether to validate the Request-URI for incoming SIP requests.
+         *
+         * This config is set to {@code false} by default.
+         * When this config is enabled, it skips Request-URI validation
+         * for all incoming SIP requests, including mid-dialog requests.
+         */
+        static const IMS_CHAR KEY_SKIP_REQUEST_URI_VALIDATION_BOOL[];
         static const IMS_CHAR
                 KEY_SESSION_TIMER_UPDATE_REQUIRED_IN_SESSION_UPDATE_BY_REINVITE_BOOL[];
         static const IMS_CHAR KEY_ALLOW_SESSION_TIMER_TURN_OFF_BOOL[];
+        static const IMS_CHAR KEY_ADD_CONTENT_LENGTH_FOR_SDP_IN_MULTIPART_BODY_BOOL[];
         static const IMS_CHAR
                 KEY_ALLOW_SIP_INSTANCE_PARAM_IN_CONTACT_FOR_NON_REGISTER_REQUEST_BOOL[];
+        static const IMS_CHAR KEY_IGNORE_TRANSPORT_PARAMETER_FOR_CONTACT_URI_COMPARISON_BOOL[];
         static const IMS_CHAR KEY_IGNORE_UDP_TRANSPORT_PARAMETER_FOR_OUTGOING_REQUEST_BOOL[];
+        static const IMS_CHAR KEY_SUPPORT_IMSI_BASED_IMPU_WHEN_EF_IMPU_EMPTY_BOOL[];
+        static const IMS_CHAR KEY_USE_IMPLICIT_ROUTE_FOR_OUTGOING_REQUEST_BOOL[];
         static const IMS_CHAR KEY_SIP_TIMER_100_TRYING_MILLIS_INT[];
         static const IMS_CHAR KEY_USE_RESET_WHEN_CLOSING_SIP_TCP_CONNECTION_BOOL[];
         static const IMS_CHAR KEY_USE_TUPLE_ELEMENT_IN_GEOLOCATION_PIDF_BOOL[];
         static const IMS_CHAR KEY_ALLOW_UNKNOWN_COUNTRY_ELEMENT_IN_GEOLOCATION_PIDF_BOOL[];
         static const IMS_CHAR KEY_ALLOW_NO_POSITION_IN_GEOLOCATION_PIDF_BOOL[];
         static const IMS_CHAR KEY_SET_SDP_DIRECTION_ATTRIBUTE_FOR_REMOVED_MEDIA_BOOL[];
+
+        /**
+         * Specifies whether to validate the SDP direction attributes
+         * during SDP offer/answer exchange.
+         *
+         * This config is set to {@code false} by default.
+         * When this config is enabled, it skips the validation of SDP direction.
+         */
+        static const IMS_CHAR KEY_SKIP_SDP_DIRECTION_VALIDATION_BOOL[];
         static const IMS_CHAR KEY_SUPPORT_SDP_PRECONDITION_BOOL[];
         static const IMS_CHAR KEY_HIDE_MAC_ADDRESS_IN_PANI_HEADER_INT[];
         static const IMS_CHAR KEY_SUPPORT_COUNTRY_PARAM_IN_PANI_HEADER_BOOL[];
@@ -331,6 +353,16 @@ public:
         static const IMS_CHAR KEY_CALL_END_AND_PDN_REACTIVATION_BY_REG_TERMINATED_BOOL[];
 
         /**
+         * Specifies whether TTY mode triggers IMS deregistration on carriers that do not support
+         * VoLTE TTY.
+         *
+         * Possible Values:
+         *   {@code true}
+         *   {@code false}
+         */
+        static const IMS_CHAR KEY_DEREG_REQUIRED_WHEN_TTY_ENABLED_BOOL[];
+
+        /**
          * Specifies whether or not to destroy unsecure TCP socket when the registration is
          * accomplished.
          *
@@ -359,6 +391,16 @@ public:
          *   {@code false}
          */
         static const IMS_CHAR KEY_HOLD_REG_WITH_IPCAN_CHANGED_DURING_IMS_CALL_BOOL[];
+
+        /**
+         * Specifies whether to ignore the registration retry timer and trigger the initial
+         * registration immediately when IP-CAN changes.
+         *
+         * Possible Values:
+         *   {@code true}
+         *   {@code false}
+         */
+        static const IMS_CHAR KEY_IGNORE_RETRY_TIMER_ON_IPCAN_CHANGE_BOOL[];
 
         /**
          * Specifies whether IMS de-registers if the network is changed to 3G while IMS
@@ -415,6 +457,16 @@ public:
         static const IMS_CHAR KEY_KEEP_EXISTING_PCSCF_ON_PCSCF_CHANGE_DURING_THE_CALL_BOOL[];
 
         /**
+         * Specifies whether to keep IMS PDN or release it when IMS registration is terminated
+         * by Network initiated deregistration.
+         *
+         * Possible Values:
+         *   {@code true}
+         *   {@code false}
+         */
+        static const IMS_CHAR KEY_KEEP_PDN_UP_ON_NETWORK_INITIATED_DEREGISTRATION_BOOL[];
+
+        /**
          * Specifies whether to keep the count of IMS registrations failures even when PDN is
          * reconnected.
          *
@@ -464,6 +516,15 @@ public:
          *   {@code false}
          */
         static const IMS_CHAR KEY_REG_RETRY_WITH_IP_VER_FALLBACK_BOOL[];
+
+        /**
+         * Specifies whether network request should be removed when VoLTE is off.
+         *
+         * Possible Values:
+         *   {@code true}
+         *   {@code false}
+         */
+        static const IMS_CHAR KEY_REMOVE_NETWORK_REQUEST_ON_VOLTE_OFF_BOOL[];
 
         /**
          * Specifies whether it should be removed old security association information during
@@ -518,6 +579,34 @@ public:
         static const IMS_CHAR KEY_SIP_OVER_IPSEC_ENABLED_IN_ROAMING_BOOL[];
 
         /**
+         * Specifies whether to provide P-CSCF address during IMS registration.
+         *
+         * Possible Values:
+         *   {@code true}
+         *   {@code false}
+         */
+        static const IMS_CHAR KEY_SUPPORT_PCSCF_ADDRESS_ON_REGISTRATION_BOOL[];
+
+        /**
+         * Specifies whether to support SIP Security Agreement Required.
+         *
+         * Possible Values:
+         *   {@code true}
+         *   {@code false}
+         */
+        static const IMS_CHAR KEY_SUPPORT_SIP_SECURITY_AGREEMENT_REQUIRED_BOOL[];
+
+        /**
+         * Specifies if sms is supported only when +g.3gpp.smsip feature tag is present in
+         * the 200 OK response to REGISTER message.
+         *
+         * Possible Values:
+         *   {@code true}
+         *   {@code false}
+         */
+        static const IMS_CHAR KEY_SUPPORT_SMS_BASED_ON_NETWORK_FOR_REG_BOOL[];
+
+        /**
          * Specifies if verstat is supported only when +g.3gpp.verstat feature tag is present in
          * the 200 OK response to REGISTER message.
          *
@@ -536,6 +625,16 @@ public:
          *   {@code false}
          */
         static const IMS_CHAR KEY_SUPPORT_VERSTAT_FOR_REG_BOOL[];
+
+        /**
+         * Specifies whether to update the UE's home domain name using the domain information
+         * found in the P-Associated-URI header of a REGISTER 200 OK response.
+         *
+         * Possible Values:
+         *   {@code true}
+         *   {@code false}
+         */
+        static const IMS_CHAR KEY_UPDATE_HOME_DOMAIN_NAME_FROM_P_ASSOCIATED_URI_BOOL[];
 
         /**
          * Specifies whether to update ongoing reg retry timer when ims establishment timer is
@@ -677,6 +776,17 @@ public:
         static const IMS_CHAR KEY_IMS_ESTABLISHMENT_TIME_FOR_NR_SEC_INT[];
 
         /**
+         * Specifies IMS establishment time for WLAN.
+         *
+         * IMS establishment time is supported when a new IMS registration is
+         * initiated.
+         *
+         * Possible Values:
+         *   {@code 0}
+         */
+        static const IMS_CHAR KEY_IMS_ESTABLISHMENT_TIME_FOR_WLAN_SEC_INT[];
+
+        /**
          * Specifies the preferred IP version priority for connection.
          *
          * Possible Values:
@@ -755,6 +865,22 @@ public:
          *   {@code 0}
          */
         static const IMS_CHAR KEY_REG_DEFAULT_WAIT_TIME_INT[];
+
+        /**
+         * Specifies the mode for including the Geolocation-Routing header for registration.
+         *
+         * Possible Values:
+         *   {@code REG_GEOLOCATION_HEADER_MODE_NOT_PRESENT} (0) : The Geolocation-Routing header is
+         *   not included.
+         *   {@code REG_GEOLOCATION_HEADER_MODE_INCLUDE_YES_ON_IWLAN} (1) : Include "yes" in the
+         *   Geolocation-Routing header only when on IWLAN.
+         */
+        static const IMS_CHAR KEY_REG_GEOLOCATION_ROUTING_HEADER_MODE_INT[];
+        enum
+        {
+            REG_GEOLOCATION_HEADER_MODE_NOT_PRESENT = 0,
+            REG_GEOLOCATION_HEADER_MODE_INCLUDE_YES_ON_IWLAN = 1
+        };
 
         /**
          * Specifies how to handle the registration when registration is refresh during out of
@@ -1015,6 +1141,28 @@ public:
         };
 
         /**
+         * Specifies the policies that are needed to keep the IMS registration with sms
+         * feature tag.
+         *
+         * Possible Values:
+         *   {@code UNAVAILABLE_FEATURE_POLICY_3G} (3)
+         */
+        static const IMS_CHAR KEY_KEEP_REG_WITH_SMS_FEATURE_TAG_POLICY_INT_ARRAY[];
+
+        /**
+         * Specifies the list of Radio Access Technologies (RATs) that are allowed to linger
+         * IMS registration tracking without blocking under cellular Out-Of-Service (OOS) state.
+         *
+         * Possible Values:
+         *   {@code CarrierConfig::Ims::ACCESS_NETWORK_TYPE_GERAN} (1)
+         *   {@code CarrierConfig::Ims::ACCESS_NETWORK_TYPE_UTRAN} (2)
+         *   {@code CarrierConfig::Ims::ACCESS_NETWORK_TYPE_EUTRAN} (3)
+         *   {@code CarrierConfig::Ims::ACCESS_NETWORK_TYPE_IWLAN} (5)
+         *   {@code CarrierConfig::Ims::ACCESS_NETWORK_TYPE_NGRAN} (6)
+         */
+        static const IMS_CHAR KEY_LINGER_SUPPORTED_RATS_INT_ARRAY[];
+
+        /**
          * If the PDN connection request is rejected with an operator specific error cause
          * (ex. 28 or 33), UE should treat these cause codes as permanent errors and
          * make no additional attempts to establish a PDN connection to the IMS APN
@@ -1035,6 +1183,20 @@ public:
          *   {@code 504}
          */
         static const IMS_CHAR KEY_REG_ERR_CODE_FOR_PCSCF_DISCOVERY_INT_ARRAY[];
+
+        /**
+         * Specifies the list of RATs where receiving a new P-CSCF list from the network
+         * triggers a initial registration to the highest-priority entry.
+         * For the specified RATs, the UE treats any updated P-CSCF list as a different
+         * configuration, ensuring a new connection is established based on the network's
+         * provided priority, regardless of whether the currently connected P-CSCF
+         * remains in the list.
+         *
+         * Possible Values:
+         *   {@code CarrierConfig::Ims::ACCESS_NETWORK_TYPE_EUTRAN} (3)
+         *   {@code CarrierConfig::Ims::ACCESS_NETWORK_TYPE_NGRAN} (6)
+         */
+        static const IMS_CHAR KEY_REG_INITIAL_ON_PCSCF_UPDATE_RAT_INT_ARRAY[];
 
         /**
          * Specifies the number of error code considered the final result.
@@ -1098,6 +1260,18 @@ public:
          *   {@code {0}} REG_ERROR_CODE_TIMER_F
          */
         static const IMS_CHAR KEY_REREG_ERR_CODE_FOR_INIT_REG_WITH_AVAILABLE_PCSCF_INT_ARRAY[];
+
+        /**
+         * Specifies the list of Radio Access Technology (RAT) types for which IMS re-registration
+         * is initiated upon detecting a Public Land Mobile Network (PLMN) change.
+         *
+         * Possible Values:
+         *   {@code ACCESS_NETWORK_TYPE_GERAN} (1)
+         *   {@code ACCESS_NETWORK_TYPE_UTRAN} (2)
+         *   {@code ACCESS_NETWORK_TYPE_EUTRAN} (3)
+         *   {@code ACCESS_NETWORK_TYPE_NGRAN} (6)
+         */
+        static const IMS_CHAR KEY_REREG_ON_PLMN_CHANGE_RAT_INT_ARRAY[];
 
         /**
          * Specifies the list of error cause that results in new registration
@@ -1898,6 +2072,24 @@ public:
         static const IMS_CHAR KEY_EREG_RETRY_TIMER_MILLIS_INT[];
 
         /**
+         * Specifies the emergency registration retry policy with IP version fallback.
+         *
+         * Possible Values:
+         *   {@code IPV_FB_NONE} (0)
+         *   {@code IPV_FB_HOME} (1)
+         *   {@code IPV_FB_ROAM} (2)
+         *   {@code IPV_FB_HOME_ROAM} (3)
+         */
+        static const IMS_CHAR KEY_EREG_RETRY_WITH_IP_VER_FALLBACK_POLICY_INT[];
+        enum
+        {
+            IPV_FB_NONE = 0,
+            IPV_FB_HOME = 1,
+            IPV_FB_ROAM = 2,
+            IPV_FB_HOME_ROAM = 3
+        };
+
+        /**
          * Specifies waiting max timer for completing normal IMS registration before the emergency
          * call is performed. After the timer is expired, the emergency call is handled as failure.
          *
@@ -1974,6 +2166,16 @@ public:
          *   {@code 8}}
          */
         static const IMS_CHAR KEY_NETWORK_ATTACH_REJECT_CAUSES_FOR_CROSS_STACK_REDIAL_INT_ARRAY[];
+
+        /**
+         * Specifies the country ISOs where RTT is supported in simless emergency cases.
+         * Values should be ISO3166 country codes in lowercase.
+         *
+         * Possible Values:
+         *   {@code us}
+         *   {@code ca}
+         */
+        static const IMS_CHAR KEY_COUNTRIES_SIMLESS_EMERGENCY_RTT_SUPPORTED_STRING_ARRAY[];
 
         /**
          * Specifies the PLMNs that require UE to release an emergency PDN/PDU after an
@@ -2072,6 +2274,18 @@ public:
          *   An integer value representing the timeout in milliseconds.
          */
         static const IMS_CHAR KEY_EMERGENCY_18X_TIMER_MILLIS_INT[];
+
+        /**
+         * Specifies the interval in milliseconds between silent redial attempts on the same P-CSCF
+         * for emergency calls.
+         *
+         * This is the wait time before the UE tries to redial the emergency call after a failure
+         * that triggers the silent redial mechanism (e.g., specific error codes).
+         *
+         * Possible Values:
+         *   Positive integer (e.g., {@code 2000})
+         */
+        static const IMS_CHAR KEY_SILENT_REDIAL_INTERVAL_MILLIS_INT[];
 
         /**
          * Specifies the duration in milliseconds of the guard timer for automatically upgrading
@@ -2222,6 +2436,23 @@ public:
         static const IMS_CHAR KEY_REJECT_CODE_AND_REASON_CODE_SET_STRING_ARRAY[];
 
         /**
+         * Specifies the reason code override set for emergency calls.
+         *
+         * This allows carrier-specific adjustments to the call termination reason,
+         * for instance, to prevent or force domain selection attempts by APDS after certain errors
+         * or timeouts. The override is applied to the CallReasonInfo.mCode value.
+         *
+         * Each string item in the array must be in the format: "OriginalCode:OverrideCode"
+         * where both codes are integer representations of internal CallReasonInfo codes.
+         *
+         * Example:
+         *  <item value="202:202"/>
+         *  This ensures that if the internal reason code is CODE_TIMEOUT_NO_ANSWER (202),
+         *  it remains 202 and is not remapped to a code that might trigger domain selection.
+         */
+        static const IMS_CHAR KEY_REASON_CODE_OVERRIDE_SET_STRING_ARRAY[];
+
+        /**
          * Specifies the mapping between SIP reject codes and subsequent actions for initial
          * emergency call setup.
          *
@@ -2260,6 +2491,8 @@ public:
          *      Silently redials to an alternate P-CSCF, but only tries once.
          *   8: {@code START_ERROR_ACTION_SILENT_REINVITE_TO_ALTERNATE_PCSCF} -
          *      Silently redials to an alternate P-CSCF.
+         *   9: {@code START_ERROR_ACTION_SILENT_REINVITE} -
+         *      Silently redials on the same P-CSCF with configured retry limits.
          */
         static const IMS_CHAR KEY_REJECT_CODE_AND_ACTION_SET_STRING_ARRAY[];
         enum
@@ -2272,7 +2505,8 @@ public:
             START_ERROR_ACTION_CROSS_SIM_PERM_FAILURE = 5,
             START_ERROR_ACTION_TERMINATE = 6,
             START_ERROR_ACTION_SILENT_REINVITE_TO_ALTERNATE_PCSCF_ONCE = 7,
-            START_ERROR_ACTION_SILENT_REINVITE_TO_ALTERNATE_PCSCF = 8
+            START_ERROR_ACTION_SILENT_REINVITE_TO_ALTERNATE_PCSCF = 8,
+            START_ERROR_ACTION_SILENT_REINVITE = 9
         };
 
         /**
@@ -2348,6 +2582,16 @@ public:
                 KEY_PLMN_ALLOWING_GEOLOCATION_PIDF_IN_SIP_INVITE_NO_UICC_STRING_ARRAY[];
 
         /**
+         * Specifies the list of Serving PLMNs where Geolocation PIDF-LO is required in the SIP
+         * INVITE for emergency calls.
+         *
+         * Possible Values:
+         *   String array of PLMNs (MCC:) or (MCC:MNC1,MNC2).
+         */
+        static const IMS_CHAR
+                KEY_PLMN_ALLOWING_PIDF_IN_SIP_INVITE_SERVING_NETWORK_OVERRIDE_STRING_ARRAY[];
+
+        /**
          * Specifies the dynamic routing numbers associated with specific PLMNs.
          *
          * Format: "Country,MNC,Number1,Number2..."
@@ -2385,6 +2629,14 @@ public:
          */
         static const IMS_CHAR
                 KEY_CALL_TERMINATE_REASON_HEADER_USER_ENDS_AND_SIP_RESPONSE_TIMEOUT_STRING[];
+
+        /**
+         * Specifies the mapping between emergency numbers and service URNs based on PLMN.
+         *
+         * Format: "MCC,MNC,Number,URN"
+         * An empty MNC acts as a wildcard for the given MCC.
+         */
+        static const IMS_CHAR KEY_NUMBER_AND_SERVICE_URN_SET_PER_PLMN_STRING_ARRAY[];
     };
 
     class ImsRtt
@@ -2440,6 +2692,13 @@ public:
         };
 
         static const IMS_CHAR KEY_SMS_OVER_IMS_SUPPORTED_RATS_INT_ARRAY[];
+
+        static const IMS_CHAR KEY_EMERGENCY_SMS_OVER_EMERGENCY_PDN_INT_ARRAY[];
+        enum
+        {
+            NETWORK_TYPE_HOME = 0,
+            NETWORK_TYPE_ROAMING = 1
+        };
         // Public carrier-config - ends
 
         // Aos
@@ -2454,6 +2713,14 @@ public:
          *   {@code false}
          */
         static const IMS_CHAR KEY_SUPPORT_LIMITED_ADMIN_SMS_MODE_BOOL[];
+        /**
+         * Specifies whether to fallback to CS when CS is available but there is no IMS service.
+         */
+        static const IMS_CHAR KEY_SMS_FALLBACK_IF_CS_AVAILABLE_NO_IMS_SERVICE_BOOL[];
+        /**
+         * Specifies whether to send error NO_SERVICE in a total out of service state.
+         */
+        static const IMS_CHAR KEY_SEND_ERROR_NO_SERVICE_IN_TOTAL_OUT_OF_SERVICE_STATE_BOOL[];
 
         /**
          * Specifies whether SMS over IMS is supported without voice capability.
@@ -2526,6 +2793,7 @@ public:
         static const IMS_CHAR KEY_ADD_VIDEO_TAG_CONTACT_HEADER_IN_PUBLISH_BOOL[];
     };
 
+    /// @brief
     class ImsVoice
     {
     public:
@@ -2565,6 +2833,7 @@ public:
 
         static const IMS_CHAR KEY_VOICE_QOS_PRECONDITION_SUPPORTED_BOOL[];
         static const IMS_CHAR KEY_VOICE_ON_DEFAULT_BEARER_SUPPORTED_BOOL[];
+        static const IMS_CHAR KEY_DELAY_DEDICATED_BEARER_WAIT_TIMER_UNTIL_PRACK_BOOL[];
         static const IMS_CHAR KEY_DEDICATED_BEARER_WAIT_TIMER_MILLIS_INT[];
 
         static const IMS_CHAR KEY_SRVCC_TYPE_INT_ARRAY[];
@@ -2787,6 +3056,20 @@ public:
          * Note: This conflicts with "support_ims_conference_event_package_on_peer_bool".
          */
         static const IMS_CHAR KEY_ENABLE_CONFERENCE_SUBSCRIBE_BY_PARTICIPANT_BOOL[];
+
+        /**
+         * When set to {@code true}, the IMS Stack will generate a local conference event package
+         * (CEP) to supply participant information on conference merge, even if network conference
+         * subscription is unsupported or not active. This is useful for carriers that reject
+         * SUBSCRIBE requests (e.g., 403 Forbidden) to prevent the Android Telecom framework from
+         * skipping the call log for the conference call and its merged participants
+         * (b/527086140).
+         *
+         * Possible Values:
+         *   {@code true}
+         *   {@code false}
+         */
+        static const IMS_CHAR KEY_ENABLE_LOCAL_CONFERENCE_EVENT_PACKAGE_BOOL[];
 
         /**
          * Specifies the timer value for waiting for the conference session setup.
@@ -3185,6 +3468,10 @@ public:
          * If silent redial requires a new registration (e.g., to a different P-CSCF), the UE
          * waits for this duration for the registration to complete before retrying the call.
          *
+         * The following timers start simultaneously:
+         *   {@code KEY_SILENT_REDIAL_REGISTRATION_WAIT_TIME_MILLIS_INT}
+         *   {@code KEY_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK_TIMER_MILLIS_INT}
+         *
          * Start: Silent redial with next P-CSCF is triggered.
          * End: IMS registration is connected or fails.
          * Expiry: The call fails with {@code CODE_SIP_SERVER_ERROR}.
@@ -3193,6 +3480,23 @@ public:
          *   Positive integer (e.g., {@code 2000})
          */
         static const IMS_CHAR KEY_SILENT_REDIAL_REGISTRATION_WAIT_TIME_MILLIS_INT[];
+
+        /**
+         * Specifies the guard timer duration to wait for the 200 OK response to PRACK during silent
+         * redial to alternate P-CSCF.
+         *
+         *The following timers start simultaneously:
+         *   {@code KEY_SILENT_REDIAL_REGISTRATION_WAIT_TIME_MILLIS_INT}
+         *   {@code KEY_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK_TIMER_MILLIS_INT}
+         *
+         * Start: Silent redial with next P-CSCF is triggered.
+         * End: 200 OK response to PRACK is received.
+         * Expiry: The call setup is retried again with the next P-CSCF.
+         *
+         * Possible Values:
+         *   Positive integer (e.g., {@code 8000})
+         */
+        static const IMS_CHAR KEY_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK_TIMER_MILLIS_INT[];
 
         /**
          * Specifies the resulting call type when an audio call and a video call are merged.
@@ -3353,7 +3657,9 @@ public:
             START_ERROR_ACTION_REGISTRATION_TO_ALTERNATE_PCSCF = 14,
             START_ERROR_ACTION_SILENT_REINVITE_TO_ALTERNATE_PCSCF = 15,
             START_ERROR_ACTION_SILENT_REINVITE_TO_ALTERNATE_PCSCF_ONCE = 16,
-            START_ERROR_ACTION_SILENT_REINVITE_WITH_AUDIO = 17
+            START_ERROR_ACTION_SILENT_REINVITE_WITH_AUDIO = 17,
+            START_ERROR_ACTION_CSFB_IN_ROAMING = 18,
+            START_ERROR_ACTION_CSFB_IN_ROAMING_BY_REASON_WITH_VOLTE_BARRED = 19
         };
 
         /**
@@ -3440,7 +3746,7 @@ public:
          * the UE will not attempt CSFB even if the IMS call fails.
          *
          * Possible Values:
-         *   {@code CSFB_BLOCK_CONDITION_IF_EPS_ONLY_ATTACH} (0)
+         *   {@code CSFB_BLOCK_CONDITION_IN_LTE_WITHOUT_CS_VOICE} (0)
          *   {@code CSFB_BLOCK_CONDITION_IN_NR} (1)
          *   {@code CSFB_BLOCK_CONDITION_IN_WIFI} (2)
          *   {@code CSFB_BLOCK_CONDITION_IN_ROAMING} (3)
@@ -3449,7 +3755,7 @@ public:
         static const IMS_CHAR KEY_CSFB_BLOCK_CONDITION_INT_ARRAY[];
         enum
         {
-            CSFB_BLOCK_CONDITION_IF_EPS_ONLY_ATTACH = 0,
+            CSFB_BLOCK_CONDITION_IN_LTE_WITHOUT_CS_VOICE = 0,
             CSFB_BLOCK_CONDITION_IN_NR = 1,
             CSFB_BLOCK_CONDITION_IN_WIFI = 2,
             CSFB_BLOCK_CONDITION_IN_ROAMING = 3,
@@ -3722,8 +4028,9 @@ public:
          * Specifies whether to enable verification of the conference event package version.
          *
          * Possible Values:
-         *   {@code true}: default. The version validation is performed according to RFC 4575.
-         *   {@code false}: otherwise.
+         *   {@code true}: Default. The version validation is performed according to RFC 4575.
+         *                 Conference documents with a invalid version will be dicarded.
+         *   {@code false}: Doesn't validate the version of received conference documents.
          */
         static const IMS_CHAR KEY_CHECK_CONFERENCE_EVENT_PACKAGE_VERSION_BOOL[];
 
@@ -3754,15 +4061,35 @@ public:
          * Possible Values:
          *   {@code CONFERENCE_DROP_REFER_TO_URI_SOURCE_REFER_TO_URI_FOR_INVITE} (0)
          *   - The same Refer-To URI is used as the one used when inviting a participant.
-         *   {@code CONFERENCE_DROP_REFER_TO_URI_SOURCE_USER_ENTITY_IN_CONFERENCE_EVENT_PACKAGE} (1)
-         *   - The user-entity value in CEP is used.
+         *   {@code CONFERENCE_DROP_REFER_TO_URI_SOURCE_USER_ENTITY_IN_CEP_APPEND_USER_PHONE} (1)
+         *   - The user-entity value in Conference Event Package is used, and ;user=phone is
+         *     appended if necessary.
+         *   {@code CONFERENCE_DROP_REFER_TO_URI_SOURCE_USER_ENTITY_IN_CEP} (2)
+         *   - The exact user-entity value in Conference Event Package is used without
+         *     modifications.
          */
         static const IMS_CHAR KEY_CONFERENCE_DROP_REFER_TO_URI_SOURCE_TYPE_INT[];
         enum
         {
             CONFERENCE_DROP_REFER_TO_URI_SOURCE_REFER_TO_URI_FOR_INVITE = 0,
-            CONFERENCE_DROP_REFER_TO_URI_SOURCE_USER_ENTITY_IN_CONFERENCE_EVENT_PACKAGE = 1
+            CONFERENCE_DROP_REFER_TO_URI_SOURCE_USER_ENTITY_IN_CEP_APPEND_USER_PHONE = 1,
+            CONFERENCE_DROP_REFER_TO_URI_SOURCE_USER_ENTITY_IN_CEP = 2
         };
+
+        /**
+         * Specifies whether to use the 'user-entity' matching policy when finding
+         * participants in a conference call.
+         *
+         * If {@code true}, the UE attempts to match participants using the 'user-entity'
+         * SIP URI. If no match is found, it falls back to the 'refer-to' URI and the
+         * participant's order. If {@code false}, the 'user-entity' matching policy is
+         * skipped during partial conference state updates.
+         *
+         * Possible Values:
+         *   {@code true}
+         *   {@code false}
+         */
+        static const IMS_CHAR KEY_USE_MATCHING_POLICY_USER_ENTITY_FOR_PARTIAL_UPDATE_BOOL[];
 
         /**
          * Specifies the media type to be offered when receiving an initial INVITE without an SDP
@@ -3844,8 +4171,9 @@ public:
          *      (1) -
          *      Attempts Circuit Switched Fallback (CSFB) if available, then triggers a new IMS
          *      registration with P-CSCF discovery.
-         *   {@code MO_CALL_REQUEST_TIMEOUT_POLICY_CSFB} (2) -
-         *      Attempts CSFB if available.
+         *   {@code MO_CALL_REQUEST_TIMEOUT_POLICY_CSFB_OR_SILENT_REDIAL_WITH_PCSCF_DISCOVERY} (2) -
+         *      Attempts CSFB if available. If CSFB is not possible, triggers a new IMS
+         *      registration with P-CSCF discovery and then attempts a silent redial.
          *   {@code MO_CALL_REQUEST_TIMEOUT_POLICY_INITIAL_REGISTER_AFTER_CSFB_IF_AVAILABLE} (3) -
          *      Attempts CSFB if available, otherwise re-initiates IMS registration.
          *   {@code MO_CALL_REQUEST_TIMEOUT_POLICY_INITIAL_REGISTER_CURRENT_PCSCF} (4) -
@@ -3857,22 +4185,24 @@ public:
          *      Attempts CSFB if available, then triggers a PDN reconnection and re-registration.
          *   {@code MO_CALL_REQUEST_TIMEOUT_POLICY_SILENT_REDIAL} (7) -
          *      Attempts a silent redial of the call over IMS.
-         *   {@code
-         * MO_CALL_REQUEST_TIMEOUT_POLICY_SILENT_REDIAL_WITH_INITIAL_REGISTER_PCSCF_DISCOVERY} (8) -
+         *   {@code MO_CALL_REQUEST_TIMEOUT_POLICY_SILENT_REDIAL_WITH_PCSCF_DISCOVERY} (8) -
          *      Performs P-CSCF discovery and then attempts a silent redial of the call.
+         *   {@code MO_CALL_REQUEST_TIMEOUT_POLICY_CSFB} (9) -
+         *      Attempts CSFB if available.
          */
         static const IMS_CHAR KEY_POLICY_FOR_TCALL_TIMER_EXPIRY_OF_VOLTE_CALL_INT[];
         enum
         {
             MO_CALL_REQUEST_TIMEOUT_POLICY_CALL_END = 0,
             MO_CALL_REQUEST_TIMEOUT_POLICY_INITIAL_REGISTER_PCSCF_DISCOVERY_AFTER_CSFB = 1,
-            MO_CALL_REQUEST_TIMEOUT_POLICY_CSFB = 2,
+            MO_CALL_REQUEST_TIMEOUT_POLICY_CSFB_OR_SILENT_REDIAL_WITH_PCSCF_DISCOVERY = 2,
             MO_CALL_REQUEST_TIMEOUT_POLICY_INITIAL_REGISTER_AFTER_CSFB_IF_AVAILABLE = 3,
             MO_CALL_REQUEST_TIMEOUT_POLICY_INITIAL_REGISTER_CURRENT_PCSCF = 4,
             MO_CALL_REQUEST_TIMEOUT_POLICY_INITIAL_REGISTER_NEXT_PCSCF = 5,
             MO_CALL_REQUEST_TIMEOUT_POLICY_INITIAL_REGISTER_WITH_PDN_RECONNECT_AFTER_CSFB = 6,
             MO_CALL_REQUEST_TIMEOUT_POLICY_SILENT_REDIAL = 7,
-            MO_CALL_REQUEST_TIMEOUT_POLICY_SILENT_REDIAL_WITH_INITIAL_REGISTER_PCSCF_DISCOVERY = 8
+            MO_CALL_REQUEST_TIMEOUT_POLICY_SILENT_REDIAL_WITH_PCSCF_DISCOVERY = 8,
+            MO_CALL_REQUEST_TIMEOUT_POLICY_CSFB = 9
         };
 
         /**
@@ -3993,6 +4323,22 @@ public:
         static const IMS_CHAR KEY_DESTROY_INACTIVE_EARLY_SESSIONS_WHEN_ESTABLISHED_BOOL[];
 
         /**
+         * Specifies whether to start the ringback timer (mobile originating no answer timer)
+         * only when receiving a "180 Ringing" provisional response.
+         *
+         * The duration of the ringback timer is configured by
+         * {@code KEY_RINGBACK_TIMER_MILLIS_INT}.
+         *
+         * When set to {@code true}, the ringback timer will start only when
+         * receiving a 180 Ringing.
+         * Other provisional responses (e.g., 183 Session Progress) will not start the timer.
+         *
+         * When set to {@code false}, the ringback timer will start when receiving any 18x
+         * provisional response.
+         */
+        static const IMS_CHAR KEY_START_RINGBACK_TIMER_ONLY_ON_180_BOOL[];
+
+        /**
          * Specifies whether to stop the ringback timer upon receiving a 183 response with an SDP
          * body.
          *
@@ -4027,13 +4373,11 @@ public:
          *
          * Possible Values:
          *   {@code GEOLOCATION_BLOCK_CONDITION_IN_ROAMING} (0)
-         *   {@code GEOLOCATION_BLOCK_CONDITION_FOR_NORMAL_ROUTING_EMERGENCY_CALL} (1)
          */
         static const IMS_CHAR KEY_GEOLOCATION_BLOCK_CONDITION_INT_ARRAY[];
         enum
         {
             GEOLOCATION_BLOCK_CONDITION_IN_ROAMING = 0,
-            GEOLOCATION_BLOCK_CONDITION_FOR_NORMAL_ROUTING_EMERGENCY_CALL = 1,
         };
 
         /**
@@ -4111,6 +4455,16 @@ public:
         static const IMS_CHAR KEY_USER_CANCEL_REASON_AFTER_RESPONSE_TIMEOUT_TIMER_MILLIS_INT[];
 
         /**
+         * Specifies whether to check the cause code in the Reason header to determine the
+         * cancellation reason to report, if no defined reason text matches.
+         *
+         * Possible Values:
+         *   {@code true}
+         *   {@code false}
+         */
+        static const IMS_CHAR KEY_USE_CAUSE_CODE_TO_DETERMINE_CANCEL_REASON_BOOL[];
+
+        /**
          * Specifies a shorter transaction timeout for an outgoing call on a 5G (NR) network
          * to enable faster fallback to LTE (EPS).
          *
@@ -4164,6 +4518,31 @@ public:
          *   {@code false}
          */
         static const IMS_CHAR KEY_EPS_FALLBACK_TRIGGER_BY_AC_BARRING_BOOL[];
+
+        /**
+         * Specifies whether EPS Fallback (EPS-FB) triggered by Access Class (AC) Barring
+         * requires local deregistration on NR and subsequent registration on LTE via AoS.
+         *
+         * This configuration determines the registration behavior and INVITE transmission
+         * timing when an EPS-FB is initiated due to AC Barring:
+         *
+         * If {@code true}:
+         *   The device explicitly sends {@code IImsAosInfo::EPSFB_CALL_START} to AoS to destroy
+         *   the existing NR registration. Once EPS-FB completes and the LTE connection is
+         *   successfully established, a new registration is initiated. Consequently, the SIP
+         *   INVITE is transmitted only after the AoS registration status transitions to connected.
+         *
+         * If {@code false}:
+         *   The device triggers EPS-FB directly without any intermediate AoS
+         *   deregistration/registration procedures.
+         *   The SIP INVITE is transmitted immediately once the Radio Access Technology (RAT) type
+         *   transitions to LTE.
+         *
+         * Possible Values:
+         *   {@code true} (Default)
+         *   {@code false}
+         */
+        static const IMS_CHAR KEY_EPS_FALLBACK_TRIGGER_BY_AC_BARRING_REQUIRES_REGISTRATION_BOOL[];
 
         /**
          * Specifies whether a new IMS registration is required after performing an EPS (LTE)
@@ -4324,6 +4703,7 @@ public:
          *   {@code NO_WAIT_DEDICATED_BEARER_IN_NR} (0)
          *   {@code NO_WAIT_DEDICATED_BEARER_IN_EPS_FALLBACK} (1)
          *   {@code NO_WAIT_DEDICATED_BEARER_IN_EPS_ONLY_ATTACH} (2)
+         *   {@code NO_WAIT_DEDICATED_BEARER_IN_EPS_COMBINED_ATTACH_WITH_SMS_ONLY} (3)
          */
         static const IMS_CHAR
                 KEY_RAT_CONDITION_FOR_NOT_WAITING_DEDICATED_BEARER_BEFORE_ESTABLISHED_INT_ARRAY[];
@@ -4332,6 +4712,7 @@ public:
             NO_WAIT_DEDICATED_BEARER_IN_NR = 0,
             NO_WAIT_DEDICATED_BEARER_IN_EPS_FALLBACK = 1,
             NO_WAIT_DEDICATED_BEARER_IN_EPS_ONLY_ATTACH = 2,
+            NO_WAIT_DEDICATED_BEARER_IN_EPS_COMBINED_ATTACH_WITH_SMS_ONLY = 3,
         };
 
         /**
@@ -4407,6 +4788,23 @@ public:
         static const IMS_CHAR KEY_ENRICH_CALLREASONINFO_WITH_REASON_HEADER_BOOL[];
 
         /**
+         * Specifies whether to enrich CallReasonInfo with RTP error details
+         * when media initialization fails.
+         *
+         * If {@code true}, extracts the specific RTP error code (e.g., INVALID_PARAM,
+         * NO_RESOURCES) and includes it in the nExtraCode and strExtraMessage fields
+         * for better diagnostics. The strExtraMessage will be prefixed with "rtp;"
+         * for easier identification by consumers.
+         *
+         * Possible Values:
+         *   {@code true}
+         *   {@code false}
+         *
+         * Default: {@code true}
+         */
+        static const IMS_CHAR KEY_ENRICH_CALLREASONINFO_WITH_RTP_ERROR_BOOL[];
+
+        /**
          * Specifies the policy for handling multiple P-Asserted-Identity headers.
          *
          * Possible Values:
@@ -4421,6 +4819,8 @@ public:
         };
 
         // Media
+        static const IMS_CHAR KEY_ACCEPT_SENDRECV_AS_RECVONLY_FOR_HOLD_BOOL[];
+        static const IMS_CHAR KEY_ALLOW_ANY_DIRECTION_IN_DUAL_HOLD_ANSWER_BOOL[];
         static const IMS_CHAR KEY_AUDIO_JITTER_BUFFER_SIZE_INT_ARRAY[];
         static const IMS_CHAR KEY_AUDIO_RTCP_INTERVAL_INT_ARRAY[];
         static const IMS_CHAR KEY_EVS_AMRWB_IO_MODE_SET_INT[];
@@ -4430,7 +4830,6 @@ public:
         static const IMS_CHAR KEY_AUDIO_MAXPTIME_MILLIS_INT[];
         static const IMS_CHAR KEY_AUDIO_MAXRED_INT[];
         static const IMS_CHAR KEY_AUDIO_RTP_DSCP_INT[];
-        static const IMS_CHAR KEY_AUDIO_SHOW_CODEC_ATTRIBUTE_MODESET_BOOL[];
         static const IMS_CHAR KEY_AUDIO_AMRWB_CODEC_ATTRIBUTE_DEFAULT_MODESET_INT_ARRAY[];
         static const IMS_CHAR KEY_AUDIO_AMRNB_CODEC_ATTRIBUTE_DEFAULT_MODESET_INT_ARRAY[];
         static const IMS_CHAR KEY_EVS_CODEC_ATTRIBUTE_VISIBLE_DTX_BOOL[];
@@ -4820,7 +5219,23 @@ public:
         static const IMS_CHAR KEY_USE_MO_CALL_REQUEST_TIMEOUT_TIMER_BOOL[];
 
         static const IMS_CHAR KEY_REJECT_VOWIFI_VOICE_CALL_WHEN_VOWIFI_SETTING_OFF_BOOL[];
-        static const IMS_CHAR KEY_OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_BOOL[];
+
+        /**
+         * Specifies the policy for overriding the media inactivity termination reason to
+         * CODE_WIFI_LOST.
+         *
+         * Possible Values:
+         *   {@code OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_NEVER} (0)
+         *   {@code OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_ON_WLAN} (1)
+         *   {@code OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_WHEN_WIFI_DISCONNECTED} (2)
+         */
+        static const IMS_CHAR KEY_POLICY_FOR_OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_INT[];
+        enum
+        {
+            OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_NEVER = 0,
+            OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_ON_WLAN = 1,
+            OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_WHEN_WIFI_DISCONNECTED = 2
+        };
     };
 
     class ImsSs

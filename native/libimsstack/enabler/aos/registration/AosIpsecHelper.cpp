@@ -119,6 +119,8 @@ PUBLIC VIRTUAL void AosIpsecHelper::CreateOnChallenging()
 
     if (m_pNewIpsec != IMS_NULL)
     {
+        A_IMS_TRACE_D(REGID, "CreateOnChallenging :: Close the TCP socket of old IPSec", 0, 0, 0);
+        CloseSecureTCPSocket(m_pNewIpsec);
         delete m_pNewIpsec;
         m_pNewIpsec = IMS_NULL;
     }
@@ -394,6 +396,40 @@ PUBLIC VIRTUAL IMS_BOOL AosIpsecHelper::IsEstablished()
     return IMS_FALSE;
 }
 
+PUBLIC VIRTUAL IMS_UINT32 AosIpsecHelper::GetIpsecClientPort()
+{
+    if ((m_pCurrIpsec != IMS_NULL) && m_pCurrIpsec->IsSaEstablished())
+    {
+        return m_pCurrIpsec->GetUePort(AosIpsec::TYPE_CLIENT);
+    }
+    if ((m_pOldIpsec != IMS_NULL) && m_pOldIpsec->IsSaEstablished())
+    {
+        return m_pOldIpsec->GetUePort(AosIpsec::TYPE_CLIENT);
+    }
+    if ((m_pNewIpsec != IMS_NULL) && m_pNewIpsec->IsSaEstablished())
+    {
+        return m_pNewIpsec->GetUePort(AosIpsec::TYPE_CLIENT);
+    }
+    return 0;
+}
+
+PUBLIC VIRTUAL IMS_UINT32 AosIpsecHelper::GetIpsecServerPort()
+{
+    if ((m_pCurrIpsec != IMS_NULL) && m_pCurrIpsec->IsSaEstablished())
+    {
+        return m_pCurrIpsec->GetPcscfPort(AosIpsec::TYPE_SERVER);
+    }
+    if ((m_pOldIpsec != IMS_NULL) && m_pOldIpsec->IsSaEstablished())
+    {
+        return m_pOldIpsec->GetPcscfPort(AosIpsec::TYPE_SERVER);
+    }
+    if ((m_pNewIpsec != IMS_NULL) && m_pNewIpsec->IsSaEstablished())
+    {
+        return m_pNewIpsec->GetPcscfPort(AosIpsec::TYPE_SERVER);
+    }
+    return 0;
+}
+
 PUBLIC VIRTUAL void AosIpsecHelper::SetSecurityServerPortInRegContact()
 {
     IMS_BOOL bServerPortInRegContact =
@@ -469,15 +505,30 @@ PROTECTED VIRTUAL IMS_UINT32 AosIpsecHelper::FindAvailableUePort(
 
 PROTECTED VIRTUAL void AosIpsecHelper::SetUePortnSpi(IN IMS_BOOL bInitial)
 {
-    static IMS_UINT32 nLastClientPort = 0;
+    IMS_SINT32 nSlotId = m_piContext->GetSlotId();
+    IMS_UINT32 nLastClientPort = 0;
+    IMS_UINT32 nLastServerPort = 0;
+
+    IMS_SLONG nIndex = m_objLastClientPort.GetIndexOfKey(nSlotId);
+    if (nIndex >= 0)
+    {
+        nLastClientPort = m_objLastClientPort.GetValueAt(nIndex);
+    }
+
+    nIndex = m_objLastServerPort.GetIndexOfKey(nSlotId);
+    if (nIndex >= 0)
+    {
+        nLastServerPort = m_objLastServerPort.GetValueAt(nIndex);
+    }
 
     m_pUeIpsecInfo->nPortC = FindAvailableUePort(UePortType::CLIENT_PORT, nLastClientPort);
+    m_objLastClientPort.SetValue(nSlotId, nLastClientPort);
 
     // ONLY create PortS in initial registration
     if (bInitial)
     {
-        static IMS_UINT32 nLastServerPort = 0;
         m_pUeIpsecInfo->nPortS = FindAvailableUePort(UePortType::SERVER_PORT, nLastServerPort);
+        m_objLastServerPort.SetValue(nSlotId, nLastServerPort);
     }
 
     m_pUeIpsecInfo->nSpiC = m_pNewIpsec->CreateUeSpi();

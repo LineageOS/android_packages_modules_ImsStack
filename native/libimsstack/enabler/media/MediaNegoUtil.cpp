@@ -43,7 +43,8 @@ PUBLIC void MediaNegoUtil::ReleaseRtpPort(IN IMS_SINT32 slotId, IN IMS_UINT32 po
     }
 }
 
-PUBLIC IMS_UINT32 MediaNegoUtil::AcquireRtpPort(IN IMS_SINT32 slotId, IN IMS_UINT32 port)
+PUBLIC IMS_UINT32 MediaNegoUtil::AcquireRtpPort(
+        IN IMS_SINT32 slotId, IN IMS_UINT32 port, IN const IpAddress& objIpAddress)
 {
     if (port != 0)
     {
@@ -55,7 +56,7 @@ PUBLIC IMS_UINT32 MediaNegoUtil::AcquireRtpPort(IN IMS_SINT32 slotId, IN IMS_UIN
 
             if (pResourceMngr != IMS_NULL)
             {
-                return pResourceMngr->AcquireRtpPort(port, port);
+                return pResourceMngr->AcquireRtpPort(port, port, objIpAddress);
             }
         }
     }
@@ -76,4 +77,21 @@ PUBLIC IMS_SINT32 MediaNegoUtil::ConvertMediaTypeToSdpMediaType(IN const MEDIA_C
         default:
             return SdpMedia::TYPE_INVALID;
     }
+}
+
+PUBLIC MEDIA_CONTENT_TYPE MediaNegoUtil::NormalizeSessionType(IN const MEDIA_CONTENT_TYPE eType)
+{
+    if (MEDIA_IS_CONTAINED_THIS_TYPE(eType, MEDIA_TYPE_AUDIO))
+    {
+        return MEDIA_TYPE_AUDIO;
+    }
+    if (MEDIA_IS_CONTAINED_THIS_TYPE(eType, MEDIA_TYPE_VIDEO))
+    {
+        return MEDIA_TYPE_VIDEO;
+    }
+    if (MEDIA_IS_CONTAINED_THIS_TYPE(eType, MEDIA_TYPE_TEXT))
+    {
+        return MEDIA_TYPE_TEXT;
+    }
+    return eType;
 }

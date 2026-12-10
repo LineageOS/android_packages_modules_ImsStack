@@ -215,6 +215,97 @@ TEST_F(SipClientTransportTest, UpdateDestinationInfoWithImplicitRoute)
     SipStack::FreeMessage(pSipMsg);
 }
 
+TEST_F(SipClientTransportTest, UpdateDestinationInfoWithImplicitRouteAndLooseRoutingMatches)
+{
+    ::SipMessage* pSipMsg = new ::SipMessage(::SipMessage::REQ_TYPE);
+
+    const IMS_SINT32 nPort = 5080;
+    const AString strHostIp("192.168.0.1");
+    AString strUri;
+    strUri.Sprintf("sip:%s:%d", strHostIp.GetStr(), nPort);
+    SipStack::SetRequestLine("INVITE", strUri, pSipMsg);
+
+    AString strRouteUri;
+    strRouteUri.Sprintf("<sip:%s:%d;lr;transport=tcp>", strHostIp.GetStr(), nPort);
+    SipHeaderBase* pRouteHeader = SipStack::DecodeHeader(SipHeaderBase::ROUTE, strRouteUri);
+    SipStack::SetHeader(pRouteHeader, pSipMsg);
+    SipStack::FreeHeader(pRouteHeader);
+
+    AString strImplicitUri;
+    strImplicitUri.Sprintf("sip:%s:%d", strHostIp.GetStr(), nPort);
+    SipAddrSpec* pImplicitRoute = SipStack::DecodeAddrSpec(strImplicitUri);
+
+    EXPECT_TRUE(m_pTransport->UpdateDestinationInfo(
+            pSipMsg, IMS_NULL, IMS_TRUE, pImplicitRoute, IMS_NULL));
+
+    SipStack::FreeAddrSpec(pImplicitRoute);
+
+    EXPECT_EQ(strHostIp, m_pTransport->GetIpAddress(SipTransport::TA_FAR).ToString());
+    EXPECT_EQ(nPort, m_pTransport->GetPort(SipTransport::TA_FAR));
+    EXPECT_EQ(SipTransportAddress::PROTOCOL_TCP, m_pTransport->GetProtocol(SipTransport::TA_FAR));
+
+    SipStack::FreeMessage(pSipMsg);
+}
+
+TEST_F(SipClientTransportTest, UpdateDestinationInfoWithImplicitRouteAndLooseRoutingMismatches)
+{
+    ::SipMessage* pSipMsg = new ::SipMessage(::SipMessage::REQ_TYPE);
+
+    const IMS_SINT32 nPort = 5080;
+    const AString strHostIp("192.168.0.1");
+    AString strUri;
+    strUri.Sprintf("sip:%s:%d", strHostIp.GetStr(), nPort);
+    SipStack::SetRequestLine("INVITE", strUri, pSipMsg);
+
+    AString strRouteUri;
+    strRouteUri.Sprintf("<sip:%s:%d;lr;transport=tcp>", strHostIp.GetStr(), nPort);
+    SipHeaderBase* pRouteHeader = SipStack::DecodeHeader(SipHeaderBase::ROUTE, strRouteUri);
+    SipStack::SetHeader(pRouteHeader, pSipMsg);
+    SipStack::FreeHeader(pRouteHeader);
+
+    const AString strImplicitHostIp("192.168.0.99");
+    AString strImplicitUri;
+    strImplicitUri.Sprintf("sip:%s:%d", strImplicitHostIp.GetStr(), nPort);
+    SipAddrSpec* pImplicitRoute = SipStack::DecodeAddrSpec(strImplicitUri);
+
+    EXPECT_TRUE(m_pTransport->UpdateDestinationInfo(
+            pSipMsg, IMS_NULL, IMS_TRUE, pImplicitRoute, IMS_NULL));
+
+    SipStack::FreeAddrSpec(pImplicitRoute);
+
+    EXPECT_EQ(strImplicitHostIp, m_pTransport->GetIpAddress(SipTransport::TA_FAR).ToString());
+    EXPECT_EQ(nPort, m_pTransport->GetPort(SipTransport::TA_FAR));
+    EXPECT_EQ(SipTransportAddress::PROTOCOL_UDP, m_pTransport->GetProtocol(SipTransport::TA_FAR));
+
+    SipStack::FreeMessage(pSipMsg);
+}
+
+TEST_F(SipClientTransportTest, UpdateDestinationInfoWithImplicitRouteAndNoRouteMatches)
+{
+    ::SipMessage* pSipMsg = new ::SipMessage(::SipMessage::REQ_TYPE);
+
+    const IMS_SINT32 nPort = 5080;
+    const AString strHostIp("192.168.0.1");
+    AString strUri;
+    strUri.Sprintf("sip:%s:%d;transport=tcp", strHostIp.GetStr(), nPort);
+    SipStack::SetRequestLine("REGISTER", strUri, pSipMsg);
+
+    AString strImplicitUri;
+    strImplicitUri.Sprintf("sip:%s:%d", strHostIp.GetStr(), nPort);
+    SipAddrSpec* pImplicitRoute = SipStack::DecodeAddrSpec(strImplicitUri);
+
+    EXPECT_TRUE(m_pTransport->UpdateDestinationInfo(
+            pSipMsg, IMS_NULL, IMS_FALSE, pImplicitRoute, IMS_NULL));
+
+    SipStack::FreeAddrSpec(pImplicitRoute);
+
+    EXPECT_EQ(strHostIp, m_pTransport->GetIpAddress(SipTransport::TA_FAR).ToString());
+    EXPECT_EQ(nPort, m_pTransport->GetPort(SipTransport::TA_FAR));
+    EXPECT_EQ(SipTransportAddress::PROTOCOL_TCP, m_pTransport->GetProtocol(SipTransport::TA_FAR));
+
+    SipStack::FreeMessage(pSipMsg);
+}
+
 TEST_F(SipClientTransportTest, UpdateDestinationInfoWithImplicitDstAddress)
 {
     ::SipMessage* pSipMsg = new ::SipMessage(::SipMessage::REQ_TYPE);
@@ -298,6 +389,70 @@ TEST_F(SipClientTransportTest, UpdateDestinationInfo_IgnoreUdpTransportParameter
     EXPECT_EQ(strHostIp, m_pTransport->GetIpAddress(SipTransport::TA_FAR).ToString());
     EXPECT_EQ(nPort, m_pTransport->GetPort(SipTransport::TA_FAR));
     EXPECT_EQ(SipTransportAddress::PROTOCOL_TCP, m_pTransport->GetProtocol(SipTransport::TA_FAR));
+
+    SipStack::FreeMessage(pSipMsg);
+}
+
+TEST_F(SipClientTransportTest, FormViaHeader_OverwriteProtocolToTcp)
+{
+    IpAddress objIp("192.168.0.1");
+    m_pTransport->SetTransportTuple(
+            objIp, 5060, 5060, Sip::PORT_UNSPECIFIED, Sip::TRANSPORT_EXT_TCP);
+
+    ::SipMessage* pSipMsg = new ::SipMessage(::SipMessage::REQ_TYPE);
+    AString strUri("sip:test.ims.com");
+    SipStack::SetRequestLine("INVITE", strUri, pSipMsg);
+
+    EXPECT_TRUE(m_pTransport->FormViaHeader(pSipMsg));
+
+    SipHeaderBase* pViaHeader = SipStack::GetHeader(pSipMsg, SipHeaderBase::VIA);
+    ASSERT_NE(pViaHeader, IMS_NULL);
+    SipViaHeader* pVia = static_cast<SipViaHeader*>(pViaHeader);
+    EXPECT_STREQ(Sip::STR_TCP_CAPS, pVia->GetTransport());
+    EXPECT_EQ(SipTransportAddress::PROTOCOL_TCP, m_pTransport->GetProtocol(SipTransport::TA_FAR));
+
+    SipStack::FreeMessage(pSipMsg);
+}
+
+TEST_F(SipClientTransportTest, FormViaHeader_OverwriteProtocolToTls)
+{
+    IpAddress objIp("192.168.0.1");
+    m_pTransport->SetTransportTuple(
+            objIp, 5060, 5060, Sip::PORT_UNSPECIFIED, Sip::TRANSPORT_EXT_TLS);
+
+    ::SipMessage* pSipMsg = new ::SipMessage(::SipMessage::REQ_TYPE);
+    AString strUri("sip:test.ims.com");
+    SipStack::SetRequestLine("INVITE", strUri, pSipMsg);
+
+    EXPECT_TRUE(m_pTransport->FormViaHeader(pSipMsg));
+
+    SipHeaderBase* pViaHeader = SipStack::GetHeader(pSipMsg, SipHeaderBase::VIA);
+    ASSERT_NE(pViaHeader, IMS_NULL);
+    SipViaHeader* pVia = static_cast<SipViaHeader*>(pViaHeader);
+    EXPECT_STREQ(Sip::STR_TLS_CAPS, pVia->GetTransport());
+    EXPECT_EQ(SipTransportAddress::PROTOCOL_TLS, m_pTransport->GetProtocol(SipTransport::TA_FAR));
+
+    SipStack::FreeMessage(pSipMsg);
+}
+
+TEST_F(SipClientTransportTest, FormViaHeader_DefaultProtocolToUdp)
+{
+    IpAddress objIp("192.168.0.1");
+    m_pTransport->SetTransportTuple(
+            objIp, 5060, 5060, Sip::PORT_UNSPECIFIED, Sip::TRANSPORT_EXT_ANY);
+    m_pTransport->SetExplicitTargetProtocol(IMS_TRUE);
+
+    ::SipMessage* pSipMsg = new ::SipMessage(::SipMessage::REQ_TYPE);
+    AString strUri("sip:test.ims.com");
+    SipStack::SetRequestLine("INVITE", strUri, pSipMsg);
+
+    EXPECT_TRUE(m_pTransport->FormViaHeader(pSipMsg));
+
+    SipHeaderBase* pViaHeader = SipStack::GetHeader(pSipMsg, SipHeaderBase::VIA);
+    ASSERT_NE(pViaHeader, IMS_NULL);
+    SipViaHeader* pVia = static_cast<SipViaHeader*>(pViaHeader);
+    EXPECT_STREQ(Sip::STR_UDP_CAPS, pVia->GetTransport());
+    EXPECT_EQ(SipTransportAddress::PROTOCOL_UDP, m_pTransport->GetProtocol(SipTransport::TA_FAR));
 
     SipStack::FreeMessage(pSipMsg);
 }

@@ -17,6 +17,7 @@ package com.android.imsstack.internal.imsservice;
 
 import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -62,6 +63,9 @@ public class ProvisioningStatusTrackerTest {
         mTestAppContext = new TestAppContext();
         mTestAppContext.setUp();
 
+        // To eliminate interference from other tests, existing object is cleaned up beforehand.
+        ProvisioningStatusTracker.releaseInstance(TestAppContext.SLOT0);
+
         AgentFactory.getInstance()
                 .setAgent(SimInterface.class, mSimInterface, TestAppContext.SLOT0);
 
@@ -72,12 +76,15 @@ public class ProvisioningStatusTrackerTest {
         ImsManagerProxy imp = mTestAppContext.getSystemServiceProxy(ImsManagerProxy.class);
         mProvisioningManagerProxy = imp.getProvisioningManagerProxy(TestAppContext.SUB_ID_1);
 
+        // Clear any cleanup invocations that occurred during setUp()
+        clearInvocations(mProvisioningManagerProxy);
+
         mProvisioningStatusTracker = ProvisioningStatusTracker.getInstance(TestAppContext.SLOT0);
     }
 
     @After
     public void tearDown() throws Exception {
-        mProvisioningStatusTracker.releaseInstance(TestAppContext.SLOT0);
+        ProvisioningStatusTracker.releaseInstance(TestAppContext.SLOT0);
         mProvisioningStatusTracker = null;
         mProvisioningManagerProxy = null;
 
@@ -108,28 +115,28 @@ public class ProvisioningStatusTrackerTest {
 
     @Test
     @SmallTest
-    public void onSimStateChanged_subIdIsNotChanged_ignored() {
+    public void onSubscriptionChanged_subIdIsNotChanged_ignored() {
         // register callback for initial subscriber (SUB_ID_1)
         mProvisioningStatusTracker.start();
         verify(mProvisioningManagerProxy).registerFeatureProvisioningChangedCallback(any(), any());
 
-        // onSimStateChanged for same subscriber (SUB_ID_1)
+        // onSubscriptionChanged for same subscriber (SUB_ID_1)
         ArgumentCaptor<Sim.Listener> captor =
                 ArgumentCaptor.forClass(Sim.Listener.class);
         verify(mSimInterface).addListener(captor.capture());
         Sim.Listener listener = captor.getValue();
-        listener.onSimStateChanged();
+        listener.onSubscriptionChanged();
 
         verifyNoMoreInteractions(mProvisioningManagerProxy);
     }
 
     @Test
     @SmallTest
-    public void onSimStateChanged_subIdIsChanged_registerCallbackAgain() {
+    public void onSubscriptionChanged_subIdIsChanged_registerCallbackAgain() {
         // register callback for initial subscriber (SUB_ID_1)
         mProvisioningStatusTracker.start();
 
-        // onSimStateChanged for different subscriber (SUB_ID_2)
+        // onSubscriptionChanged for different subscriber (SUB_ID_2)
         SubscriptionManagerProxy smp =
                 mTestAppContext.getSystemServiceProxy(SubscriptionManagerProxy.class);
         when(smp.getSubscriptionId(TestAppContext.SLOT0)).thenReturn(TestAppContext.SUB_ID_2);
@@ -138,7 +145,7 @@ public class ProvisioningStatusTrackerTest {
                 ArgumentCaptor.forClass(Sim.Listener.class);
         verify(mSimInterface).addListener(captor.capture());
         Sim.Listener listener = captor.getValue();
-        listener.onSimStateChanged();
+        listener.onSubscriptionChanged();
 
         // re-register callback
         verify(mProvisioningManagerProxy).unregisterFeatureProvisioningChangedCallback(any());

@@ -45,7 +45,17 @@ protected:
         m_pSession->SetMediaSessionListener(&m_objMockListener);
     }
 
-    virtual void TearDown() override {}
+    virtual void TearDown() override
+    {
+        if (m_pSession != nullptr)
+        {
+            m_pSession->SetConfiguration(IMS_NULL);
+            m_pSession->SetMediaSessionListener(IMS_NULL);
+        }
+        m_pSession.reset();
+        delete m_pAudioConfig;
+        m_pAudioConfig = IMS_NULL;
+    }
 };
 
 TEST_F(AudioSessionTest, testSetGetInactivityTimer)
@@ -69,14 +79,6 @@ TEST_F(AudioSessionTest, testSetDirection)
     EXPECT_EQ(m_pSession->GetDirection(), MEDIA_DIRECTION_SEND_RECEIVE);
     m_pSession->SetDirection(MEDIA_DIRECTION_INACTIVE);
     EXPECT_EQ(m_pSession->GetDirection(), MEDIA_DIRECTION_INACTIVE);
-}
-
-TEST_F(AudioSessionTest, testSetNegoId)
-{
-    const IMS_UINTP NEGO_ID = 0x1234;
-    m_pSession->SetNegoId(NEGO_ID);
-    EXPECT_TRUE(m_pSession->IsSameNegoId(NEGO_ID));
-    EXPECT_FALSE(m_pSession->IsSameNegoId(0x3456));
 }
 
 TEST_F(AudioSessionTest, testAccessNetwork)
@@ -118,10 +120,37 @@ TEST_F(AudioSessionTest, testUpdateRtpConfig)
     objNegoProfile.AddPayload(pNegoPayload);
     objPeerProfile.AddPayload(pPeerPayload);
 
-    EXPECT_NE(m_pSession->UpdateRtpConfig(
-                      0, &objLocalProfile, &objPeerProfile, &objNegoProfile, IMS_TRUE),
-            IMS_NULL);
+    EXPECT_TRUE(m_pSession->UpdateRtpConfig(
+            0, &objLocalProfile, &objPeerProfile, &objNegoProfile, IMS_TRUE));
 }
+
+TEST_F(AudioSessionTest, testUpdateRtpConfigWithoutPeerFmtp)
+{
+    AudioProfile objLocalProfile;
+    AudioProfile objPeerProfile;
+    AudioProfile objNegoProfile;
+    AudioProfile::Payload* pLocalPayload = new AudioProfile::Payload();
+    std::shared_ptr<AudioProfile::EvsFmtp> pLocalFmtp = std::make_shared<AudioProfile::EvsFmtp>();
+    pLocalPayload->SetRtpMap(100, "EVS", 16000, 1);
+    pLocalPayload->SetFmtp(pLocalFmtp);
+
+    AudioProfile::Payload* pPeerPayload = new AudioProfile::Payload();
+    pPeerPayload->SetRtpMap(100, "EVS", 16000, 1);
+    pPeerPayload->SetFmtp(IMS_NULL);
+
+    AudioProfile::Payload* pNegoPayload = new AudioProfile::Payload();
+    std::shared_ptr<AudioProfile::EvsFmtp> pNegoFmtp = std::make_shared<AudioProfile::EvsFmtp>();
+    pNegoPayload->SetRtpMap(100, "EVS", 16000, 1);
+    pNegoPayload->SetFmtp(pNegoFmtp);
+
+    objLocalProfile.AddPayload(pLocalPayload);
+    objNegoProfile.AddPayload(pNegoPayload);
+    objPeerProfile.AddPayload(pPeerPayload);
+
+    EXPECT_TRUE(m_pSession->UpdateRtpConfig(
+            0, &objLocalProfile, &objPeerProfile, &objNegoProfile, IMS_TRUE));
+}
+
 
 TEST_F(AudioSessionTest, testUpdateEarlyMediaDirection)
 {
@@ -146,8 +175,8 @@ TEST_F(AudioSessionTest, testUpdateEarlyMediaDirection)
     // Case 1: PEM type is SENDRECV -> should be SEND_RECEIVE
     {
         m_pSession->SetMediaPemType(MEDIA_PEM_TYPE::SENDRECV);
-        AudioConfig* pConfig = m_pSession->UpdateRtpConfig(
-                0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        m_pSession->UpdateRtpConfig(0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        AudioConfig* pConfig = static_cast<AudioConfig*>(m_pSession->GetRtpConfig());
         ASSERT_NE(pConfig, nullptr);
         EXPECT_EQ(pConfig->getMediaDirection(), RtpConfig::MEDIA_DIRECTION_SEND_RECEIVE);
     }
@@ -156,17 +185,15 @@ TEST_F(AudioSessionTest, testUpdateEarlyMediaDirection)
     {
         // Subcase 2.1: RecvOnlyEarlySession is enabled -> should be RECEIVE_ONLY
         m_pSession->SetMediaPemType(MEDIA_PEM_TYPE::SENDONLY);
-        EXPECT_CALL(*m_pAudioConfig, IsRecvOnlyEarlySessionEnabled()).WillOnce(Return(true));
-        AudioConfig* pConfig = m_pSession->UpdateRtpConfig(
-                0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        m_pSession->UpdateRtpConfig(0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        AudioConfig* pConfig = static_cast<AudioConfig*>(m_pSession->GetRtpConfig());
         ASSERT_NE(pConfig, nullptr);
         EXPECT_EQ(pConfig->getMediaDirection(), RtpConfig::MEDIA_DIRECTION_RECEIVE_ONLY);
 
         // Subcase 2.2: RecvOnlyEarlySession is disabled -> should be RECEIVE_ONLY
         m_pSession->SetMediaPemType(MEDIA_PEM_TYPE::SENDONLY);
-        EXPECT_CALL(*m_pAudioConfig, IsRecvOnlyEarlySessionEnabled()).WillOnce(Return(false));
-        pConfig = m_pSession->UpdateRtpConfig(
-                0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        m_pSession->UpdateRtpConfig(0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        pConfig = static_cast<AudioConfig*>(m_pSession->GetRtpConfig());
         ASSERT_NE(pConfig, nullptr);
         EXPECT_EQ(pConfig->getMediaDirection(), RtpConfig::MEDIA_DIRECTION_RECEIVE_ONLY);
     }
@@ -174,8 +201,8 @@ TEST_F(AudioSessionTest, testUpdateEarlyMediaDirection)
     // Case 3: PEM type is RECVONLY -> should be INACTIVE
     {
         m_pSession->SetMediaPemType(MEDIA_PEM_TYPE::RECVONLY);
-        AudioConfig* pConfig = m_pSession->UpdateRtpConfig(
-                0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        m_pSession->UpdateRtpConfig(0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        AudioConfig* pConfig = static_cast<AudioConfig*>(m_pSession->GetRtpConfig());
         ASSERT_NE(pConfig, nullptr);
         EXPECT_EQ(pConfig->getMediaDirection(), RtpConfig::MEDIA_DIRECTION_INACTIVE);
     }
@@ -186,8 +213,8 @@ TEST_F(AudioSessionTest, testUpdateEarlyMediaDirection)
         m_pSession->SetMediaPemType(MEDIA_PEM_TYPE::INACTIVE);
         ON_CALL(*m_pAudioConfig, IsEarlyMediaDirectionInactiveOnPemInactiveEnabled())
                 .WillByDefault(Return(false));
-        AudioConfig* pConfig = m_pSession->UpdateRtpConfig(
-                0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        m_pSession->UpdateRtpConfig(0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        AudioConfig* pConfig = static_cast<AudioConfig*>(m_pSession->GetRtpConfig());
         ASSERT_NE(pConfig, nullptr);
         EXPECT_EQ(pConfig->getMediaDirection(), RtpConfig::MEDIA_DIRECTION_RECEIVE_ONLY);
 
@@ -195,8 +222,8 @@ TEST_F(AudioSessionTest, testUpdateEarlyMediaDirection)
         m_pSession->SetMediaPemType(MEDIA_PEM_TYPE::INACTIVE);
         ON_CALL(*m_pAudioConfig, IsEarlyMediaDirectionInactiveOnPemInactiveEnabled())
                 .WillByDefault(Return(true));
-        pConfig = m_pSession->UpdateRtpConfig(
-                0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        m_pSession->UpdateRtpConfig(0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        pConfig = static_cast<AudioConfig*>(m_pSession->GetRtpConfig());
         ASSERT_NE(pConfig, nullptr);
         EXPECT_EQ(pConfig->getMediaDirection(), RtpConfig::MEDIA_DIRECTION_INACTIVE);
     }
@@ -205,8 +232,8 @@ TEST_F(AudioSessionTest, testUpdateEarlyMediaDirection)
     {
         m_pSession->SetMediaPemType(MEDIA_PEM_TYPE::NONE);
         EXPECT_CALL(*m_pAudioConfig, IsRecvOnlyEarlySessionEnabled()).WillOnce(Return(true));
-        AudioConfig* pConfig = m_pSession->UpdateRtpConfig(
-                0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        m_pSession->UpdateRtpConfig(0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        AudioConfig* pConfig = static_cast<AudioConfig*>(m_pSession->GetRtpConfig());
         ASSERT_NE(pConfig, nullptr);
         EXPECT_EQ(pConfig->getMediaDirection(), RtpConfig::MEDIA_DIRECTION_RECEIVE_ONLY);
     }
@@ -215,8 +242,8 @@ TEST_F(AudioSessionTest, testUpdateEarlyMediaDirection)
     {
         m_pSession->SetMediaPemType(MEDIA_PEM_TYPE::NONE);
         EXPECT_CALL(*m_pAudioConfig, IsRecvOnlyEarlySessionEnabled()).WillOnce(Return(false));
-        AudioConfig* pConfig = m_pSession->UpdateRtpConfig(
-                0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        m_pSession->UpdateRtpConfig(0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+        AudioConfig* pConfig = static_cast<AudioConfig*>(m_pSession->GetRtpConfig());
         ASSERT_NE(pConfig, nullptr);
         EXPECT_EQ(pConfig->getMediaDirection(), RtpConfig::MEDIA_DIRECTION_SEND_RECEIVE);
     }
@@ -224,8 +251,8 @@ TEST_F(AudioSessionTest, testUpdateEarlyMediaDirection)
     // Case 7: Confirmed session, should not call UpdateEarlyMediaDirection
     {
         m_pSession->SetMediaPemType(MEDIA_PEM_TYPE::SENDONLY);  // This should be ignored
-        AudioConfig* pConfig =
-                m_pSession->UpdateRtpConfig(0, &localProfile, &peerProfile, &negoProfile, IMS_TRUE);
+        m_pSession->UpdateRtpConfig(0, &localProfile, &peerProfile, &negoProfile, IMS_TRUE);
+        AudioConfig* pConfig = static_cast<AudioConfig*>(m_pSession->GetRtpConfig());
         ASSERT_NE(pConfig, nullptr);
         // Direction should remain as negotiated (SEND_RECEIVE)
         EXPECT_EQ(pConfig->getMediaDirection(), RtpConfig::MEDIA_DIRECTION_SEND_RECEIVE);
@@ -253,8 +280,8 @@ TEST_F(AudioSessionTest, testUpdateDirectionToInactiveByPem)
 
 TEST_F(AudioSessionTest, testUpdateMediaQualityThreshold)
 {
-    EXPECT_TRUE(m_pSession->UpdateMediaQualityThreshold(IMS_TRUE, IMS_TRUE, IMS_TRUE));
-    EXPECT_TRUE(m_pSession->UpdateMediaQualityThreshold(IMS_FALSE, IMS_FALSE, IMS_FALSE));
+    EXPECT_TRUE(m_pSession->UpdateMediaQualityThreshold(IMS_TRUE, IMS_TRUE));
+    EXPECT_TRUE(m_pSession->UpdateMediaQualityThreshold(IMS_FALSE, IMS_FALSE));
 }
 
 TEST_F(AudioSessionTest, testGetEnabledRtcp)
@@ -502,6 +529,7 @@ TEST_F(AudioSessionTest, testNetworkToneTimerExpired)
     TestAudioSession* pTestSession = new TestAudioSession();
     pTestSession->SetMediaSessionListener(&m_objMockListener);
     pTestSession->SetNetworkToneTimer(kTimerValue);
+    pTestSession->SetDirection(MEDIA_DIRECTION_SEND);
 
     MockTimer mockTimer;
     pTestSession->SetNetworkToneWaitTimer(&mockTimer);
@@ -510,6 +538,34 @@ TEST_F(AudioSessionTest, testNetworkToneTimerExpired)
     EXPECT_CALL(m_objMockListener,
             MediaSession_NotifyToClient(
                     REPORT_NW_TONE_RTP_RECEIVE_FAILED, MEDIA_TYPE_AUDIO, MEDIA_PROTOCOL_RTP))
+            .Times(1);
+
+    // Act: Trigger the timer expiration directly on the session
+    pTestSession->Timer_TimerExpired(&mockTimer);
+
+    // Cleanup: Reset member to NULL before deletion to avoid double-free or invalid destroy
+    pTestSession->SetNetworkToneWaitTimer(IMS_NULL);
+    delete pTestSession;
+}
+
+TEST_F(AudioSessionTest, testNetworkToneTimerExpiredInvolvedRecv)
+{
+    // Arrange
+    const IMS_UINT32 kTimerValue = 5000;
+
+    // We need to use a subclass to access the protected timer member
+    TestAudioSession* pTestSession = new TestAudioSession();
+    pTestSession->SetMediaSessionListener(&m_objMockListener);
+    pTestSession->SetNetworkToneTimer(kTimerValue);
+    pTestSession->SetDirection(MEDIA_DIRECTION_SEND_RECEIVE);
+
+    MockTimer mockTimer;
+    pTestSession->SetNetworkToneWaitTimer(&mockTimer);
+
+    // Expect MediaSession_NotifyToClient to be called with REPORT_NW_TONE_RTP_RECEIVE_STARTED
+    EXPECT_CALL(m_objMockListener,
+            MediaSession_NotifyToClient(
+                    REPORT_NW_TONE_RTP_RECEIVE_STARTED, MEDIA_TYPE_AUDIO, MEDIA_PROTOCOL_RTP))
             .Times(1);
 
     // Act: Trigger the timer expiration directly on the session
@@ -537,8 +593,8 @@ TEST_F(AudioSessionTest, testUpdateEarlyMediaDirectionRecvOnlyReturnsInactive)
 
     // PEM type is RECVONLY -> should be INACTIVE (based on recent bug fix)
     m_pSession->SetMediaPemType(MEDIA_PEM_TYPE::RECVONLY);
-    AudioConfig* pConfig =
-            m_pSession->UpdateRtpConfig(0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+    m_pSession->UpdateRtpConfig(0, &localProfile, &peerProfile, &negoProfile, IMS_FALSE);
+    AudioConfig* pConfig = static_cast<AudioConfig*>(m_pSession->GetRtpConfig());
     ASSERT_NE(pConfig, nullptr);
     EXPECT_EQ(pConfig->getMediaDirection(), RtpConfig::MEDIA_DIRECTION_INACTIVE);
 }

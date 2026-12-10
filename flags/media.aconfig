@@ -1,0 +1,22 @@
+package: "com.android.imsstack.flags"
+container: "system_ext"
+
+# sample flag
+# OWNER=yongjunpark TARGET=26Q3
+flag {
+    name: "example_media_feature_flag"
+    namespace: "imsstack"
+    description: "Example flag for media feature"
+    bug: "472395458"
+}
+
+# OWNER=bodamnam TARGET=26Q4
+flag {
+    name: "media_allow_sendrecv_direction_in_hold_answer"
+    namespace: "imsstack"
+    description: "Allow sendrecv direction in SDP answer for sendonly hold offer to prevent negotiation failure"
+    bug: "533389757"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}

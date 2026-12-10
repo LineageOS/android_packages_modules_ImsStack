@@ -119,6 +119,7 @@ protected:
     void SetRetryTime();
     IMS_BOOL SetTraffic(IN IMS_BOOL bStarted);
     IMS_BOOL SetTrafficForDeregister(IN IMS_BOOL bStarted);
+    void SetReinitiationRequested(IN IMS_BOOL bRequest);
     void SetTrafficListener(IN IMS_BOOL bSet);
     void UpdateRegIpcanCategory();
     void ClearPending();
@@ -163,6 +164,7 @@ protected:
 
     IMS_BOOL UpdateCallingNumberVerification();
     IMS_BOOL UpdateNetworkFeatureRtt();
+    IMS_BOOL UpdateNetworkFeatureSms();
     IMS_BOOL IsPdnReconnectWithDelayRequiredOnWfcSetupFailure();
 
     void ProcessStopForPdnReconnectWithAwt();
@@ -192,6 +194,7 @@ protected:
 
     virtual IMS_BOOL IsGeolocationInfoRequired();
     virtual IMS_BOOL IsHandlingServerSocketErrorRequired(IN IMS_SINT32 nReason);
+    virtual IMS_BOOL IsReinitiationRequested() const;
 
     /// Notify
     virtual void ReportStateChanged(IN IMS_UINT32 nResult, IN IMS_UINT32 nReason = 0);
@@ -243,6 +246,9 @@ protected:
 
     virtual void UpdateTransactionStarted();
     virtual void UpdateIpsecSupported(IN IMS_BOOL bSupported, IN IMS_UINT32 nReason = 0);
+    virtual void UpdateHomeDomainName();
+    virtual void RestoreHomeDomainName();
+    virtual IConfigurable* GetConfigurableForHomeDomainNameUpdate();
 
     /// Recovery
     virtual IMS_UINT32 GetActualWaitTime();
@@ -324,6 +330,7 @@ protected:
     virtual IMS_BOOL ProcessStartFailed_420();
     virtual IMS_BOOL ProcessStartFailed_421();
     virtual IMS_BOOL ProcessStartFailed_423();
+    virtual IMS_BOOL ProcessStartFailed_494();
     virtual void ProcessStartFailed_503();
     virtual void ProcessRequiredWfcErrMessage_403();
     virtual void ProcessRequiredWfcErrMessage_500();
@@ -623,6 +630,9 @@ protected:
     /// retry count for authentication failure for ipsec.
     IMS_UINT32 m_nAuthIpsecCount;
 
+    /// Retry count for security agreement before treating a 494 response as a final failure
+    IMS_UINT32 m_n494RetryCount;
+
     /// socket error counter
     IMS_UINT32 m_nErrorCountForServerSocket;
 
@@ -662,15 +672,26 @@ protected:
     /// Flag indicating if the registration is triggered by Pcscf restoration procedure
     IMS_BOOL m_bRegByPcscfRestoration;
 
+    /// Flag indicating if Registration reinitiation requested
+    IMS_BOOL m_bReinitiationRequested;
+
+    /// Flag indicates whether registration was retried after changing the IP version
+    IMS_BOOL m_bIsIpFallbackActive;
+
+    /// Flag indicating if re-registration is challenged
+    IMS_BOOL m_bReregAuthChallenged;
+
     AString m_strTag;
 
     static const IMS_UINT32 INTERNAL_ERROR_INTERVAL = 3;   // 3 Sec.
+    static const IMS_UINT32 RETRY_RECOVER_TIME = 3;        // 3 Sec.
     static const IMS_UINT32 RETRY_DEFAULT_WAIT_TIME = 30;  // 30 Sec.
     static const IMS_UINT32 CONNECTION_FAILURE_RETRY_DEFAULT_WAIT_TIME = 16;  // 16 Sec.
     static const IMS_UINT32 DEREGISTRATION_TRAFFIC_MAX_TIME = 3;              // 3 Sec.
     static const IMS_UINT32 EMERGENCY_NETWORK_WAIT_TIME = 1;                  // 1 Sec.
     static const IMS_UINT32 RECONNECT_SERVER_SOCKET_ERROR_MAX_COUNT = 10;
     static const IMS_UINT32 AUTHENTICATION_RETRY_MAX_COUNT = 6;
+    static const IMS_UINT32 SECURITY_AGREEMENT_RETRY_MAX_COUNT = 3;
     static const IMS_UINT32 DEFAULT_SIP_THRESHOLD_SIZE = 200;
     static const IMS_UINT32 MTU_MAX_SIZE_VIA_MOBILE = 1500;
     static const IMS_UINT32 MTU_MAX_SIZE_VIA_WIFI = 1280;

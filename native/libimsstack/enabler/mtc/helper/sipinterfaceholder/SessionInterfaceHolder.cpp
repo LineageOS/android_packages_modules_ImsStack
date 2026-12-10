@@ -17,6 +17,7 @@
 #include "Engine.h"
 #include "IConfiguration.h"
 #include "ICoreService.h"
+#include "IReference.h"
 #include "ISession.h"
 #include "ISipConfig.h"
 #include "ISipConfigV.h"
@@ -26,6 +27,7 @@
 #include "ServiceThread.h"
 #include "ServiceTimer.h"
 #include "ServiceTrace.h"
+#include "SipStatusCode.h"
 #include "call/IMtcCall.h"
 #include "helper/sipinterfaceholder/IInterfaceHolderListener.h"
 #include "helper/sipinterfaceholder/SessionInterfaceHolder.h"
@@ -80,6 +82,17 @@ PUBLIC VIRTUAL void SessionInterfaceHolder::SessionTerminated(IN ISession* piSes
 {
     IMS_TRACE_D("SessionTerminated", 0, 0, 0);
     ReleaseISession(piSession, IMS_TRUE, IMS_TRUE);
+}
+
+PUBLIC VIRTUAL void SessionInterfaceHolder::SessionReferenceReceived(
+        IN ISession* /* piSession */, IN IReference* piReference)
+{
+    IMS_TRACE_D("SessionReferenceReceived", 0, 0, 0);
+    if (piReference != IMS_NULL)
+    {
+        piReference->RejectEx(SipStatusCode::SC_488);
+        piReference->Destroy();
+    }
 }
 
 PUBLIC VIRTUAL void SessionInterfaceHolder::Timer_TimerExpired(IN ITimer* piTimer)
@@ -184,7 +197,11 @@ void SessionInterfaceHolder::ReleaseISession(IN ISession* piSession, IN IMS_BOOL
                 auto objListenersForNotify = m_objListeners;
                 for (IMS_UINT32 i = 0; i < objListenersForNotify.GetSize(); ++i)
                 {
-                    objListenersForNotify.GetAt(i)->OnSessionInterfaceReleased(nKey, *piSession);
+                    IInterfaceHolderListener* pListener = objListenersForNotify.GetAt(i);
+                    if (m_objListeners.Contains(pListener))
+                    {
+                        pListener->OnSessionInterfaceReleased(nKey, *piSession);
+                    }
                 }
                 objListenersForNotify.Clear();
             }

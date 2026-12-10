@@ -23,6 +23,7 @@
 #include "AosAppRequestType.h"
 #include "AosReason.h"
 #include "interface/IAosAppContext.h"
+#include "interface/IAosBlock.h"
 #include "interface/IAosCallTracker.h"
 #include "interface/IAosConnection.h"
 #include "interface/IAosHandle.h"
@@ -611,6 +612,11 @@ PROTECTED VIRTUAL void AosEApplication::ProcessRegBlockedTimerExpired()
         {
             A_IMS_TRACE_I(APPID, "E-Call is proceeded even though normal reg is failed", 0, 0, 0);
             m_pConnector->Start();
+            if (GET_N_CONFIG(m_nSlotId)->GetEmergencyRegistrationTimerMillis() > 0)
+            {
+                StartTimer(TIMER_APP_CONNECTED,
+                        GET_N_CONFIG(m_nSlotId)->GetEmergencyRegistrationTimerMillis());
+            }
         }
     }
 }
@@ -644,6 +650,11 @@ PROTECTED VIRTUAL IMS_BOOL AosEApplication::IsRegWaitingRequired()
         return IMS_FALSE;
     }
 
+    if (IsRegWaitingSkipped())
+    {
+        return IMS_FALSE;
+    }
+
     if (GET_N_CONFIG(m_nSlotId)->IsRegTimerForECallWithRatCheckEnabled())
     {
         if (GET_N_CONFIG(m_nSlotId)->IsWfcImsAvailable() && IsWifiConnected())
@@ -660,6 +671,41 @@ PROTECTED VIRTUAL IMS_BOOL AosEApplication::IsRegWaitingRequired()
     }
 
     return IMS_TRUE;
+}
+
+PROTECTED VIRTUAL IMS_BOOL AosEApplication::IsRegWaitingSkipped()
+{
+    IAosNetTracker* piNetTracker = m_piContext->GetNetTracker();
+    if (piNetTracker != IMS_NULL && piNetTracker->IsEmergencyAttach())
+    {
+        A_IMS_TRACE_I(APPID, "IsRegWaitingSkipped :: skipped due to emergency attach", 0, 0, 0);
+        return IMS_TRUE;
+    }
+
+    IAosRegStateManager* piRsm = AosProvider::GetInstance()->GetRegStateManager(m_nSlotId);
+    if (piRsm != IMS_NULL)
+    {
+        IAosBlock* piBlock = piRsm->GetBlock();
+        if (piBlock != IMS_NULL)
+        {
+            if (piBlock->IsReasonBlocked(BLOCK_ENABLER_DETACHED) ||
+                    piBlock->IsReasonBlocked(BLOCK_IMS_SERVICE_DISABLED) ||
+                    piBlock->IsReasonBlocked(BLOCK_AUTHENTICATION_FAILED) ||
+                    piBlock->IsReasonBlocked(BLOCK_USIM_AUTHENTICATION_FAILED) ||
+                    piBlock->IsReasonBlocked(BLOCK_PERMANENT_DATA_FAILED) ||
+                    piBlock->IsReasonBlocked(BLOCK_IMS_DISABLED) ||
+                    piBlock->IsReasonBlocked(BLOCK_SUBSCRIBER_INCOMPLETED) ||
+                    piBlock->IsReasonBlocked(BLOCK_TTY_MODE_ON) ||
+                    piBlock->IsReasonBlocked(BLOCK_TEMPORARY_DATA_DEACTIVATED) ||
+                    piBlock->IsReasonBlocked(BLOCK_INVALID_CONNECTION) ||
+                    piBlock->IsReasonBlocked(BLOCK_VOLTE_DISABLED))
+            {
+                A_IMS_TRACE_I(APPID, "IsRegWaitingSkipped :: skipped due to normal block", 0, 0, 0);
+                return IMS_TRUE;
+            }
+        }
+    }
+    return IMS_FALSE;
 }
 
 PROTECTED VIRTUAL IMS_BOOL AosEApplication::IsECallConnectedNetworkUnavailable()
@@ -712,6 +758,7 @@ PROTECTED VIRTUAL void AosEApplication::ProcessRegStateCheck()
     }
     else
     {
+        StopTimer(TIMER_APP_CONNECTED);
         StartTimer(TIMER_REG_BLOCKED, GET_N_CONFIG(m_nSlotId)->GetRegTimerForEmcCall());
     }
 }
@@ -803,6 +850,16 @@ PROTECTED VIRTUAL void AosEApplication::Condition_RequestCommand(
     }
 }
 
+PROTECTED VIRTUAL void AosEApplication::Connector_Deactivated(IN IMS_UINT32 nReason)
+{
+    A_IMS_TRACE_I(APPID, "Connector_Deactivated :: Clearing IPsec block", 0, 0, 0);
+    if (m_piRegistration != IMS_NULL)
+    {
+        m_piRegistration->RequestCmd(IAosRegistration::CMD_CLEAR_IPSEC_BLOCK);
+    }
+    AosApplication::Connector_Deactivated(nReason);
+}
+
 PROTECTED VIRTUAL void AosEApplication::Registration_StateChanged(
         IN IMS_UINT32 nResult, IN IMS_UINT32 nReason /* = 0 */)
 {
@@ -844,7 +901,12 @@ PROTECTED VIRTUAL void AosEApplication::CallTracker_ECallSessionReleased(IN IMS_
 {
     A_IMS_TRACE_I(APPID, "CallTracker_ECallSessionReleased", 0, 0, 0);
 
-    if (GET_N_CONFIG(m_nSlotId)->IsDelayEPdnReleaseWhenECallFailure() && !bEstablished)
+    INetworkWatcher* piNw = PhoneInfoService::GetPhoneInfoService()->GetNetworkWatcher(m_nSlotId);
+    const NETRADIO_ENTYPE eRat =
+            (piNw != IMS_NULL) ? piNw->GetNetRadioTechType() : NW_REPORT_RADIO_INVALID;
+
+    if (GET_N_CONFIG(m_nSlotId)->IsDelayEPdnReleaseWhenECallFailure() && !bEstablished &&
+            eRat != NW_REPORT_RADIO_NR)
     {
         A_IMS_TRACE_I(APPID,
                 "Wait for TIMER_APP_TERMINATED to expire to avoid delaying domain reselection by "
@@ -886,6 +948,11 @@ PROTECTED VIRTUAL void AosEApplication::RegStateManager_RegStateChanged(IN IMS_U
         {
             StopTimer(TIMER_REG_BLOCKED);
             m_pConnector->Start();
+            if (GET_N_CONFIG(m_nSlotId)->GetEmergencyRegistrationTimerMillis() > 0)
+            {
+                StartTimer(TIMER_APP_CONNECTED,
+                        GET_N_CONFIG(m_nSlotId)->GetEmergencyRegistrationTimerMillis());
+            }
         }
     }
 }

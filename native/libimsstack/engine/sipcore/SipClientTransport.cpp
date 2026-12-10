@@ -23,6 +23,7 @@
 
 #include "ISipHeader.h"
 #include "SipAddress.h"
+#include "SipBuffer.h"
 #include "SipClientTransport.h"
 #include "SipConfigProxy.h"
 #include "SipDebug.h"
@@ -94,36 +95,25 @@ PUBLIC VIRTUAL IMS_BOOL SipClientTransport::FormViaHeader(
     }
     else
     {
-        // Overwrites the transport protocol by the local configuration.
+        // Overwrites the transport protocol by the runtime requirements.
         IMS_SINT32 nProtocol = Sip::TRANSPORT_EXT_ANY;
 
-        if (!IsExplicitTargetProtocolSelected())
+        if (IsTargetProtocolConfigured())
         {
-            if (IsTargetProtocolConfigured())
-            {
-                IMS_SINT32 nTransportExt = GetTransportExt();
+            IMS_SINT32 nTransportExt = GetTransportExt();
 
-                if ((nTransportExt & Sip::TRANSPORT_EXT_TCP) != 0)
-                {
-                    nProtocol = Sip::TRANSPORT_EXT_TCP;
-                }
-                else if ((nTransportExt & Sip::TRANSPORT_EXT_TLS) != 0)
-                {
-                    nProtocol = Sip::TRANSPORT_EXT_TLS;
-                }
+            if ((nTransportExt & Sip::TRANSPORT_EXT_TCP) != 0)
+            {
+                nProtocol = Sip::TRANSPORT_EXT_TCP;
             }
-            else
+            else if ((nTransportExt & Sip::TRANSPORT_EXT_TLS) != 0)
             {
-                IMS_SINT32 nTransportType = SipConfigProxy::GetTransportType(GetSlotId(), pProfile);
+                nProtocol = Sip::TRANSPORT_EXT_TLS;
+            }
 
-                if (nTransportType == SipConfig::TRANSPORT_TYPE_TCP)
-                {
-                    nProtocol = Sip::TRANSPORT_EXT_TCP;
-                }
-                else if (nTransportType == SipConfig::TRANSPORT_TYPE_TLS)
-                {
-                    nProtocol = Sip::TRANSPORT_EXT_TLS;
-                }
+            if (nProtocol != Sip::TRANSPORT_EXT_ANY)
+            {
+                IMS_TRACE_D("Transport protocol(%d) is overwritten on runtime", nProtocol, 0, 0);
             }
         }
 
@@ -219,22 +209,25 @@ PUBLIC VIRTUAL IMS_BOOL SipClientTransport::FormViaHeader(
     if (!IsExplicitTargetProtocolSelected() &&
             (objFarEnd.GetProtocol() == SipTransportAddress::PROTOCOL_UDP))
     {
-        RcPtr<SipMessageBuffer> pMessageBuffer = SipMessageBuffer::GetInstance();
+        SipMessageBuffer* pMessageBuffer = SipMessageBuffer::GetInstance();
         IMS_SINT32 nBuffLen = pMessageBuffer->GetLength();
         IMS_BYTE* pBuffer = pMessageBuffer->GetBuffer(GetSlotId());
 
         IMS_MEM_Memset(pBuffer, 0x00, nBuffLen);
 
+        SipBuffer objSipBuffer(pBuffer, nBuffLen);
+
         // Apply the criteria of SIP message size
-        if (!SipStack::EncodeMessage(pSipMsg, SipPrivate::GetEncodingOptions(), pBuffer, nBuffLen))
+        if (!SipStack::EncodeMessage(pSipMsg, SipPrivate::GetEncodingOptions(), objSipBuffer))
         {
             SipStack::FreeHeaderEx(pSipHdr);
             return IMS_FALSE;
         }
 
-        IMS_TRACE_D("ClientTransport: transport protocol selection(l:%d)", nBuffLen, 0, 0);
+        IMS_TRACE_D("ClientTransport: transport protocol selection(l:%d)", objSipBuffer.GetLength(),
+                0, 0);
 
-        if (nBuffLen > SipConfigProxy::GetTcpCriterionLength(GetSlotId(), pProfile))
+        if (objSipBuffer.GetLength() > SipConfigProxy::GetTcpCriterionLength(GetSlotId(), pProfile))
         {
             // The sent-protocol in Via header needs to modify with TCP.
             strSentProtocol = Sip::STR_SIP_VERSION;
@@ -392,39 +385,40 @@ PUBLIC VIRTUAL IMS_BOOL SipClientTransport::UpdateDestinationInfo(IN ::SipMessag
     const AString PARAM_TRANSPORT(SipAddress::PARAM_TRANSPORT);
 
     SipAddrSpec* pAddrSpec;
-    IMS_BOOL bImplicitRoutingTransportRequired = IMS_FALSE;
-    AString strImplicitRoutingTransport(AString::ConstNull());
+    AString strOriginalTransportParameter(AString::ConstNull());
 
-    // When determining the destination (next hop), it has been set.
-    if (bRoutingLr)
+    // Use the implicit destination information regardless of the message context.
+    if (pImplicitRoute != IMS_NULL)
     {
-        pAddrSpec = SipStack::GetAddrSpec(pSipMsg, ISipHeader::ROUTE);
+        pAddrSpec = pImplicitRoute;
+        SipStack::AddReference(pAddrSpec);
+
+        // Store the transport parameter if present
+        SipAddrSpec* pTargetUri = bRoutingLr ? SipStack::GetAddrSpec(pSipMsg, ISipHeader::ROUTE)
+                                             : SipStack::GetRequestUri(pSipMsg);
+
+        // If the hostport field is identical, the `transport` parameter will be referenced.
+        if (pTargetUri != IMS_NULL && IsSameHostAndPort(pAddrSpec, pTargetUri))
+        {
+            strOriginalTransportParameter = SipStack::GetParameter(pTargetUri, PARAM_TRANSPORT);
+            IMS_TRACE_I("Implicit-Route: original transport parameter (%s)",
+                    strOriginalTransportParameter.GetStr(), 0, 0);
+        }
+
+        SipStack::FreeAddrSpec(pTargetUri);
     }
     else
     {
-        // In case of REGISTER request, it does not require the Route header.
-        if (pImplicitRoute != IMS_NULL)
+        pAddrSpec = IMS_NULL;
+    }
+
+    // Select the destination information based on the message context.
+    if (pAddrSpec == IMS_NULL)
+    {
+        // When determining the destination (next hop), it has been set.
+        if (bRoutingLr)
         {
-            pAddrSpec = pImplicitRoute;
-            SipStack::AddReference(pAddrSpec);
-
-            // Store the transport parameter if present
-            SipAddrSpec* pReqUri = SipStack::GetRequestUri(pSipMsg);
-
-            if (pReqUri != IMS_NULL)
-            {
-                // Consider "sips" URI scheme if needed.
-                if (IsSameHostAndPort(pAddrSpec, pReqUri))
-                {
-                    bImplicitRoutingTransportRequired = IMS_TRUE;
-                    strImplicitRoutingTransport = SipStack::GetParameter(pReqUri, PARAM_TRANSPORT);
-                }
-
-                SipStack::FreeAddrSpec(pReqUri);
-            }
-
-            IMS_TRACE_I("ImplicitRoute: %s|%s", strImplicitRoutingTransport.GetStr(),
-                    bImplicitRoutingTransportRequired ? "true" : "false", 0);
+            pAddrSpec = SipStack::GetAddrSpec(pSipMsg, ISipHeader::ROUTE);
         }
         else
         {
@@ -451,10 +445,10 @@ PUBLIC VIRTUAL IMS_BOOL SipClientTransport::UpdateDestinationInfo(IN ::SipMessag
         // If a transport parameter exists, check what the transport type is and update
         // both the destination info. as well as the topmost Via of the request being sent out.
         // IMPLICIT_ROUTING
-        if (!bRoutingLr && (pImplicitRoute != IMS_NULL) && bImplicitRoutingTransportRequired)
+        if (pImplicitRoute != IMS_NULL && strOriginalTransportParameter.GetLength() > 0)
         {
             // Sets the transport protocol from the original routing information
-            strTemp = strImplicitRoutingTransport;
+            strTemp = strOriginalTransportParameter;
         }
         else
         {

@@ -21,7 +21,9 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.Resources;
 import android.content.res.XmlResourceParser;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.PersistableBundle;
 import android.telephony.CarrierConfigManager;
@@ -118,9 +120,11 @@ public class ConfigAgent implements ConfigInterface {
     private volatile boolean mConfigLoaded;
     private final PersistableBundle mDefaultInternalConfig = new PersistableBundle();
     private final PersistableBundle mCarrierInternalConfig = new PersistableBundle();
-    private final PersistableBundle mCarrierInternalOverrideConfig = new PersistableBundle();
+    private final PersistableBundle mCarrierInternalConfigFromExternal = new PersistableBundle();
     private final PersistableBundle mDefaultPublicConfig = new PersistableBundle();
     private final PersistableBundle mCarrierPublicConfig = new PersistableBundle();
+    private final PersistableBundle mDefaultInternalConfigOverride = new PersistableBundle();
+    private final PersistableBundle mCarrierInternalConfigOverride = new PersistableBundle();
     private PersistableBundle mTestConfig;
     private XmlPullParserFactory mFactory;
 
@@ -136,6 +140,8 @@ public class ConfigAgent implements ConfigInterface {
                 CarrierConfig.DEFAULT_CARRIER_CONFIG_FILE, null));
         mDefaultPublicConfig.putAll(readCarrierConfigFromAsset(
                 CarrierConfig.DEFAULT_PUBLIC_CARRIER_CONFIG_FILE, null));
+        mDefaultInternalConfigOverride.putAll(readCarrierConfigFromAsset(
+                CarrierConfig.DEFAULT_CARRIER_CONFIG_OVERRIDE_FILE, null));
         mIntentReceiver.register();
     }
 
@@ -145,16 +151,24 @@ public class ConfigAgent implements ConfigInterface {
         mListeners.clear();
         mDefaultInternalConfig.clear();
         mCarrierInternalConfig.clear();
-        mCarrierInternalOverrideConfig.clear();
+        mCarrierInternalConfigFromExternal.clear();
         mDefaultPublicConfig.clear();
         mCarrierPublicConfig.clear();
+        mDefaultInternalConfigOverride.clear();
+        mCarrierInternalConfigOverride.clear();
     }
 
     @Override
     public void dump(@NonNull IndentingPrintWriter pw) {
         if (mSlotId == 0) {
+            pw.println("configDefaultDeviceOverride="
+                    + getConfigForDefaultDeviceOverride(AppContext.getInstance()));
+            pw.println("configDeviceFamilyMap="
+                    + ImsLog.hiddenString(getConfigForDeviceFamilyMap(AppContext.getInstance())));
+            pw.println();
             dumpCarrierConfig(pw, "DefaultInternalConfig", mDefaultInternalConfig);
             dumpCarrierConfig(pw, "DefaultPublicConfig", mDefaultPublicConfig);
+            dumpCarrierConfig(pw, "DefaultInternalConfigOverride", mDefaultInternalConfigOverride);
             pw.flush();
         }
         pw.println("Slot" + mSlotId + ":");
@@ -165,7 +179,9 @@ public class ConfigAgent implements ConfigInterface {
         pw.println();
         dumpCarrierConfig(pw, "CarrierInternalConfig", mCarrierInternalConfig);
         dumpCarrierConfig(pw, "CarrierPublicConfig", mCarrierPublicConfig);
-        dumpCarrierConfig(pw, "CarrierInternalOverrideConfig", mCarrierInternalOverrideConfig);
+        dumpCarrierConfig(
+                pw, "CarrierInternalConfigFromExternal", mCarrierInternalConfigFromExternal);
+        dumpCarrierConfig(pw, "CarrierInternalConfigOverride", mCarrierInternalConfigOverride);
         dumpCarrierConfig(pw, "TestOverrideConfig", mTestConfig);
         pw.decreaseIndent();
         pw.println();
@@ -275,6 +291,8 @@ public class ConfigAgent implements ConfigInterface {
 
         // Sets a default internal configuration.
         config.putAll(mDefaultInternalConfig);
+        // Overrides the device-specific default internal configuration.
+        config.putAll(mDefaultInternalConfigOverride);
 
         // Sets the internal carrier configuration.
         // 1) Precedence: specific-carrier-id > carrier-id > carrier-id-from-sim-mcc-mnc.
@@ -296,21 +314,44 @@ public class ConfigAgent implements ConfigInterface {
         }
 
         mCarrierInternalConfig.putAll(tempConfig);
-
-        // Overrides the specific carrier configuration values if present.
-        tempConfig = readCarrierConfigFromRes(R.xml.carrier_config_override, id);
-        mCarrierInternalConfig.putAll(tempConfig);
         config.putAll(mCarrierInternalConfig);
+
+        // Overrides the carrier/device-specific configuration values based on QPR.
+        mCarrierInternalConfigOverride.clear();
+        // Carrier-specific configuration
+        tempConfig = readCarrierConfigOverride(subId, id);
+
+        if (parentCarrierIds != null && parentCarrierIds.length > 0) {
+            for (int cid : parentCarrierIds) {
+                SimCarrierId parentCid = new SimCarrierId.Builder()
+                        .setCarrierId(cid)
+                        .build();
+                PersistableBundle parentConfig = readCarrierConfigOverride(subId, parentCid);
+                mCarrierInternalConfigOverride.putAll(parentConfig);
+            }
+        }
+
+        mCarrierInternalConfigOverride.putAll(tempConfig);
+
+        // Device-specific configuration
+        tempConfig = readDeviceSpecificCarrierConfigOverride(id);
+        mCarrierInternalConfigOverride.putAll(tempConfig);
+
+        // Overrides the specific carrier configuration from resource-config if present.
+        tempConfig = readCarrierConfigFromRes(R.xml.carrier_config_override, id);
+        mCarrierInternalConfigOverride.putAll(tempConfig);
+
+        config.putAll(mCarrierInternalConfigOverride);
 
         // Sets the public carrier configuration from CarrierConfigManager.
         tempConfig = getCarrierConfig(subId);
         config.putAll(tempConfig);
 
         // Sets the internal carrier configuration from CarrierConfigManager.
-        mCarrierInternalOverrideConfig.clear();
+        mCarrierInternalConfigFromExternal.clear();
         tempConfig = getCarrierInternalConfig(subId);
-        mCarrierInternalOverrideConfig.putAll(tempConfig);
-        config.putAll(mCarrierInternalOverrideConfig);
+        mCarrierInternalConfigFromExternal.putAll(tempConfig);
+        config.putAll(mCarrierInternalConfigFromExternal);
 
         // Sets the internal public carrier configuration.
         mCarrierPublicConfig.clear();
@@ -335,9 +376,6 @@ public class ConfigAgent implements ConfigInterface {
 
         mIntentReceiver.setOriginalCarrierConfig(config);
 
-        // Loads override configs in the hidden key of CarrierConfigManager
-        overrideHiddenConfigs(subId, config);
-
         // test-carrier-config
         PersistableBundle testConfig = readTestConfig();
 
@@ -350,7 +388,7 @@ public class ConfigAgent implements ConfigInterface {
             }
         } else {
             tempConfig = readCachedConfigFromXml(id);
-            mCarrierInternalOverrideConfig.putAll(tempConfig);
+            mCarrierInternalConfigFromExternal.putAll(tempConfig);
             config.putAll(tempConfig);
         }
 
@@ -367,23 +405,6 @@ public class ConfigAgent implements ConfigInterface {
 
         notifyCarrierConfigChanged(subId);
         notifyCarrierConfigChangedForNative();
-    }
-
-    @VisibleForTesting
-    protected void overrideHiddenConfigs(int subId, PersistableBundle config) {
-        // Load the settings from the AP IMS hidden key of CarrierConfigManager if it exists
-        if (!config.containsKey(CarrierConfig.ApIms.KEY_CARRIER_CONFIG_BUNDLE)) {
-            return;
-        }
-        PersistableBundle configsInHiddenKey = config.getPersistableBundle(
-                CarrierConfig.ApIms.KEY_CARRIER_CONFIG_BUNDLE);
-        config.remove(CarrierConfig.ApIms.KEY_CARRIER_CONFIG_BUNDLE);
-        if (configsInHiddenKey.isEmpty()) {
-            return;
-        }
-
-        ImsLog.i(this, mSlotId, "Override internal settings for the hidden key");
-        config.putAll(configsInHiddenKey);
     }
 
     private void overrideTestConfigs(PersistableBundle config, PersistableBundle testConfig) {
@@ -416,8 +437,7 @@ public class ConfigAgent implements ConfigInterface {
                 CarrierConfig.IMS_PREFIX_KEYS, CarrierConfig.IMS_VOICE_PREFIX_KEYS,
                 CarrierConfig.IMS_SMS_PREFIX_KEYS, CarrierConfig.IMS_RTT_PREFIX_KEYS,
                 CarrierConfig.IMS_EMERGENCY_PREFIX_KEYS, CarrierConfig.IMS_VT_PREFIX_KEYS,
-                CarrierConfig.IMS_WFC_PREFIX_KEYS, CarrierConfig.IMS_SS_PREFIX_KEYS,
-                new String[] {CarrierConfig.ApIms.KEY_CARRIER_CONFIG_BUNDLE})
+                CarrierConfig.IMS_WFC_PREFIX_KEYS, CarrierConfig.IMS_SS_PREFIX_KEYS)
                     .flatMap(Stream::of)
                     .toArray(String[]::new);
 
@@ -460,6 +480,24 @@ public class ConfigAgent implements ConfigInterface {
         return readCarrierConfigFromAsset(fileName, id);
     }
 
+    private PersistableBundle readCarrierConfigOverride(int subId, SimCarrierId id) {
+        String fileName = getCarrierConfigFile(subId, id, CarrierConfig.CARRIER_CONFIG_OVERRIDE);
+
+        if (TextUtils.isEmpty(fileName)) {
+            return new PersistableBundle();
+        }
+
+        ImsLog.d(this, mSlotId, "readCarrierConfigOverride: " + fileName);
+
+        return readCarrierConfigFromAsset(fileName, id);
+    }
+
+    private PersistableBundle readDeviceSpecificCarrierConfigOverride(SimCarrierId id) {
+        String fileName = getDeviceSpecificCarrierConfigFile();
+        ImsLog.d(this, mSlotId, "readDeviceSpecificCarrierConfigOverride: " + fileName);
+        return readCarrierConfigFromAsset(fileName, id);
+    }
+
     private PersistableBundle readCarrierConfigFromAsset(String fileName, SimCarrierId id) {
         try (InputStream is = AppContext.getInstance().getAssets().open(fileName)) {
             synchronized (this) {
@@ -473,7 +511,7 @@ public class ConfigAgent implements ConfigInterface {
 
             return readConfigFromXml(parser, id);
         } catch (IllegalArgumentException | IOException | XmlPullParserException e) {
-            ImsLog.e(this, mSlotId, "readCarrierConfigFromAsset: " + e.toString());
+            ImsLog.w(this, mSlotId, "readCarrierConfigFromAsset: " + e.toString());
             return new PersistableBundle();
         }
     }
@@ -543,6 +581,28 @@ public class ConfigAgent implements ConfigInterface {
         return path + "/" + fileName;
     }
 
+    private String getDeviceSpecificCarrierConfigFile() {
+        String[] deviceFamilyMap = getConfigForDeviceFamilyMap(AppContext.getInstance());
+        String defaultConfigName = getConfigForDefaultDeviceOverride(AppContext.getInstance());
+        String deviceName = Build.DEVICE;
+        String configName = null;
+
+        for (String item : deviceFamilyMap) {
+            String[] tokens = item.split(":", 2);
+
+            if (tokens.length == 2 && deviceName.equalsIgnoreCase(tokens[0])) {
+                configName = tokens[1];
+                break;
+            }
+        }
+
+        configName = !TextUtils.isEmpty(configName)
+                ? configName
+                : (!TextUtils.isEmpty(defaultConfigName) ? defaultConfigName : deviceName);
+
+        return CarrierConfig.CARRIER_CONFIG_OVERRIDE + "/" + configName + ".xml";
+    }
+
     private PersistableBundle readConfigFromXml(XmlPullParser parser, SimCarrierId id)
             throws IOException, XmlPullParserException {
         PersistableBundle config = new PersistableBundle();
@@ -586,6 +646,9 @@ public class ConfigAgent implements ConfigInterface {
                     break;
                 case "cid":
                     result = (id == null) || matchOnCarrierId(value, id);
+                    break;
+                case "device":
+                    result = Build.DEVICE.equalsIgnoreCase(value);
                     break;
                 default:
                     ImsLog.w(this, mSlotId, "Unknown attribute: " + attribute + "=" + value);
@@ -780,6 +843,28 @@ public class ConfigAgent implements ConfigInterface {
             }
         }
         return String.valueOf(o);
+    }
+
+    private static @NonNull String getConfigForDefaultDeviceOverride(Context c) {
+        String config = null;
+        try {
+            config = c.getResources().getString(
+                    R.string.config_carrier_config_default_device_override);
+        } catch (Resources.NotFoundException e) {
+            ImsLog.e(ConfigAgent.class, "getConfigForDefaultDeviceOverride: " + e);
+        }
+        return (config != null) ? config : "";
+    }
+
+    private static @NonNull String[] getConfigForDeviceFamilyMap(Context c) {
+        String[] config = null;
+        try {
+            config = c.getResources().getStringArray(
+                    R.array.config_carrier_config_device_to_device_family_map);
+        } catch (Resources.NotFoundException e) {
+            ImsLog.e(ConfigAgent.class, "getConfigForDeviceFamilyMap: " + e);
+        }
+        return (config != null) ? config : new String[0];
     }
 
     private final class IntentReceiver extends BroadcastReceiver {

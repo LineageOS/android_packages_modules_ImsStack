@@ -118,6 +118,7 @@ AosApplication::AosApplication(IN IAosAppContext* piAppContext, IN AString& strA
         m_piPdnBlockedTimer(IMS_NULL),
         m_piImsEstablishmentTimer(IMS_NULL),
         m_piRatBlockTimer(IMS_NULL),
+        m_piForceDeregTimer(IMS_NULL),
         m_strAppId(strAppId),
         m_nAppType(TYPE_NORMAL),
         m_nOffReason(AosReason::NONE),
@@ -141,7 +142,8 @@ AosApplication::AosApplication(IN IAosAppContext* piAppContext, IN AString& strA
         m_bEpdgEnabled(IMS_FALSE),
         m_bDataRoaming(IMS_FALSE),
         m_bPdnDeactivationRequired(IMS_FALSE),
-        m_bClearIpsecBlockOnPdnDisconnect(IMS_FALSE)
+        m_bClearIpsecBlockOnPdnDisconnect(IMS_FALSE),
+        m_bPdnConnectingForWlan(IMS_FALSE)
 {
     m_strTag.Sprintf("%d:%s", m_nSlotId, strAppId.GetStr());
 
@@ -458,6 +460,23 @@ void AosApplication::NotifyDeregistered(IN AosReasonCode eReason)
 }
 
 PROTECTED
+void AosApplication::NotifyDeregisteredForWlan(IN AosReasonCode eReason)
+{
+    if (!IsRegTypeNormal())
+    {
+        return;
+    }
+
+    IAosService* piService = AosProvider::GetInstance()->GetService(m_nSlotId);
+    if (piService != IMS_NULL)
+    {
+        A_IMS_TRACE_D(APPID, "NotifyDeregistered :: Reason(%d)", eReason, 0, 0);
+        piService->NotifyDeregistered(
+                IAosRegistration::IMS_REG_TYPE_NORMAL, AosNetworkType::IWLAN, eReason, 0);
+    }
+}
+
+PROTECTED
 void AosApplication::NotifyDeregistering()
 {
     if (!IsRegTypeNormal())
@@ -531,7 +550,7 @@ IMS_BOOL AosApplication::IsNotReady()
 }
 
 PROTECTED
-IMS_BOOL AosApplication::IsEqualOrLessState(IN IMS_UINT32 nState)
+IMS_BOOL AosApplication::IsEqualOrLessState(IN IMS_UINT32 nState) const
 {
     return (GetState() <= nState);
 }
@@ -613,6 +632,11 @@ IMS_BOOL AosApplication::IsTimerRunning(IN IMS_UINT32 nType) const
         return (m_piRatBlockTimer != IMS_NULL);
     }
 
+    if (nType == TIMER_FORCE_DEREG)
+    {
+        return (m_piForceDeregTimer != IMS_NULL);
+    }
+
     return IMS_FALSE;
 }
 
@@ -652,7 +676,9 @@ PROTECTED IMS_BOOL AosApplication::IsPdnDisconnectRequired() const
         return IMS_FALSE;
     }
 
-    if (m_pCondition && m_pCondition->IsReasonBlocked(BLOCK_IMS_SERVICE_DISABLED))
+    if (m_pCondition &&
+            (m_pCondition->IsReasonBlocked(BLOCK_IMS_SERVICE_DISABLED) ||
+                    m_pCondition->IsReasonBlocked(BLOCK_VOLTE_DISABLED)))
     {
         return IMS_TRUE;
     }
@@ -703,6 +729,7 @@ IMS_BOOL AosApplication::IsReasonBlockedForImsEstablishmentTimer() const
             m_pCondition->IsReasonBlocked(BLOCK_PERMANENT_REG_FAILED) ||
             m_pCondition->IsReasonBlocked(BLOCK_SUBSCRIBER_INCOMPLETED) ||
             m_pCondition->IsReasonBlocked(BLOCK_IMS_SERVICE_DISABLED) ||
+            m_pCondition->IsReasonBlocked(BLOCK_VOLTE_DISABLED) ||
             m_pCondition->IsReasonBlocked(BLOCK_INVALID_CONNECTION))
     {
         return IMS_TRUE;
@@ -766,9 +793,60 @@ IMS_BOOL AosApplication::IsImsEstablishmentTimerStopRequired() const
 }
 
 PROTECTED
+IMS_BOOL AosApplication::IsImsEstablishmentTimerStopRequiredForWlan() const
+{
+    if (m_piRegistration->IsRegistered())
+    {
+        A_IMS_TRACE_D(APPID, "Stop ImsEstablishmentTimer - Registered", 0, 0, 0);
+        return IMS_TRUE;
+    }
+
+    if (IsImsCall())
+    {
+        A_IMS_TRACE_D(APPID, "Stop ImsEstablishmentTimer - Ims call is active", 0, 0, 0);
+        return IMS_TRUE;
+    }
+
+    if (IsReasonBlockedForImsEstablishmentTimer())
+    {
+        A_IMS_TRACE_D(APPID, "Stop ImsEstablishmentTimer - Block reasons exist", 0, 0, 0);
+        return IMS_TRUE;
+    }
+
+    return IMS_FALSE;
+}
+
+PROTECTED
 IMS_BOOL AosApplication::IsPdnDeactivationRequired() const
 {
+    if (m_pCondition != IMS_NULL && m_pCondition->IsReasonBlocked(BLOCK_TTY_MODE_ON))
+    {
+        return IMS_TRUE;
+    }
+
     return m_bPdnDeactivationRequired;
+}
+
+PROTECTED
+IMS_BOOL AosApplication::IsRegStopRequiredInWifi() const
+{
+    A_IMS_TRACE_D(APPID, "EpdgEnabled(%d), Airplanemode(%d), WifiSettingON(%d)", m_bEpdgEnabled,
+            m_pCondition->IsAirplaneModeOn(), m_pCondition->IsWifiSettingOn());
+
+    return m_bEpdgEnabled && m_pCondition->IsAirplaneModeOn() &&
+            (!m_pCondition->IsWifiSettingOn() ||
+                    GET_N_CONFIG(m_nSlotId)->IsRequiredWfcBlockByAirplaneMode());
+}
+
+PROTECTED
+IMS_BOOL AosApplication::IsPlmnBlockForWlanRequired() const
+{
+    if (GetImsEstablishmentTimeForWlan() <= 0)
+    {
+        return IMS_FALSE;
+    }
+
+    return (IsEqualOrLessState(STATE_READY)) ? m_bPdnConnectingForWlan : m_bEpdgEnabled;
 }
 
 PROTECTED
@@ -777,6 +855,12 @@ IMS_SINT32 AosApplication::GetImsEstablishmentTime() const
     return (m_piNetTracker->GetMobileNetworkType() == NW_REPORT_RADIO_NR)
             ? GET_N_CONFIG(m_nSlotId)->GetImsEstablishmentTimeForNr()
             : GET_N_CONFIG(m_nSlotId)->GetImsEstablishmentTimeForLte();
+}
+
+PROTECTED
+IMS_SINT32 AosApplication::GetImsEstablishmentTimeForWlan() const
+{
+    return GET_N_CONFIG(m_nSlotId)->GetImsEstablishmentTimeForWlan();
 }
 
 PROTECTED VIRTUAL void AosApplication::CreateAosCondition()
@@ -1163,6 +1247,10 @@ PROTECTED VIRTUAL IMS_BOOL AosApplication::ProcessMessage(IN IMSMSG& objMsg)
             ProcessRegRecovery(objMsg);
             break;
 
+        case MSG_CONNECTION_REQUEST:
+            ProcessConnectionRequest(objMsg);
+            break;
+
         case MSG_IPCAN_CHANGED:
             ProcessIpcanChanged(objMsg);
             break;
@@ -1350,6 +1438,16 @@ PROTECTED VIRTUAL void AosApplication::ProcessRegRecovery(IN IMSMSG& objMsg)
     }
 }
 
+PROTECTED VIRTUAL void AosApplication::ProcessConnectionRequest(IN IMSMSG& /*objMsg*/)
+{
+    A_IMS_TRACE_I(APPID, "ProcessConnectionRequest", 0, 0, 0);
+    if (IsEmergency())
+    {
+        return;
+    }
+    m_pConnector->Start();
+}
+
 PROTECTED VIRTUAL void AosApplication::ProcessIpcanChanged(IN IMSMSG& /* objMsg */)
 {
     // In case handover is successful, wifi-connection will be newly connected later.
@@ -1383,14 +1481,23 @@ PROTECTED VIRTUAL void AosApplication::ProcessDestroy(IN IMSMSG& /* objMsg */)
     }
 }
 
-PROTECTED VIRTUAL void AosApplication::ProcessImsEstablishmentControl(IN IMSMSG& /* objMsg */)
+PROTECTED VIRTUAL void AosApplication::ProcessImsEstablishmentControl(IN IMSMSG& objMsg)
 {
     if (!IsRegTypeNormal())
     {
         return;
     }
 
-    IMS_SINT32 nEstTime = GetImsEstablishmentTime() - 1;
+    IMS_BOOL bPdnConnectingForWlan =
+            (LONG_TO_INT(objMsg.nWparam) == IIpcan::CATEGORY_WLAN) ? IMS_TRUE : IMS_FALSE;
+    IMS_SINT32 nEstTime = (bPdnConnectingForWlan) ? GetImsEstablishmentTimeForWlan() - 1
+                                                  : GetImsEstablishmentTime() - 1;
+
+    if (bPdnConnectingForWlan != m_bPdnConnectingForWlan)
+    {
+        m_bPdnConnectingForWlan = bPdnConnectingForWlan;
+        StopTimer(TIMER_IMS_ESTABLISHMENT);
+    }
 
     if (nEstTime <= 0)
     {
@@ -1402,7 +1509,8 @@ PROTECTED VIRTUAL void AosApplication::ProcessImsEstablishmentControl(IN IMSMSG&
         return;
     }
 
-    if (!IsPlmnBlockRequired() || !m_piNetTracker->IsImsVoiceCallSupported())
+    if (!bPdnConnectingForWlan &&
+            (!IsPlmnBlockRequired() || !m_piNetTracker->IsImsVoiceCallSupported()))
     {
         return;
     }
@@ -1412,7 +1520,8 @@ PROTECTED VIRTUAL void AosApplication::ProcessImsEstablishmentControl(IN IMSMSG&
         return;
     }
 
-    A_IMS_TRACE_D(APPID, "ProcessImsEstablishmentControl :: ims est time (%d sec)", nEstTime, 0, 0);
+    A_IMS_TRACE_D(APPID, "ProcessImsEstablishmentControl :: ims est time (%d sec), wlan(%d)",
+            nEstTime, bPdnConnectingForWlan, 0);
 
     StartTimer(TIMER_IMS_ESTABLISHMENT, nEstTime * 1000);
 }
@@ -1561,11 +1670,18 @@ PROTECTED VIRTUAL IMS_BOOL AosApplication::PreprocessStateMessage_Connection(IN 
     {
         IMS_BOOL bCurrEpdgEnabled = m_piContext->GetConnection()->IsEpdgEnabled();
 
+        m_bPdnConnectingForWlan = bCurrEpdgEnabled;
+
         if (m_bEpdgEnabled != bCurrEpdgEnabled)
         {
             m_bEpdgEnabled = bCurrEpdgEnabled;
             UpdateMonitorNotify(IImsAosMonitor::TYPE_IPCAN,
                     (m_bEpdgEnabled) ? IIpcan::CATEGORY_WLAN : IIpcan::CATEGORY_MOBILE);
+
+            if (GetImsEstablishmentTimeForWlan() > 0)
+            {
+                StopTimer(TIMER_IMS_ESTABLISHMENT);
+            }
         }
 
         m_piRegistration->RequestCmd(IAosRegistration::CMD_UPDATE_IPCAN);
@@ -1642,8 +1758,15 @@ PROTECTED VIRTUAL IMS_BOOL AosApplication::StateReady_Connection(IN IMSMSG& objM
     switch (nType)
     {
         case CONNECTION_ACTIVATED:
-            SetAppState(STATE_CONNECTING);
-            m_piRegistration->Start();
+            if (!m_pCondition->IsReady())
+            {
+                SetAppState(STATE_NOTREADY);
+            }
+            else
+            {
+                SetAppState(STATE_CONNECTING);
+                m_piRegistration->Start();
+            }
             break;
 
         case CONNECTION_DEACTIVATED:
@@ -2013,6 +2136,14 @@ PROTECTED VIRTUAL void AosApplication::ProcessRegFailed_StateConnected(IN IMS_UI
             ProcessRegFailed_NoNextPcscfOnScscfRestoration();
             break;
 
+        case IAosRegistration::REASON_FAILURE_FORBIDDEN:
+            ProcessRegAuthenticationFailed();
+            break;
+
+        case IAosRegistration::REASON_FAILURE_NETWORK_TERMINATED:
+            ProcessRegNetworkTerminated();
+            break;
+
         default:
             break;
     }
@@ -2079,6 +2210,10 @@ PROTECTED VIRTUAL void AosApplication::ProcessRegFailed_StateUpdating(IN IMS_UIN
             ProcessRegForbiddenInWifi();
             break;
 
+        case IAosRegistration::REASON_FAILURE_NETWORK_TERMINATED:
+            ProcessRegNetworkTerminated();
+            break;
+
         default:
             ProcessRegFailed_Update(nReason);
             break;
@@ -2122,6 +2257,7 @@ PROTECTED VIRTUAL void AosApplication::ProcessConnectionDeactivated(IN IMS_UINT3
         IMS_UINT32 nOffReason = GetOffReason();
         if (nOffReason == AosReason::WIFI_OFF || nOffReason == AosReason::AIRPLANE_MODE)
         {
+            m_piRegistration->SetReasonCode(AosReasonCode::NORMAL_DEREGISTRATION);
             CleanAll(nOffReason);
         }
         else
@@ -2295,11 +2431,10 @@ PROTECTED VIRTUAL void AosApplication::ProcessNetworkEvent(
             m_nLteAttachState = nState;
             m_nLteExtraInfo = nStateEx;
             m_piRegistration->RequestCmd(IAosRegistration::CMD_SET_EPS_5GS_ONLY,
-                    (m_nLteAttachState == IMS_LTE_INFO_EPS_ONLY_ATTACHED ||
-                            (m_nLteAttachState == IMS_LTE_INFO_COMBINED_ATTACHED &&
-                                    m_nLteExtraInfo != IMS_LTE_INFO_EXTRA_NONE))
-                            ? IAosRegistration::REASON_SET_ENABLE
-                            : IAosRegistration::REASON_SET_DISABLE);
+                    (m_nLteAttachState == IMS_LTE_INFO_COMBINED_ATTACHED &&
+                            m_nLteExtraInfo == IMS_LTE_INFO_EXTRA_NONE)
+                            ? IAosRegistration::REASON_SET_DISABLE
+                            : IAosRegistration::REASON_SET_ENABLE);
         }
 
         return;
@@ -2405,6 +2540,15 @@ PROTECTED VIRTUAL void AosApplication::ProcessRegForbiddenInWifi()
     ProcessStateStart(UNEXPECTED_ERROR_APP_START_WAITING_TIME_MILLIS);
 }
 
+PROTECTED VIRTUAL void AosApplication::ProcessRegNetworkTerminated()
+{
+    m_pCondition->SetBlock(BLOCK_AUTHENTICATION_FAILED);
+
+    IMS_BOOL bKeepPdn = GET_N_CONFIG(m_nSlotId)->ShouldKeepPdnUpOnNetworkInitiatedDeregistration();
+    CleanAll(bKeepPdn ? AosReason::REG_TERMINATED : AosReason::IMS_DISABLED);
+    Report_StateChanged(IMS_FALSE);
+}
+
 PROTECTED VIRTUAL void AosApplication::ProcessRegTerminated()
 {
     CleanAll(AosReason::REG_TERMINATED);
@@ -2434,6 +2578,7 @@ PROTECTED VIRTUAL void AosApplication::ProcessRegTerminating()
 PROTECTED VIRTUAL void AosApplication::ProcessPdnDisconnect()
 {
     if (m_pCondition->IsReasonBlocked(BLOCK_IMS_SERVICE_DISABLED) ||
+            m_pCondition->IsReasonBlocked(BLOCK_VOLTE_DISABLED) ||
             m_nOffReason == AosReason::POWER_OFF)
     {
         m_pConnector->Stop();
@@ -2536,7 +2681,10 @@ PROTECTED VIRTUAL void AosApplication::ProcessRoamingState(IN IMS_BOOL bRoaming)
 
         if (IsTimerRunning(TIMER_IMS_ESTABLISHMENT))
         {
-            IMS_SINT32 nEstTime = GET_N_CONFIG(m_nSlotId)->GetImsEstablishmentTimeForLte();
+            IMS_SINT32 nEstTime = (GetImsEstablishmentTimeForWlan() > 0 &&
+                                          (m_bEpdgEnabled || m_bPdnConnectingForWlan))
+                    ? GetImsEstablishmentTimeForWlan()
+                    : GetImsEstablishmentTime();
 
             if (nEstTime <= 0)
             {
@@ -2564,6 +2712,19 @@ PROTECTED VIRTUAL void AosApplication::ProcessAppConnectedTimerExpired()
 PROTECTED VIRTUAL void AosApplication::ProcessAppTerminatedTimerExpired()
 {
     StopTimer(TIMER_APP_TERMINATED);
+}
+
+PROTECTED VIRTUAL void AosApplication::ProcessForceDeregTimerExpired()
+{
+    StopTimer(TIMER_FORCE_DEREG);
+    A_IMS_TRACE_I(APPID, "ProcessForceDeregTimerExpired  :: Force destroy", 0, 0, 0);
+
+    if (!IsNotReady())
+    {
+        CleanAll(GetOffReason());
+        Report_StateChanged();
+        ProcessStateStart(APP_START_WAITING_TIME_MILLIS);
+    }
 }
 
 PROTECTED VIRTUAL void AosApplication::ProcessReconfigTimerExpired()
@@ -2610,6 +2771,7 @@ PROTECTED VIRTUAL void AosApplication::ProcessReconfigTimerExpired()
         A_IMS_TRACE_I(APPID,
                 "ProcessReconfigTimerExpired :: reconfig is ignored because of reg recovery", 0, 0,
                 0);
+        ResetBlock(BLOCK_SERVICE_CONNECTING);
         return;
     }
 
@@ -2640,6 +2802,7 @@ PROTECTED VIRTUAL void AosApplication::ProcessReconfigTimerExpired()
             m_pUtil->RemoveFeature(PENDING_REG_UPDATE_HELD, m_nRegPending);
             PostMessage(MSG_REG_UPDATE, 0, 0);
         }
+        ResetBlock(BLOCK_SERVICE_CONNECTING);
     }
 }
 
@@ -2680,7 +2843,12 @@ PROTECTED VIRTUAL void AosApplication::ProcessImsEstablishmentTimerExpired()
 {
     StopTimer(TIMER_IMS_ESTABLISHMENT);
 
-    if (IsImsCall() || !IsPlmnBlockRequired())
+    if (IsImsCall())
+    {
+        return;
+    }
+
+    if (!IsPlmnBlockForWlanRequired() && !IsPlmnBlockRequired())
     {
         return;
     }
@@ -2698,6 +2866,13 @@ PROTECTED VIRTUAL void AosApplication::ProcessImsEstablishmentTimerExpired()
     if (nTrafficPriorityBlock == AosProperty::AOS_TRUE)
     {
         A_IMS_TRACE_I(APPID, "ProcessImsEstablishmentTimerExpired :: traffic is blocked", 0, 0, 0);
+        return;
+    }
+
+    if (IsPlmnBlockForWlanRequired())
+    {
+        A_IMS_TRACE_I(APPID, "ProcessImsEstablishmentTimerExpired :: WLAN is blocked", 0, 0, 0);
+        NotifyDeregisteredForWlan(AosReasonCode::RAT_BLOCK);
         return;
     }
 
@@ -2768,6 +2943,13 @@ PROTECTED VIRTUAL void AosApplication::ProcessImsEstablishmentStart()
         return;
     }
 
+    if (GetImsEstablishmentTimeForWlan() > 0 &&
+            (m_piContext->GetConnection()->IsEpdgEnabled() || m_bPdnConnectingForWlan))
+    {
+        ProcessImsEstablishmentStartForWlan();
+        return;
+    }
+
     IMS_SINT32 nEstTime = GetImsEstablishmentTime();
 
     if (nEstTime <= 0 || IsImsEstablishmentTimerStopRequired())
@@ -2786,6 +2968,27 @@ PROTECTED VIRTUAL void AosApplication::ProcessImsEstablishmentStart()
     }
 
     A_IMS_TRACE_D(APPID, "ProcessImsEstablishmentStart :: ims est time (%d sec)", nEstTime, 0, 0);
+
+    StartTimer(TIMER_IMS_ESTABLISHMENT, nEstTime * 1000);
+}
+
+PROTECTED VIRTUAL void AosApplication::ProcessImsEstablishmentStartForWlan()
+{
+    if (IsImsEstablishmentTimerStopRequiredForWlan())
+    {
+        StopTimer(TIMER_IMS_ESTABLISHMENT);
+        return;
+    }
+
+    if (IsTimerRunning(TIMER_IMS_ESTABLISHMENT))
+    {
+        A_IMS_TRACE_D(APPID, "ProcessImsEstablishmentStartForWlan :: timer is running", 0, 0, 0);
+        return;
+    }
+
+    IMS_SINT32 nEstTime = GetImsEstablishmentTimeForWlan();
+    A_IMS_TRACE_D(
+            APPID, "ProcessImsEstablishmentStartForWlan :: ims est time (%d sec)", nEstTime, 0, 0);
 
     StartTimer(TIMER_IMS_ESTABLISHMENT, nEstTime * 1000);
 }
@@ -2964,6 +3167,10 @@ PROTECTED VIRTUAL void AosApplication::StartTimer(IN IMS_UINT32 nType, IN IMS_UI
             ppiTimer = &m_piRatBlockTimer;
             break;
 
+        case TIMER_FORCE_DEREG:
+            ppiTimer = &m_piForceDeregTimer;
+            break;
+
         default:
             return;
     }
@@ -3023,6 +3230,10 @@ PROTECTED VIRTUAL void AosApplication::StopTimer(IN IMS_UINT32 nType)
             ppiTimer = &m_piRatBlockTimer;
             break;
 
+        case TIMER_FORCE_DEREG:
+            ppiTimer = &m_piForceDeregTimer;
+            break;
+
         default:
             return;
     }
@@ -3069,6 +3280,11 @@ PROTECTED VIRTUAL void AosApplication::ClearTimers()
     if (m_piAppTerminatedTimer != IMS_NULL)
     {
         StopTimer(TIMER_APP_TERMINATED);
+    }
+
+    if (m_piForceDeregTimer != IMS_NULL)
+    {
+        StopTimer(TIMER_FORCE_DEREG);
     }
 }
 
@@ -3221,6 +3437,12 @@ PROTECTED VIRTUAL void AosApplication::Init()
             piService->AddListener(DYNAMIC_CAST(IAosRegistrationControlListener*, this));
             piService->AddListener(DYNAMIC_CAST(IAosServicePhoneListener*, this));
         }
+
+        IAosRegStateManager* piRsm = AosProvider::GetInstance()->GetRegStateManager(m_nSlotId);
+        if (piRsm != IMS_NULL)
+        {
+            piRsm->SetBlock(m_piContext->GetBlock());
+        }
     }
 
     if (IsRegStateUpdatedByNrLteRatChange())
@@ -3247,6 +3469,12 @@ PROTECTED VIRTUAL void AosApplication::CleanUp()
 
     if (m_nAppType == TYPE_NORMAL)
     {
+        IAosRegStateManager* piRsm = AosProvider::GetInstance()->GetRegStateManager(m_nSlotId);
+        if (piRsm != IMS_NULL)
+        {
+            piRsm->SetBlock(IMS_NULL);
+        }
+
         IAosService* piService = AosProvider::GetInstance()->GetService(m_nSlotId);
         if (piService != IMS_NULL)
         {
@@ -3339,12 +3567,27 @@ PROTECTED VIRTUAL void AosApplication::Condition_RequestCommand(
             PostMessage(MSG_REG_RECOVER, 0, 0);
             break;
 
+        case AosCondition::REQUEST_CONNECTION:
+            PostMessage(MSG_CONNECTION_REQUEST, 0, 0);
+            break;
+
         case AosCondition::REQUEST_REASON_UPDATE:
             if ((nReason == AosReason::WIFI_OFF && m_bEpdgEnabled && IsImsCall()) ||
                     nReason == AosReason::AIRPLANE_MODE)
             {
                 A_IMS_TRACE_I(APPID, "AosReason is set by condition", 0, 0, 0);
                 SetOffReason(nReason);
+            }
+            if (IsRegStopRequiredInWifi())
+            {
+                m_piRegistration->SetReasonCode(AosReasonCode::NORMAL_DEREGISTRATION);
+                ProcessDisconnectingState(nReason);
+                PostMessage(MSG_REG_STOP, 0, 0);
+
+                if (GetState() == STATE_DISCONNECTING)
+                {
+                    StartTimer(TIMER_FORCE_DEREG, FORCE_DEREG_WAITING_TIME_MILLIS);
+                }
             }
             break;
 
@@ -3458,32 +3701,22 @@ PROTECTED VIRTUAL void AosApplication::NetTracker_StatusChanged()
         return;
     }
 
+    IMS_UINT32 nEps5gsOnlyState = (nNewRat == NW_REPORT_RADIO_LTE &&
+                                          m_nLteAttachState == IMS_LTE_INFO_COMBINED_ATTACHED &&
+                                          m_nLteExtraInfo == IMS_LTE_INFO_EXTRA_NONE)
+            ? IAosRegistration::REASON_SET_DISABLE
+            : IAosRegistration::REASON_SET_ENABLE;
+    m_piRegistration->RequestCmd(IAosRegistration::CMD_SET_EPS_5GS_ONLY, nEps5gsOnlyState);
+
     if (m_nRat == nNewRat)
     {
-        if (nNewRat == NW_REPORT_RADIO_NR && m_nLteAttachState == IMS_LTE_INFO_COMBINED_ATTACHED)
-        {
-            // Set the 5GS flag, which may have been changed by LTE info during RAT guard timer.
-            m_piRegistration->RequestCmd(
-                    IAosRegistration::CMD_SET_EPS_5GS_ONLY, IAosRegistration::REASON_SET_ENABLE);
-        }
         return;
     }
-
-    IMS_UINT32 nEps5gsOnlyState;
 
     if (nNewRat == NW_REPORT_RADIO_LTE)
     {
         m_pCondition->ResetBlock(BLOCK_EPS_FALLBACK_STARTED);
-        nEps5gsOnlyState = (m_nLteAttachState != IMS_LTE_INFO_COMBINED_ATTACHED)
-                ? IAosRegistration::REASON_SET_ENABLE
-                : IAosRegistration::REASON_SET_DISABLE;
     }
-    else
-    {
-        nEps5gsOnlyState = (nNewRat == NW_REPORT_RADIO_NR) ? IAosRegistration::REASON_SET_ENABLE
-                                                           : IAosRegistration::REASON_SET_DISABLE;
-    }
-    m_piRegistration->RequestCmd(IAosRegistration::CMD_SET_EPS_5GS_ONLY, nEps5gsOnlyState);
 
     if (!m_piContext->GetConnection()->IsEpdgEnabled() &&
             m_pUtil->IsSupportedNetworkTypeForCellular(m_nRat) &&
@@ -3504,7 +3737,7 @@ PROTECTED VIRTUAL void AosApplication::NetTracker_StatusChanged()
         }
     }
 
-    if (!m_pConnector->IsReady())
+    if (!m_pConnector->IsReady() && m_nRat != NW_REPORT_RADIO_INVALID)
     {
         m_pConnector->ResetReadyRecovery();
     }
@@ -3641,11 +3874,34 @@ PROTECTED VIRTUAL void AosApplication::Timer_TimerExpired(IN ITimer* piTimer)
         ProcessRatBlockTimerExpired();
         return;
     }
+
+    if (piTimer == m_piForceDeregTimer)
+    {
+        ProcessForceDeregTimerExpired();
+        return;
+    }
 }
 
 PROTECTED VIRTUAL void AosApplication::ServicePhone_PlmnChanged(IN const AString& /* strPlmn */)
 {
     m_bClearIpsecBlockOnPdnDisconnect = IMS_TRUE;
+
+    if (IsOn() && !m_piContext->GetConnection()->IsEpdgEnabled() &&
+            m_pUtil->IsRatMatched(GET_N_CONFIG(m_nSlotId)->GetReregOnPlmnChangeRat(), m_nRat))
+    {
+        A_IMS_TRACE_I(APPID, "ServicePhone_PlmnChanged :: reg update due to plmn change, RAT: %d",
+                m_nRat, 0, 0);
+        if (IsTimerRunning(TIMER_RECONFIG_GUARD))
+        {
+            m_pUtil->RemoveFeature(PENDING_IPCAN_HELD, m_nRegPending);
+            m_pUtil->AddFeature(PENDING_REG_UPDATE_HELD, m_nRegPending);
+        }
+        else
+        {
+            m_pUtil->AddFeature(PENDING_REG_UPDATE_HELD, m_nRegPending);
+            Reconfig();
+        }
+    }
 }
 
 PROTECTED VIRTUAL void AosApplication::RegistrationControl_ControlRegistration(
@@ -3660,12 +3916,17 @@ PROTECTED VIRTUAL void AosApplication::RegistrationControl_ControlRegistration(
             if (bImsServiceBlocked)
             {
                 m_pCondition->ResetBlock(BLOCK_IMS_SERVICE_DISABLED);
+                if (!m_pCondition->IsReasonBlocked(BLOCK_VOLTE_DISABLED))
+                {
+                    PostMessage(MSG_CONNECTION_REQUEST, 0, 0);
+                }
             }
         }
         else if (eType == AosRegRequestType::STOP)
         {
             if (!bImsServiceBlocked)
             {
+                m_piRegistration->SetReasonCode(AosReasonCode::NORMAL_DEREGISTRATION);
                 ProcessDisconnectingState();
                 PostMessage(MSG_REG_STOP, 0, 0);
                 m_pCondition->SetBlock(BLOCK_IMS_SERVICE_DISABLED, IMS_FALSE);
@@ -3699,6 +3960,10 @@ PROTECTED VIRTUAL void AosApplication::RegistrationControl_ControlRegistration(
                 m_bPdnDeactivationRequired = IMS_TRUE;
             }
         }
+        else if (eCause == AosControlCause::RADIO_ALLOWED_NETWORK_TYPES_CHANGED)
+        {
+            m_piRegistration->SetReasonCode(AosReasonCode::NORMAL_DEREGISTRATION);
+        }
 
         if (eCause == AosControlCause::DATA)
         {
@@ -3708,11 +3973,8 @@ PROTECTED VIRTUAL void AosApplication::RegistrationControl_ControlRegistration(
             switch (nOffReason)
             {
                 case AosReason::AIRPLANE_MODE:
-                    m_piRegistration->SetReasonCode(AosReasonCode::NORMAL_DEREGISTRATION);
-                    nFinalOffReason = nOffReason;
-                    break;
-
                 case AosReason::WIFI_OFF:
+                    m_piRegistration->SetReasonCode(AosReasonCode::NORMAL_DEREGISTRATION);
                     nFinalOffReason = nOffReason;
                     break;
 
@@ -3734,7 +3996,13 @@ PROTECTED VIRTUAL void AosApplication::RegistrationControl_ControlRegistration(
 
     if (eType == AosRegRequestType::START_IMS_EST_TIMER)
     {
-        PostMessage(MSG_IMS_EST_TIMER_CONTROL, 0, 0);
+        PostMessage(MSG_IMS_EST_TIMER_CONTROL, IIpcan::CATEGORY_MOBILE, 0);
+        return;
+    }
+
+    if (eType == AosRegRequestType::START_WLAN_IMS_EST_TIMER)
+    {
+        PostMessage(MSG_IMS_EST_TIMER_CONTROL, IIpcan::CATEGORY_WLAN, 0);
         return;
     }
 }

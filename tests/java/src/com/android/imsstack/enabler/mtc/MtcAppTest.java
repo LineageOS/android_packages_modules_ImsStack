@@ -144,6 +144,9 @@ public class MtcAppTest extends ImsStackTest {
         doReturn(mSlotId0).when(mBaseContext).getSlotId();
         doReturn(mServiceStateTracker).when(mBaseContext).getServiceStateTracker();
 
+        AgentFactory.getInstance().setAgent(ConfigInterface.class, mConfigInterface, mSlotId0);
+        doReturn(mCarrierConfig).when(mConfigInterface).getCarrierConfig();
+
         mTestMtcJniProxy = new TestMtcJniProxy();
         mTestMtcApp = new TestMtcApp(mBaseContext, mCM, Looper.myLooper(),
                 mEmergencyServiceManager, mTbSsNotifier, mTestMtcJniProxy);
@@ -155,6 +158,7 @@ public class MtcAppTest extends ImsStackTest {
     public void tearDown() throws Exception {
         mTestMtcApp = null;
         mTestMtcJniProxy = null;
+        AgentFactory.getInstance().setAgent(ConfigInterface.class, null, mSlotId0);
         AppContext.deinit();
         super.tearDown();
     }
@@ -501,42 +505,6 @@ public class MtcAppTest extends ImsStackTest {
     }
 
     @Test
-    public void testPreIncomingCallMessageTwoTimesWithDifferenceCalls() {
-        mTestMtcApp.setNativeObj(1);
-        long nativeCallID = 1;
-        doReturn(nativeCallID).when(mMtcCall).getNativeCallId();
-
-        Long nativeCallKey = 1L;
-        Long nativeCallKey2 = 2L;
-
-        Parcel parcel = Parcel.obtain();
-        parcel.writeInt(IUMtcService.PRE_INCOMING_CALL);
-        parcel.writeLong(nativeCallKey);
-        parcel.setDataPosition(0);
-        mTestMtcApp.getNativeListener().onMessage(parcel);
-        parcel.recycle();
-        processAllMessages();
-
-        verify(mCM, times(1)).attachPreIncomingCall(mMtcCall);
-        verify(mCallListener, times(1)).onPreIncomingCallReceived(any(MtcApp.class), anyLong());
-        verify(mMtcCall, times(1)).attach(anyLong());
-
-        clearInvocations(mCM);
-        clearInvocations(mCallListener);
-        clearInvocations(mMtcCall);
-        parcel = Parcel.obtain();
-        parcel.writeInt(IUMtcService.PRE_INCOMING_CALL);
-        parcel.writeLong(nativeCallKey2);
-        parcel.setDataPosition(0);
-        mTestMtcApp.getNativeListener().onMessage(parcel);
-        parcel.recycle();
-
-        verifyNoMoreInteractions(mCM);
-        verifyNoMoreInteractions(mCallListener);
-        verifyNoMoreInteractions(mMtcCall);
-    }
-
-    @Test
     public void testPreIncomingCallMessageWhenListenerIsNull() {
         mTestMtcApp.setNativeObj(1);
         long nativeCallID = 1;
@@ -576,72 +544,6 @@ public class MtcAppTest extends ImsStackTest {
                 any(IncomingRejectedMtcCall.class));
     }
 
-    @Test
-    public void testAutoRejectedCallMessageWhenPreIncomingCallExistsBeforeForSameCall() {
-        mTestMtcApp.setNativeObj(1);
-        long nativeCallID = 1;
-        String logTag = "testTag";
-        doReturn(nativeCallID).when(mMtcCall).getNativeCallId();
-        doReturn(mExecutor).when(mBaseContext).getExecutor();
-        doReturn(mMtcCall).when(mCM).getPendingCall(nativeCallID);
-
-        Long nativeCallKey = 1L;
-        Parcel parcel = Parcel.obtain();
-        parcel.writeInt(IUMtcService.PRE_INCOMING_CALL);
-        parcel.writeLong(nativeCallKey);
-        parcel.writeString(logTag);
-        parcel.setDataPosition(0);
-        mTestMtcApp.getNativeListener().onMessage(parcel);
-        parcel.recycle();
-        parcel = Parcel.obtain();
-        parcel.writeInt(IUMtcService.AUTO_REJECTED_CALL);
-        parcel.writeLong(nativeCallKey);
-        parcel.writeString(logTag);
-        parcel.setDataPosition(0);
-        mTestMtcApp.getNativeListener().onMessage(parcel);
-        parcel.recycle();
-        processAllMessages();
-
-        verify(mCM, times(1)).getPendingCall(nativeCallID);
-        verify(mCM, times(1)).attachPreIncomingCall(mMtcCall);
-        verify(mCallListener, times(1)).onPreIncomingCallReceived(any(MtcApp.class), anyLong());
-        verify(mMtcCall, times(1)).attach(anyLong());
-        verify(mMtcCall, times(1)).invokeIncomingCallReceivedForAutoRejecting(
-                any(IncomingRejectedMtcCall.class));
-    }
-
-    @Test
-    public void testAutoRejectedCallMessageWhenPreIncomingCallExistsBeforeForDifferentCalls() {
-        mTestMtcApp.setNativeObj(1);
-        long nativeCallID = 1;
-
-        doReturn(nativeCallID).when(mMtcCall).getNativeCallId();
-        doReturn(mExecutor).when(mBaseContext).getExecutor();
-        doReturn(mMtcCall).when(mCM).getPendingCall(nativeCallID);
-
-        Long nativeCallKey = 1L;
-        Long nativeCallKey2 = 2L;
-        Parcel parcel = Parcel.obtain();
-        parcel.writeInt(IUMtcService.PRE_INCOMING_CALL);
-        parcel.writeLong(nativeCallKey);
-        parcel.setDataPosition(0);
-        mTestMtcApp.getNativeListener().onMessage(parcel);
-        parcel.recycle();
-        parcel = Parcel.obtain();
-        parcel.writeInt(IUMtcService.AUTO_REJECTED_CALL);
-        parcel.writeLong(nativeCallKey2);
-        parcel.setDataPosition(0);
-        mTestMtcApp.getNativeListener().onMessage(parcel);
-        parcel.recycle();
-        processAllMessages();
-
-        verify(mCM, times(0)).getPendingCall(nativeCallID);
-        verify(mCM, times(2)).attachPreIncomingCall(mMtcCall);
-        verify(mCallListener, times(2)).onPreIncomingCallReceived(any(MtcApp.class), anyLong());
-        verify(mMtcCall, times(2)).attach(anyLong());
-        verify(mMtcCall, times(1)).invokeIncomingCallReceivedForAutoRejecting(
-                any(IncomingRejectedMtcCall.class));
-    }
 
     @Test
     public void testExternalCallsChangedMessage() {
@@ -657,6 +559,29 @@ public class MtcAppTest extends ImsStackTest {
 
         verify(mCallListener, times(1)).onExternalCallStateChanged(
                 any(MtcApp.class), any(ExternalCalls.class));
+    }
+
+    @Test
+    public void testOnMessageWithNullData() {
+        // Get the native listener from the MtcApp instance.
+        JniImsListener listener = mTestMtcApp.getNativeListener();
+
+        // Create a parcel and immediately recycle it. This will cause `marshall()` to return null.
+        Parcel parcel = Parcel.obtain();
+        parcel.recycle();
+
+        // Call onMessage with the recycled parcel.
+        // The implementation should handle the null data from marshall() gracefully and return.
+        listener.onMessage(parcel);
+
+        // Process any potential messages posted to the looper.
+        processAllMessages();
+
+        // Verify that no further processing occurs, as no message should have been sent to the
+        // handler.
+        verifyNoMoreInteractions(mCM);
+        verifyNoMoreInteractions(mCallListener);
+        verifyNoMoreInteractions(mServiceStateListener);
     }
 
     @Test
@@ -689,5 +614,113 @@ public class MtcAppTest extends ImsStackTest {
         parcel3.setDataPosition(0);
         mTestMtcApp.getNativeListener().onMessage(parcel3);
         parcel3.recycle();
+    }
+
+    @Test
+    public void testPreIncomingCallMessageTwoTimesWithDifferenceCalls() {
+        mTestMtcApp.setNativeObj(1);
+        long nativeCallID = 1;
+        doReturn(nativeCallID).when(mMtcCall).getNativeCallId();
+
+        Long nativeCallKey = 1L;
+        Long nativeCallKey2 = 2L;
+
+        Parcel parcel = Parcel.obtain();
+        parcel.writeInt(IUMtcService.PRE_INCOMING_CALL);
+        parcel.writeLong(nativeCallKey);
+        parcel.setDataPosition(0);
+        mTestMtcApp.getNativeListener().onMessage(parcel);
+        parcel.recycle();
+        processAllMessages();
+
+        verify(mCM, times(1)).attachPreIncomingCall(mMtcCall);
+        verify(mCallListener, times(1)).onPreIncomingCallReceived(any(MtcApp.class), anyLong());
+        verify(mMtcCall, times(1)).attach(anyLong());
+
+        clearInvocations(mCM);
+        clearInvocations(mCallListener);
+        clearInvocations(mMtcCall);
+
+        doReturn(true).when(mCM).hasDifferentPendingCall(nativeCallKey2);
+
+        parcel = Parcel.obtain();
+        parcel.writeInt(IUMtcService.PRE_INCOMING_CALL);
+        parcel.writeLong(nativeCallKey2);
+        parcel.setDataPosition(0);
+        mTestMtcApp.getNativeListener().onMessage(parcel);
+        parcel.recycle();
+        processAllMessages();
+
+        verify(mCM, times(1)).hasDifferentPendingCall(nativeCallKey2);
+        verify(mCM, never()).attachPreIncomingCall(any());
+        verifyNoMoreInteractions(mCallListener);
+        verifyNoMoreInteractions(mMtcCall);
+    }
+
+    @Test
+    public void testAutoRejectedCallSameCall() {
+        mTestMtcApp.setNativeObj(1);
+        long nativeCallID = 1;
+        String logTag = "testTag";
+        doReturn(nativeCallID).when(mMtcCall).getNativeCallId();
+        doReturn(mExecutor).when(mBaseContext).getExecutor();
+
+        Long nativeCallKey = 1L;
+        doReturn(mMtcCall).when(mCM).getPendingCallByKey(nativeCallKey);
+
+        Parcel parcel = Parcel.obtain();
+        parcel.writeInt(IUMtcService.PRE_INCOMING_CALL);
+        parcel.writeLong(nativeCallKey);
+        parcel.writeString(logTag);
+        parcel.setDataPosition(0);
+        mTestMtcApp.getNativeListener().onMessage(parcel);
+        parcel.recycle();
+        parcel = Parcel.obtain();
+        parcel.writeInt(IUMtcService.AUTO_REJECTED_CALL);
+        parcel.writeLong(nativeCallKey);
+        parcel.writeString(logTag);
+        parcel.setDataPosition(0);
+        mTestMtcApp.getNativeListener().onMessage(parcel);
+        parcel.recycle();
+        processAllMessages();
+
+        verify(mCM, times(1)).getPendingCallByKey(nativeCallKey);
+        verify(mCM, times(1)).attachPreIncomingCall(mMtcCall);
+        verify(mCallListener, times(1)).onPreIncomingCallReceived(any(MtcApp.class), anyLong());
+        verify(mMtcCall, times(1)).attach(anyLong());
+        verify(mMtcCall, times(1)).invokeIncomingCallReceivedForAutoRejecting(
+                any(IncomingRejectedMtcCall.class));
+    }
+
+    @Test
+    public void testAutoRejectedCallDifferentCalls() {
+        mTestMtcApp.setNativeObj(1);
+        long nativeCallID = 1;
+
+        doReturn(nativeCallID).when(mMtcCall).getNativeCallId();
+        doReturn(mExecutor).when(mBaseContext).getExecutor();
+
+        Long nativeCallKey = 1L;
+        Long nativeCallKey2 = 2L;
+        Parcel parcel = Parcel.obtain();
+        parcel.writeInt(IUMtcService.PRE_INCOMING_CALL);
+        parcel.writeLong(nativeCallKey);
+        parcel.setDataPosition(0);
+        mTestMtcApp.getNativeListener().onMessage(parcel);
+        parcel.recycle();
+        parcel = Parcel.obtain();
+        parcel.writeInt(IUMtcService.AUTO_REJECTED_CALL);
+        parcel.writeLong(nativeCallKey2);
+        parcel.setDataPosition(0);
+        mTestMtcApp.getNativeListener().onMessage(parcel);
+        parcel.recycle();
+        processAllMessages();
+
+        verify(mCM, times(1)).getPendingCallByKey(nativeCallKey2);
+        verify(mCM, times(2)).attachPreIncomingCall(mMtcCall);
+        verify(mCallListener, times(2)).onPreIncomingCallReceived(any(MtcApp.class), anyLong());
+        verify(mMtcCall, times(2)).attach(anyLong());
+        verify(mMtcCall, times(1)).invokeIncomingCallReceivedForAutoRejecting(
+                any(IncomingRejectedMtcCall.class));
     }
 }

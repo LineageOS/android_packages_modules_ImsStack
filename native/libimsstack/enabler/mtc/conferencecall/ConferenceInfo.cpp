@@ -128,7 +128,8 @@ void ConferenceInfo::CreateConferenceInfo(IN const IElement& objElement)
     m_nState = ConvertState(objElement.GetAttribute(ATTR_STATE));
 
     // "version" attribute
-    m_nVersion = objElement.GetAttribute(ATTR_VERSION).ToInt32();
+    IMS_SINT32 nParsedVersion = objElement.GetAttribute(ATTR_VERSION).ToInt32();
+    m_nVersion = (nParsedVersion < 0) ? 0 : nParsedVersion;
 
     const INode* piNode = objElement.GetFirstChild();
     while (piNode != IMS_NULL)
@@ -189,7 +190,17 @@ void ConferenceInfo::CreateUsers(IN const INode& objNode)
 
         CreateEndPointEntity(*piUserElement, *pUser);
 
-        m_objUsers.Append(pUser);
+        if (pUser->GetEndPoints().IsEmpty())
+        {
+            IMS_TRACE_I("CreateUsers : Skip adding user because there are "
+                        "no endpoints, entity=[%s]",
+                    pUser->strEntity.GetStr(), 0, 0);
+            delete pUser;
+        }
+        else
+        {
+            m_objUsers.Append(pUser);
+        }
     }
 }
 

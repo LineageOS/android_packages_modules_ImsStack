@@ -66,6 +66,13 @@ PUBLIC GLOBAL IMS_BOOL ConferenceConfigurationHelper::IsPaidPreferred(
     return objProxy.GetBoolean(ConfigVoice::KEY_CONFERENCE_REFER_TO_URI_SOURCE_PAID_BOOL);
 }
 
+PUBLIC GLOBAL IMS_BOOL ConferenceConfigurationHelper::IsAppendUserPhoneToReferToUriForBye(
+        IN const MtcConfigurationProxy& objProxy)
+{
+    return objProxy.GetInt(ConfigVoice::KEY_CONFERENCE_DROP_REFER_TO_URI_SOURCE_TYPE_INT) ==
+            ConfigVoice::CONFERENCE_DROP_REFER_TO_URI_SOURCE_USER_ENTITY_IN_CEP_APPEND_USER_PHONE;
+}
+
 PUBLIC GLOBAL IMS_BOOL ConferenceConfigurationHelper::IsReUseReferToUri(
         IN const MtcConfigurationProxy& objProxy)
 {
@@ -85,6 +92,12 @@ PUBLIC GLOBAL IMS_BOOL ConferenceConfigurationHelper::IsSubscriptionForParticipa
     return objProxy.GetBoolean(ConfigVoice::KEY_ENABLE_CONFERENCE_SUBSCRIBE_BY_PARTICIPANT_BOOL) &&
             objProxy.GetInt(ConfigVoice::KEY_CONFERENCE_SUBSCRIBE_TYPE_INT) !=
             ConfigVoice::CONFERENCE_SUBSCRIBE_NOT_SUPPORT;
+}
+
+PUBLIC GLOBAL IMS_BOOL ConferenceConfigurationHelper::IsLocalCepEnabled(
+        IN const MtcConfigurationProxy& objProxy)
+{
+    return objProxy.GetBoolean(ConfigVoice::KEY_ENABLE_LOCAL_CONFERENCE_EVENT_PACKAGE_BOOL);
 }
 
 PUBLIC GLOBAL IMS_SINT32 ConferenceConfigurationHelper::GetWaitTimeNotifyTerminated(

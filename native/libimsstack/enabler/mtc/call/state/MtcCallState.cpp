@@ -18,10 +18,13 @@
 #include "IMessage.h"
 #include "INetworkWatcher.h"
 #include "ISipClientConnection.h"
+#include "ISipHeader.h"
 #include "ISipMessage.h"
 #include "ISipServerConnection.h"
+#include "IWifiWatcher.h"
 #include "ImsAosReason.h"
 #include "ImsList.h"
+#include "IReference.h"
 #include "IuMtcCall.h"
 #include "IuMtcService.h"
 #include "MediaDef.h"
@@ -38,6 +41,7 @@
 #include "call/UpdatingInfo.h"
 #include "call/extension/MtcExtensionSet.h"
 #include "call/state/MtcCallState.h"
+#include "call/termination/TerminationHandler.h"
 #include "configuration/ConfigDef.h"
 #include "configuration/MtcConfigurationProxy.h"
 #include "configuration/MtcConfigurationResolver.h"
@@ -182,14 +186,23 @@ PUBLIC VIRTUAL CallStateName MtcCallState::AcceptUssi(
     return GetStateName();
 }
 
-PUBLIC VIRTUAL CallStateName MtcCallState::TerminateUssi(IN const CallReasonInfo& /* objReason */)
+PUBLIC VIRTUAL CallStateName MtcCallState::TerminateUssi(IN const CallReasonInfo& objReason)
 {
-    return GetStateName();
+    return Terminate(objReason);
 }
 
-PUBLIC VIRTUAL CallStateName MtcCallState::UssiTerminated(IN ISession* /* piSession */)
+PUBLIC VIRTUAL CallStateName MtcCallState::UssiTerminated(IN ISession* piSession)
 {
-    return GetStateName();
+    if (piSession != IMS_NULL)
+    {
+        m_objContext.GetUiNotifier().SendTerminated(
+                TerminationHandler(m_objContext).Handle(*piSession));
+    }
+    else
+    {
+        m_objContext.GetUiNotifier().SendTerminated(CallReasonInfo(CODE_LOCAL_CALL_TERMINATED));
+    }
+    return CallStateName::TERMINATING;
 }
 
 PUBLIC VIRTUAL CallStateName MtcCallState::SendUssd(IN const AString& /* strUssd */)
@@ -209,8 +222,13 @@ PUBLIC VIRTUAL CallStateName MtcCallState::SessionAlerting(IN ISession* /* piSes
 }
 
 PUBLIC VIRTUAL CallStateName MtcCallState::SessionReferenceReceived(
-        IN ISession* /* piSession */, IN IReference* /* piReference */)
+        IN ISession* /* piSession */, IN IReference* piReference)
 {
+    if (piReference != IMS_NULL)
+    {
+        piReference->RejectEx(SipStatusCode::SC_488);
+        piReference->Destroy();
+    }
     return GetStateName();
 }
 
@@ -277,8 +295,15 @@ PUBLIC VIRTUAL CallStateName MtcCallState::SessionEarlyMediaUpdateReceived(
 }
 
 PUBLIC VIRTUAL CallStateName MtcCallState::SessionForkedResponseReceived(
-        IN ISession* /* piSession */, IN ISession* /* piForkedSession */)
+        IN ISession* piSession, IN ISession* piForkedSession)
 {
+    if (piForkedSession != IMS_NULL && piForkedSession != piSession)
+    {
+        piForkedSession->Terminate();
+        auto& objSessionHolder = m_objContext.GetSipInterfaceFactory().GetISessionHolder();
+        objSessionHolder.AddISession(m_objContext.GetCallKey(), piForkedSession);
+        objSessionHolder.ReleaseISession(piForkedSession);
+    }
     return GetStateName();
 }
 
@@ -317,11 +342,39 @@ PUBLIC VIRTUAL CallStateName MtcCallState::SessionRprReceived(
 PUBLIC VIRTUAL CallStateName MtcCallState::SessionTransactionReceived(
         IN ISession* /* piSession */, IN ISipServerConnection* piSipServerConnection)
 {
-    if (CurrentLocationDiscoveryController::IsCurrentLocationDiscoveryInfoReceived(
-            *piSipServerConnection))
+    if (piSipServerConnection == IMS_NULL)
     {
-        m_objContext.GetCurrentLocationDiscoveryController().OnCurrentLocationDiscoveryInfoReceived(
-                *piSipServerConnection);
+        return GetStateName();
+    }
+
+    const ISipMessage* piMessage = piSipServerConnection->GetMessage();
+    if (piMessage == IMS_NULL)
+    {
+        return GetStateName();
+    }
+
+    if (piMessage->GetMethod().Equals(SipMethod::INFO))
+    {
+        if (CurrentLocationDiscoveryController::IsCurrentLocationDiscoveryInfoReceived(
+                    *piSipServerConnection))
+        {
+            m_objContext.GetCurrentLocationDiscoveryController()
+                    .OnCurrentLocationDiscoveryInfoReceived(*piSipServerConnection);
+            return GetStateName();
+        }
+
+        if (piMessage->IsHeaderPresent(ISipHeader::INFO_PACKAGE))
+        {
+            SendTransactionResponse(piSipServerConnection, SipStatusCode::SC_469);
+        }
+        else if (piMessage->GetBodyParts().IsEmpty())
+        {
+            SendTransactionResponse(piSipServerConnection, SipStatusCode::SC_200);
+        }
+        else
+        {
+            SendTransactionResponse(piSipServerConnection, SipStatusCode::SC_415);
+        }
     }
 
     return GetStateName();
@@ -482,13 +535,19 @@ PUBLIC VIRTUAL CallStateName MtcCallState::OnConnectionFailed(IN
 PROTECTED
 CallStateName MtcCallState::OnReadyToAlert()
 {
+    IMtcSession* pSession = m_objContext.GetSession();
+    if (IsWaitingForSessionTerminated(pSession->GetISession()))
+    {
+        return GetStateName();
+    }
+
     if (!IsPrackRequiredForAlert())
     {
         m_objContext.GetUiNotifier().SendIncomingCallReceived();
         return CallStateName::ALERTING;
     }
 
-    if (m_objContext.GetSession()->SendProvisionalResponse(IMS_TRUE, IMS_TRUE) == IMS_FAILURE)
+    if (pSession->SendProvisionalResponse(IMS_TRUE, IMS_TRUE) == IMS_FAILURE)
     {
         return RejectIncomingAndToTerminating(CallReasonInfo(CODE_REJECT_INTERNAL_ERROR));
     }
@@ -939,6 +998,9 @@ IMS_SINT32 MtcCallState::GetTimeInMilliseconds(IN IMS_UINT32 nType) const
             return m_objContext.GetConfigurationProxy().GetInt(
                     ConfigVoice::KEY_CONFERENCE_CALL_SETUP_WATCHDOG_TIMER_MILLIS_INT);
         }
+        case TIMER_MO_REGISTRATION_FOR_SILENT_REDIAL:
+            pszKey = ConfigVoice::KEY_SILENT_REDIAL_REGISTRATION_WAIT_TIME_MILLIS_INT;
+            break;
         case TIMER_MO_18X_WAIT:
             if (bNormal)
             {
@@ -974,6 +1036,12 @@ IMS_SINT32 MtcCallState::GetTimeInMilliseconds(IN IMS_UINT32 nType) const
         case TIMER_CONVERT_REMOTE_RESPONSE:
             pszKey = ConfigVt::KEY_CONVERT_REMOTE_RESPONSE_TIMER_MILLIS_INT;
             break;
+        case TIMER_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK:
+            pszKey = ConfigVoice::
+                    KEY_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK_TIMER_MILLIS_INT;
+            break;
+        case TIMER_SERVICE_SUSPENDED_WAIT:
+            return TIMER_SERVICE_SUSPENDED_WAIT_MS;
         default:
             return -1;
     }
@@ -1004,12 +1072,13 @@ void MtcCallState::SendTransactionResponse(IN ISipServerConnection* piSipServerC
         return;
     }
 
+    piSipServerConnection->InitResponse(nResponseCode);
+
     if (strPhrase.GetLength() > 0)
     {
         piSipServerConnection->SetReasonPhrase(strPhrase);
     }
 
-    piSipServerConnection->InitResponse(nResponseCode);
     piSipServerConnection->Send();
     piSipServerConnection->Close();
 }
@@ -1036,11 +1105,29 @@ const CallReasonInfo MtcCallState::GetAudioInactivityReasonOnTermination(
 PROTECTED
 const CallReasonInfo MtcCallState::GetAudioInactivityReasonOnMediaDataFailed() const
 {
-    if (m_objContext.GetService().IsWlanIpCanType() &&
-            m_objContext.GetConfigurationProxy().GetBoolean(
-                    ConfigWfc::KEY_OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_BOOL))
+    const IMS_SINT32 eOverridingPolicy = m_objContext.GetConfigurationProxy().GetInt(
+            ConfigWfc::KEY_POLICY_FOR_OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_INT);
+    IMS_TRACE_D("GetAudioInactivityReasonOnMediaDataFailed : Overriding policy[%d]",
+            eOverridingPolicy, 0, 0);
+
+    switch (eOverridingPolicy)
     {
-        return CallReasonInfo(CODE_WIFI_LOST);
+        case ConfigWfc::OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_ON_WLAN:
+            if (m_objContext.GetService().IsWlanIpCanType())
+            {
+                return CallReasonInfo(CODE_WIFI_LOST);
+            }
+            break;
+        case ConfigWfc::OVERRIDE_MEDIA_INACTIVITY_TO_WIFI_LOST_WHEN_WIFI_DISCONNECTED:
+            if (m_objContext.GetService().IsWlanIpCanType() &&
+                    PhoneInfoService::GetPhoneInfoService()->GetWifiWatcher()->GetState() ==
+                            IWifiWatcher::STATE_DISCONNECTED)
+            {
+                return CallReasonInfo(CODE_WIFI_LOST);
+            }
+            break;
+        default:
+            break;  // Doesn't override
     }
     return CallReasonInfo(CODE_MEDIA_NO_DATA);
 }
@@ -1140,4 +1227,17 @@ IMS_BOOL MtcCallState::IsPrackRequiredForAlert() const
     return m_objContext.GetConfigurationProxy().GetBoolean(
                    ConfigVoice::KEY_REQUIRE_PRACK_FOR_ALERT_BOOL) &&
             IsRprRequired();
+}
+
+PROTECTED
+IMS_BOOL MtcCallState::IsWaitingForSessionTerminated(IN const ISession& objISession) const
+{
+    const IMS_SINT32 nState = objISession.GetState();
+    if (nState == ISession::STATE_TERMINATING || nState == ISession::STATE_TERMINATED)
+    {
+        IMS_TRACE_I("IsWaitingForSessionTerminated : Ignore, waiting for SessionTerminated [%d]",
+                nState, 0, 0);
+        return IMS_TRUE;
+    }
+    return IMS_FALSE;
 }

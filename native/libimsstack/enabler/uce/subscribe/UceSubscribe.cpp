@@ -452,19 +452,21 @@ IMS_BOOL UceSubscribe::OnMessage(IN IMSMSG& objMsg)
     }
 
     m_nThreadRunningCompleted--;
-    const UceNonCapabilityUsers* pNonCapabilities =
+    UceNonCapabilityUsers* pNonCapabilities =
             reinterpret_cast<UceNonCapabilityUsers*>(objMsg.nWparam);
 
-    const UcePidfXmls* pPidfXmls = reinterpret_cast<UcePidfXmls*>(objMsg.nLparam);
+    UcePidfXmls* pPidfXmls = reinterpret_cast<UcePidfXmls*>(objMsg.nLparam);
 
     if (pPidfXmls != IMS_NULL)
     {
         SendPresenceNotifyInd(pPidfXmls->GetPidfXmls());
+        delete pPidfXmls;
     }
 
     if (pNonCapabilities != IMS_NULL)
     {
         SendSubscribeResourceTerminatedInd(pNonCapabilities);
+        delete pNonCapabilities;
     }
 
     if (m_bSubscriptionTerminated == IMS_TRUE && m_nThreadRunningCompleted == 0)
@@ -484,7 +486,10 @@ void UceSubscribe::SubscriptionForkedNotify(
 {
     IMS_TRACE_D("SubscriptionForkedNotify", 0, 0, 0);
     (void)piSubscription;
-    (void)piForkedSubscription;
+    if (piForkedSubscription != IMS_NULL)
+    {
+        piForkedSubscription->Destroy();
+    }
 }
 
 void UceSubscribe::SubscriptionNotify(IN ISubscription* piSubscription, IN IMessage* piNotify)
@@ -583,8 +588,9 @@ IMS_BOOL UceSubscribe::StateON_SingleSubscribeRequested(IN IMSMSG& objMsg)
     }
     IMS_TRACE_I("StateON_SingleSubscribeRequested:remote user[%s]", m_strRemoteUser.GetStr(), 0, 0);
 
-    if (m_strRemoteUser.StartsWith("sip:") != IMS_TRUE &&
-            m_strRemoteUser.StartsWith("tel:") != IMS_TRUE)
+    const AString strRemoteUserLower = m_strRemoteUser.MakeLower();
+    if (strRemoteUserLower.StartsWith("sip:") != IMS_TRUE &&
+            strRemoteUserLower.StartsWith("tel:") != IMS_TRUE)
     {
         IMS_TRACE_I("StateON_SingleSubscribeRequested:uri is not SIP or TEL URI type", 0, 0, 0);
         m_strRemoteUser = "tel:" + m_strRemoteUser;
@@ -710,7 +716,7 @@ IMS_BOOL UceSubscribe::StateSUBSCRIBING_Subscribed(IN IMSMSG& objMsg)
             {
                 IMS_TRACE_I("StateSUBSCRIBING_Subscribed:expire value is [%s]",
                         strExpireHeader.GetStr(), 0, 0);
-                m_nWaitNotiTimerValue += strExpireHeader.ToInt32() * 1000;
+                m_nWaitNotiTimerValue += strExpireHeader.ToInt32() * 1000LL;
             }
             pResponseData = GetSubscribeResponseData(piSIPMessage);
         }
@@ -1117,13 +1123,17 @@ void UceSubscribe::SendSubscribeResourceTerminatedInd(const UceNonCapabilityUser
             IUceTerminatedReason* reason = new IUceTerminatedReason();
             reason->m_strContact = user->GetId();
             reason->m_strReason = user->GetReason();
-            delete user;
             nCount++;
             terminateContacts.Append(reason);
         }
     }
     pList.Clear();
     piJniThread->SubscribeResourceTerminatedInd(m_nKey, nCount, terminateContacts);
+    for (IMS_UINT32 i = 0; i < terminateContacts.GetSize(); i++)
+    {
+        delete terminateContacts.GetAt(i);
+    }
+    terminateContacts.Clear();
 }
 
 void UceSubscribe::SendSubscribeTerminatedInd()
@@ -1491,13 +1501,14 @@ IMS_BOOL UceSubscribe::HandleNotifyInd(IN const ISipMessage* piSIPMessage)
     else
     {
         IMS_TRACE_D("HandleNotifyInd:Can not handle Content-Type", 0, 0, 0);
+        delete pUceNotifyMessageBody;
         return IMS_FALSE;
     }
     IMS_TRACE_I("HandleNotifyInd:m_nThreadRunningCompleted [%d]", m_nThreadRunningCompleted, 0, 0);
     return IMS_TRUE;
 }
 
-void UceSubscribe::StartWaitingNotifyMessageTimer(IMS_UINT32 nDuration)
+void UceSubscribe::StartWaitingNotifyMessageTimer(IMS_SINT64 nDuration)
 {
     StopWaitingNotifyMessageTimer();
     m_pWaitNotifyMsgTimer = TimerService::GetTimerService()->CreateTimer();
@@ -1506,7 +1517,7 @@ void UceSubscribe::StartWaitingNotifyMessageTimer(IMS_UINT32 nDuration)
         IMS_TRACE_I("StartWaitingNotifyMessageTimer:CreateTimer failed", 0, 0, 0);
         return;
     }
-    IMS_TRACE_I("StartWaitingNotifyMessageTimer:duration [%d]", nDuration, 0, 0);
+    IMS_TRACE_I("StartWaitingNotifyMessageTimer:duration [%lld]", nDuration, 0, 0);
     m_pWaitNotifyMsgTimer->SetTimer(nDuration, this);
 }
 
@@ -1530,16 +1541,30 @@ void UceSubscribe::HandleWaitingNotifyMessageTimer()
 {
     IMS_TRACE_I("HandleWaitingNotifyMessageTimer", 0, 0, 0);
     StopWaitingNotifyMessageTimer();
-    if (GetState() == SUBSCRIBING)
+    if (m_nThreadRunningCompleted == 0)
     {
-        SendSubscribeResponseInd(SipStatusCode::SC_200, "OK", 0, "");
-        SendSubscribeTerminatedInd();
-        SubscribeTerminated();
+        if (GetState() == SUBSCRIBING)
+        {
+            SendSubscribeResponseInd(SipStatusCode::SC_200, "OK", 0, "");
+            SendSubscribeTerminatedInd();
+            SubscribeTerminated();
+        }
+        else if (GetState() == SUBSCRIBED)
+        {
+            SendSubscribeTerminatedInd();
+            SubscribeTerminated();
+        }
     }
-    else if (GetState() == SUBSCRIBED)
+    else
     {
-        SendSubscribeTerminatedInd();
-        SubscribeTerminated();
+        IMS_TRACE_I("HandleWaitingNotifyMessageTimer: m_pUceXmlDocumentHelperThread is running, "
+                    "defer termination",
+                0, 0, 0);
+        m_bSubscriptionTerminated = IMS_TRUE;
+        if (GetState() == SUBSCRIBING)
+        {
+            SendSubscribeResponseInd(SipStatusCode::SC_200, "OK", 0, "");
+        }
     }
 }
 

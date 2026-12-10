@@ -20,6 +20,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 import android.os.Parcel;
 import android.os.PersistableBundle;
 import android.telephony.DataFailCause;
@@ -31,6 +32,7 @@ import android.util.ArraySet;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 
 import com.android.imsstack.base.MSimUtils;
 import com.android.imsstack.core.agents.AgentFactory;
@@ -45,7 +47,6 @@ import com.android.imsstack.core.agents.PhoneStateInterface;
 import com.android.imsstack.core.agents.Sim;
 import com.android.imsstack.core.agents.SimInterface;
 import com.android.imsstack.core.agents.TelephonyInterface;
-import com.android.imsstack.core.agents.WifiInterface;
 import com.android.imsstack.core.agents.dcm.DcFactory;
 import com.android.imsstack.core.agents.dcmif.EApnType;
 import com.android.imsstack.core.agents.dcmif.IApn;
@@ -72,7 +73,6 @@ import com.android.imsstack.jni.JniObjectId;
 import com.android.imsstack.util.ImsLog;
 import com.android.imsstack.util.IndentingPrintWriter;
 import com.android.imsstack.util.LocalLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.util.Map;
 import java.util.Objects;
@@ -89,12 +89,14 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
     public static final int PCO_TARGET_ID = 0xff00;
     public static final int PCO_NONE_VALUE = 0;
 
+    private static final int MSG_SEND_REQUEST = 1;
+
     /** private members */
     private long mNativeObject = 0;
     private int mSlotId = MSimUtils.DEFAULT_SLOT_ID;
-    private RegistrationState mRegState = RegistrationState.DEREGISTERED;
     private NativeStateListener mNativeStateListener;
     private IPhoneStateNotifier mNotifier;
+    private AosNativeHandler mNativeHandler;
     private static final int MAX_LOG_LINES_DEFAULT = 100;
     private static final int MAX_LOG_LINES_SMALL = 50;
     private final LocalLog mLocalLog = new LocalLog(MAX_LOG_LINES_DEFAULT);
@@ -104,10 +106,12 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
     /** package-private members */
     Handler mHandler;
     NetworkType mRegisteredNetworkType = NetworkType.NONE;
+    RegistrationState mRegState = RegistrationState.DEREGISTERED;
     int mFeatureTagBits = 0;
     int mPreciseCallState = PreciseCallState.PRECISE_CALL_STATE_IDLE;
     boolean mIsEmergencyAttached = false;
     boolean mIsConnectedOverCrossSim = false;
+    String mPcscfAddress = null;
     CapabilityPairs mCapabilityPairs;
 
     /** Final collections */
@@ -133,16 +137,7 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
                     LocationInfo.FIXED.getValue());
         }
     };
-    final WifiInterface.Listener mWifiListener = new WifiInterface.Listener() {
-        @Override
-        public void onWifiStateChanged() {
-            WifiInterface wifi = AgentFactory.getInstance().getAgent(WifiInterface.class);
-            boolean isEnabled = wifi != null && wifi.isWifiEnabled();
 
-            mLocalLog.log("J2N_NOTIFY_WIFI_SETTING: Enabled=" + isEnabled);
-            sendRequest(IIAosService.J2N_NOTIFY_WIFI_SETTING, isEnabled);
-        }
-    };
     final EmergencyStateInterface.EmergencyStateListener mEmergencyStateListener =
             new EmergencyStateInterface.EmergencyStateListener() {
                 @Override
@@ -164,7 +159,7 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
     public void init(int slotId) {
         mSlotId = slotId;
 
-        mHandler = new Handler(Looper.myLooper());
+        initHandlers();
 
         mNativeObject = JniImsProxy.getInterface(JniObjectId.AOS, mSlotId);
         if (mNativeObject != 0) {
@@ -197,7 +192,10 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
 
         if (mHandler != null) {
             mHandler.removeCallbacksAndMessages(null);
-            mHandler = null;
+        }
+
+        if (mNativeHandler != null) {
+            mNativeHandler.removeCallbacksAndMessages(null);
         }
 
         if (mNativeObject == 0) {
@@ -208,6 +206,7 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
         JniImsProxy.releaseInterface(mNativeObject);
         mNativeObject = 0;
         mSlotId = MSimUtils.DEFAULT_SLOT_ID;
+        mRegState = RegistrationState.DEREGISTERED;
     }
 
     /**
@@ -246,11 +245,6 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
             apn.addListener(this);
         }
 
-        WifiInterface wifi = AgentFactory.getInstance().getAgent(WifiInterface.class);
-        if (wifi != null) {
-            wifi.addListener(mWifiListener);
-        }
-
         EmergencyStateInterface emergencyState = AgentFactory.getInstance().getAgent(
                 EmergencyStateInterface.class, mSlotId);
         if (emergencyState != null) {
@@ -266,11 +260,6 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
                 EmergencyStateInterface.class, mSlotId);
         if (emergencyState != null) {
             emergencyState.removeListener(mEmergencyStateListener);
-        }
-
-        WifiInterface wifi = AgentFactory.getInstance().getAgent(WifiInterface.class);
-        if (wifi != null) {
-            wifi.removeListener(mWifiListener);
         }
 
         IDcApn dcApn = DcFactory.getDcAgent(IDcApn.class, mSlotId);
@@ -448,6 +437,12 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
     public void notifyWfcSetting(boolean isOn) {
         mLocalLog.log("J2N_NOTIFY_WFC_SETTING: isOn=" + isOn);
         sendRequest(IIAosService.J2N_NOTIFY_WFC_SETTING, isOn);
+    }
+
+    @Override
+    public void notifyWifiSetting(boolean isOn) {
+        mLocalLog.log("J2N_NOTIFY_WIFI_SETTING: isOn=" + isOn);
+        sendRequest(IIAosService.J2N_NOTIFY_WIFI_SETTING, isOn);
     }
 
     @Override
@@ -661,10 +656,12 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
     public void onHandoverStateChanged(int handoverState, int networkType, int failCause) {
         ImsLog.d(mSlotId, "AosService: onHandoverStateChanged");
         if (handoverState == IApn.HANDOVER_FAILURE) {
+            // IWLAN_IKEV2_AUTH_FAILURE shall only occur when handover failure from WWAN to WLAN.
             if (failCause == DataFailCause.IWLAN_IKEV2_AUTH_FAILURE
-                    && isIkeAuthFailureNotificationRequired()) {
+                    && isIkeAuthFailureNotificationRequired()
+                    && networkType != TelephonyManager.NETWORK_TYPE_IWLAN) {
                 mHandler.post(() -> onTechnologyChangeFailed(RegistrationType.NORMAL,
-                        getRegistrationNetworkType(networkType),
+                        getRegistrationNetworkType(TelephonyManager.NETWORK_TYPE_IWLAN),
                         ReasonCode.DATA_EPDG_TUNNEL_IKEV2_AUTH_FAILURE));
             }
             int targetNetwork = (networkType == TelephonyManager.NETWORK_TYPE_IWLAN)
@@ -695,7 +692,7 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
 
         // update registered network type only when network is changed between IWLAN and CrossSim.
         // Changing between Cellular and IWLAN(and CrossSim) is updated after registration.
-        if (isNetworkTypeIwlan) {
+        if (isNetworkTypeIwlan && mRegState == RegistrationState.REGISTERED) {
             if ((mRegisteredNetworkType == NetworkType.CROSS_SIM) && !mIsConnectedOverCrossSim) {
                 updateRegisteredNetworkType(NetworkType.IWLAN);
             } else if ((mRegisteredNetworkType == NetworkType.IWLAN) && mIsConnectedOverCrossSim) {
@@ -714,8 +711,14 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
         ImsLog.d(mSlotId, "AosService: onPreciseDataConnectionStateChanged");
         switch (state) {
             case TelephonyManager.DATA_CONNECTING -> {
-                controlRegistration(RequestType.START_IMS_EST_TIMER,
-                        Pcscf.CURRENT, Cause.DATA_CONNECTING);
+                if (isImsEstablishmentTimerForWlanRequired()
+                        && networkType == TelephonyManager.NETWORK_TYPE_IWLAN) {
+                    controlRegistration(RequestType.START_WLAN_IMS_EST_TIMER,
+                            Pcscf.CURRENT, Cause.DATA_CONNECTING);
+                } else {
+                    controlRegistration(RequestType.START_IMS_EST_TIMER,
+                            Pcscf.CURRENT, Cause.DATA_CONNECTING);
+                }
             }
             case TelephonyManager.DATA_DISCONNECTING -> {
                 if (getRegisteredNetworkType() != NetworkType.NONE) {
@@ -735,6 +738,17 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
                 updateDataFailureReason(failCause);
             }
             default -> { }
+        }
+        notifyPreciseDataConnectionState(state);
+    }
+
+    private synchronized void initHandlers() {
+        if (mHandler == null) {
+            mHandler = new Handler(Looper.myLooper());
+        }
+
+        if (mNativeHandler == null) {
+            mNativeHandler = new AosNativeHandler(Looper.myLooper());
         }
     }
 
@@ -773,11 +787,7 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
             return;
         }
 
-        byte[] data = parcel.marshall();
-        parcel.recycle();
-        parcel = null;
-
-        JniImsProxy.sendData(mNativeObject, data);
+        Message.obtain(mNativeHandler, MSG_SEND_REQUEST, parcel).sendToTarget();
     }
 
     private void notifyCapabilitiesChanged() {
@@ -862,6 +872,11 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
         sendRequest(IIAosService.J2N_NOTIFY_SIM_STATE_CHANGED, simState);
     }
 
+    private void notifyPreciseDataConnectionState(int state) {
+        mLocalLog.log("J2N_NOTIFY_PRECISE_DATA_CONNECTION_STATE: state=" + state);
+        sendRequest(IIAosService.J2N_NOTIFY_PRECISE_DATA_CONNECTION_STATE, state);
+    }
+
     private void updateRegisteredNetworkType(NetworkType networkType) {
         // This function is for considering CROSS_SIM.
         // Hence, it is used only for RegistrationType.NORMAL type.
@@ -870,7 +885,7 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
         mRegisteredNetworkType = networkType;
         for (IAosRegistrationListener l : mAosRegistrationListeners) {
             l.notifyRegistered(RegistrationType.NORMAL, mRegisteredNetworkType, mFeatureTagBits,
-                    mFeatureTags);
+                    mFeatureTags, mPcscfAddress);
         }
     }
 
@@ -890,37 +905,39 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
     }
 
     private void onRegistered(NetworkType networkType, int featureTagBits,
-            Set<String> featureTags) {
+            Set<String> featureTags, String pcscfAddress) {
         mRegState = RegistrationState.REGISTERED;
+        mPcscfAddress = pcscfAddress;
         mRegisteredNetworkType = adjustedNetworkType(networkType, featureTagBits, featureTags);
         for (IAosRegistrationListener l : mAosRegistrationListeners) {
             l.notifyRegistered(RegistrationType.NORMAL, mRegisteredNetworkType, featureTagBits,
-                    featureTags);
+                    featureTags, mPcscfAddress);
         }
     }
 
     private void onRegisteredForEmergency(int regType, NetworkType networkType, int featureTagBits,
-            Set<String> featureTags) {
+            Set<String> featureTags, String pcscfAddress) {
         for (IAosRegistrationListener l : mAosRegistrationListeners) {
-            l.notifyRegistered(regType, networkType, featureTagBits, featureTags);
+            l.notifyRegistered(regType, networkType, featureTagBits, featureTags, pcscfAddress);
         }
     }
 
     private void onRegistering(NetworkType networkType, int featureTagBits,
-            Set<String> featureTags) {
+            Set<String> featureTags, String pcscfAddress) {
         NetworkType adjustedNetworkType = adjustedNetworkType(networkType, featureTagBits,
                 featureTags);
         mRegState = RegistrationState.REGISTERING;
+        mPcscfAddress = pcscfAddress;
         for (IAosRegistrationListener l : mAosRegistrationListeners) {
             l.notifyRegistering(RegistrationType.NORMAL, adjustedNetworkType, featureTagBits,
-                    featureTags);
+                    featureTags, mPcscfAddress);
         }
     }
 
     private void onRegisteringForEmergency(int regType, NetworkType networkType, int featureTagBits,
-            Set<String> featureTags) {
+            Set<String> featureTags, String pcscfAddress) {
         for (IAosRegistrationListener l : mAosRegistrationListeners) {
-            l.notifyRegistering(regType, networkType, featureTagBits, featureTags);
+            l.notifyRegistering(regType, networkType, featureTagBits, featureTags, pcscfAddress);
         }
     }
 
@@ -933,6 +950,7 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
         mRegisteredNetworkType = NetworkType.NONE;
         mFeatureTagBits = 0;
         mFeatureTags.clear();
+        mPcscfAddress = null;
 
         if (networkType == NetworkType.NONE) {
             if (reason == ReasonCode.PLMN_BLOCK
@@ -962,6 +980,7 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
     }
 
     private void onDeregistering(int regType) {
+        mRegState = RegistrationState.DEREGISTERING;
         for (IAosRegistrationListener l : mAosRegistrationListeners) {
             l.notifyDeregistering(regType);
         }
@@ -1016,30 +1035,32 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
     }
 
     private void updateRegistered(int regType, NetworkType networkType, int featureTagBits,
-            Set<String> featureTags) {
+            Set<String> featureTags, String pcscfAddress) {
         ImsLog.d(mSlotId, "updateRegistered :: regType(" + regType + "), networkType("
                 + networkType + "), featureTagBits (" + featureTagBits + "), featureTags : "
-                + featureTags);
+                + featureTags + ", pcscfAddress : " + pcscfAddress);
 
         if (regType == RegistrationType.EMERGENCY || regType == RegistrationType.FAKE) {
             mHandler.post(() -> onRegisteredForEmergency(
-                    regType, networkType, featureTagBits, featureTags));
+                    regType, networkType, featureTagBits, featureTags, pcscfAddress));
         } else {
-            mHandler.post(() -> onRegistered(networkType, featureTagBits, featureTags));
+            mHandler.post(() -> onRegistered(networkType, featureTagBits, featureTags,
+                    pcscfAddress));
         }
     }
 
     private void updateRegistering(int regType, NetworkType networkType, int featureTagBits,
-            Set<String> featureTags) {
+            Set<String> featureTags, String pcscfAddress) {
         ImsLog.d(mSlotId, "updateRegistering :: regType(" + regType + "), networkType("
                 + networkType + "), featureTagBits (" + featureTagBits + "), featureTags : "
-                + featureTags);
+                + featureTags + ", pcscfAddress : " + pcscfAddress);
 
         if (regType == RegistrationType.EMERGENCY || regType == RegistrationType.FAKE) {
             mHandler.post(() -> onRegisteringForEmergency(
-                    regType, networkType, featureTagBits, featureTags));
+                    regType, networkType, featureTagBits, featureTags, pcscfAddress));
         } else {
-            mHandler.post(() -> onRegistering(networkType, featureTagBits, featureTags));
+            mHandler.post(() -> onRegistering(networkType, featureTagBits, featureTags,
+                    pcscfAddress));
         }
     }
 
@@ -1144,6 +1165,15 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
                 CarrierConfig.ImsWfc.KEY_NOTIFY_IKE_AUTH_FAILURE_FOR_WFC_ACTIVATION_BOOL);
     }
 
+    private boolean isImsEstablishmentTimerForWlanRequired() {
+        ConfigInterface configInterface =
+                AgentFactory.getInstance().getAgent(ConfigInterface.class, mSlotId);
+        CarrierConfig carrierConfig =
+                (configInterface == null) ? null : configInterface.getCarrierConfig();
+        return (carrierConfig == null) ? false : carrierConfig.getInt(
+                CarrierConfig.Ims.KEY_IMS_ESTABLISHMENT_TIME_FOR_WLAN_SEC_INT) > 0;
+    }
+
     private static NetworkType getRegistrationNetworkType(int telephonyNetworkType) {
         return switch (telephonyNetworkType) {
             case TelephonyManager.NETWORK_TYPE_IWLAN -> NetworkType.IWLAN;
@@ -1206,6 +1236,7 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
                         + Sim.isimStateToString(isimState);
 
                 notifyIsimState(isimState);
+                notifySimStateChanged(sim.getSimState());
             } else {
                 ImsLog.e(mSlotId, "SimInterface is null for slot: " + mSlotId);
                 simStatusLog = "Sim Interface is null";
@@ -1230,6 +1261,26 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
         }
     }
 
+    private class AosNativeHandler extends Handler {
+        AosNativeHandler(Looper looper) {
+            super(looper);
+        }
+
+        @Override
+        public void handleMessage(@NonNull android.os.Message msg) {
+            if (msg.what == MSG_SEND_REQUEST) {
+                Parcel parcel = (Parcel) msg.obj;
+                try {
+                    if (mNativeObject != 0) {
+                        byte[] data = parcel.marshall();
+                        JniImsProxy.sendData(mNativeObject, data);
+                    }
+                } finally {
+                    parcel.recycle();
+                }
+            }
+        }
+    }
 
     @VisibleForTesting
     JniImsListenerProxy getJniImsListenerProxy() {
@@ -1240,6 +1291,11 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
 
         @Override
         public void onMessage(Parcel parcel) {
+            if (mNativeObject == 0) {
+                ImsLog.w("ListenerProxy.onMessage() :: already cleaned up");
+                return;
+            }
+
             int message = parcel.readInt();
             ImsLog.i("ListenerProxy.onMessage() :: message=" + message);
 
@@ -1259,13 +1315,16 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
                     for (int i = 0; i < count; i++) {
                         featureTags.add(parcel.readString());
                     }
+                    String pcscfAddress = parcel.readString();
 
                     mLocalLog.log("N2J_NOTIFY_REGISTERED: type="
                             + RegistrationType.toString(regType)
                             + " net=" + networkType
                             + " bits=" + FeatureTagMask.toString(featureTagBits)
-                            + " tags=" + featureTags);
-                    updateRegistered(regType, networkType, featureTagBits, featureTags);
+                            + " tags=" + featureTags
+                            + " pcscf=" + pcscfAddress);
+                    updateRegistered(regType, networkType, featureTagBits, featureTags,
+                            pcscfAddress);
                 }
                 case IIAosService.N2J_NOTIFY_REGISTERING -> {
                     int regType = parcel.readInt();
@@ -1277,13 +1336,16 @@ public class AosService implements IAosRegistration, IAosInfo, Sim.Listener, Sim
                     for (int i = 0; i < count; i++) {
                         featureTags.add(parcel.readString());
                     }
+                    String pcscfAddress = parcel.readString();
 
                     mLocalLog.log("N2J_NOTIFY_REGISTERING: type="
                             + RegistrationType.toString(regType)
                             + " net=" + networkType
                             + " bits=" + FeatureTagMask.toString(featureTagBits)
-                            + " tags=" + featureTags);
-                    updateRegistering(regType, networkType, featureTagBits, featureTags);
+                            + " tags=" + featureTags
+                            + " pcscf=" + pcscfAddress);
+                    updateRegistering(regType, networkType, featureTagBits, featureTags,
+                            pcscfAddress);
                 }
                 case IIAosService.N2J_NOTIFY_DEREGISTERED -> {
                     int regType = parcel.readInt();

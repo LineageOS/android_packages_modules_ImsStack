@@ -215,7 +215,7 @@ IMS_BOOL AudioSdpParser::ParseFmtp(IN const SdpAvCodec* pSdpCodec,
             continue;
         }
 
-        bool bAudioFmtpParsed = ParseAudioFmtp(objSplitEqual, pFmtp);
+        bool bAudioFmtpParsed = ParseAudioFmtp(strCodecName, objSplitEqual, pFmtp);
 
         if (!bAudioFmtpParsed)
         {
@@ -255,7 +255,8 @@ IMS_BOOL AudioSdpParser::ParseFmtp(IN const SdpAvCodec* pSdpCodec,
 }
 
 PROTECTED
-IMS_BOOL AudioSdpParser::ParseAudioFmtp(IN const ImsList<AString>& objSplitEqual,
+IMS_BOOL AudioSdpParser::ParseAudioFmtp(IN const AString& strCodecName,
+        IN const ImsList<AString>& objSplitEqual,
         OUT std::shared_ptr<AudioProfile::AudioFmtp> pFmtp)
 {
     if (pFmtp == IMS_NULL)
@@ -263,7 +264,7 @@ IMS_BOOL AudioSdpParser::ParseAudioFmtp(IN const ImsList<AString>& objSplitEqual
         return IMS_FALSE;
     }
 
-    if (ParseModeSet(objSplitEqual, pFmtp))
+    if (ParseModeSet(strCodecName, objSplitEqual, pFmtp))
     {
         return IMS_TRUE;
     }
@@ -317,7 +318,8 @@ IMS_BOOL AudioSdpParser::ParseEvsFmtp(
 }
 
 PROTECTED
-IMS_BOOL AudioSdpParser::ParseModeSet(IN const ImsList<AString>& objSplitEqual,
+IMS_BOOL AudioSdpParser::ParseModeSet(IN const AString& strCodecName,
+        IN const ImsList<AString>& objSplitEqual,
         OUT std::shared_ptr<AudioProfile::AudioFmtp> pFmtp)
 {
     if (pFmtp == IMS_NULL)
@@ -328,13 +330,27 @@ IMS_BOOL AudioSdpParser::ParseModeSet(IN const ImsList<AString>& objSplitEqual,
 
     if (objSplitEqual.GetAt(0).Equals("mode-set"))
     {
+        pFmtp->SetModeSetList(0);
+
         ImsList<AString> objSplitComma = objSplitEqual.GetAt(1).Split(',');
 
         for (IMS_UINT32 i = 0; i < objSplitComma.GetSize(); i++)
         {
-            IMS_UINT32 nModeSet = (IMS_UINT32)objSplitComma.GetAt(i).ToInt32();
-            pFmtp->SetModeSetList((pFmtp->GetModeSetList() | (1 << nModeSet)));
+            IMS_SINT32 nModeSet = objSplitComma.GetAt(i).ToInt32();
+            if (nModeSet < 0)
+            {
+                continue;
+            }
+
+            IMS_SINT32 nMaxAllowedMode = strCodecName.EqualsIgnoreCase("AMR") ? 7 : 8;
+            if (nModeSet > nMaxAllowedMode)
+            {
+                continue;
+            }
+
+            pFmtp->SetModeSetList((pFmtp->GetModeSetList() | (1u << nModeSet)));
         }
+
         pFmtp->SetVisibleModeSet(IMS_TRUE);
 
         IMS_TRACE_D("ParseModeSet(): modeSetList[%d], visible[%d]", pFmtp->GetModeSetList(),

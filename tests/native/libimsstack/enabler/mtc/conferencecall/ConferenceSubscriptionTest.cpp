@@ -17,6 +17,7 @@
 #include "CarrierConfig.h"
 #include "IMessageBodyPart.h"
 #include "ISipHeader.h"
+#include "ImsLib.h"
 #include "ImsList.h"
 #include "MockICoreService.h"
 #include "MockIMessage.h"
@@ -271,7 +272,7 @@ TEST_F(ConferenceSubscriptionTest, SubscriptionNotifyInvokesUpdateAndDoesNothing
     EXPECT_EQ(pConferenceSubscription->GetState(), SubscriptionState::IDLE);
 }
 
-TEST_F(ConferenceSubscriptionTest, SubscriptionNotifyTriesResubscribtionIfVersionIsInvalid)
+TEST_F(ConferenceSubscriptionTest, SubscriptionNotifyDoesNotInvokeUpdateIfVersionIsInvalid)
 {
     SetConferenceSubscription(IMS_TRUE);
 
@@ -290,8 +291,7 @@ TEST_F(ConferenceSubscriptionTest, SubscriptionNotifyTriesResubscribtionIfVersio
     EXPECT_CALL(*pInfoUpdater, Update(&objParticipantList, objValueValid.ToString()))
             .WillOnce(Return(ConferenceInfoUpdater::RESULT_INVALID_VERSION));
 
-    // Resubscribe is failed since there is no subscription existing.
-    EXPECT_CALL(objListener, OnSubscriptionUpdated(SubscriptionUpdateType::FAILED));
+    EXPECT_CALL(objListener, OnSubscriptionUpdated(_)).Times(0);
 
     pConferenceSubscription->SubscriptionNotify(&objSubscription, &objNotifyMessage);
 
@@ -480,7 +480,8 @@ TEST_F(ConferenceSubscriptionTest, SubscriptionStartFailedNotifiesFailed)
     EXPECT_CALL(objSubsHolder, ReleaseISubscription(IMS_NULL, IMS_FALSE));  // By Destructor.
 }
 
-TEST_F(ConferenceSubscriptionTest, SubscriptionStartFailedBy403NotifiesFailedIfInDialogMode)
+TEST_F(ConferenceSubscriptionTest,
+        SubscriptionStartFailedByAnyErrorExcept423NotifiesFailedIfInDialogMode)
 {
     SetConferenceSubscription(IMS_TRUE);
 
@@ -504,7 +505,7 @@ TEST_F(ConferenceSubscriptionTest, SubscriptionStartFailedBy403NotifiesFailedIfI
 }
 
 TEST_F(ConferenceSubscriptionTest,
-        SubscriptionStartFailedBy403TriggersNewSubscriptionIfOutDialogMode)
+        SubscriptionStartFailedByAnyErrorExcept423TriggersNewSubscriptionIfOutDialogMode)
 {
     SetConferenceSubscription(IMS_FALSE);
 
@@ -516,11 +517,12 @@ TEST_F(ConferenceSubscriptionTest,
 
     // Tests.
     MockIMessage objMessage;
-    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_403));
+    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_500));
     ON_CALL(objSubscription, GetPreviousResponse).WillByDefault(Return(&objMessage));
 
     MockISubscription objNewSubscription;
-    // Dialog type is changed to In-Dialog after receiving 403 so objISession is used.
+    // Dialog type is changed to In-Dialog after receiving error response except 423,
+    // so objISession is used.
     EXPECT_CALL(objSubsHolder, GetISubscription(&objISession, _))
             .WillOnce(Return(&objNewSubscription));
     EXPECT_CALL(objNewSubscription, Subscribe).WillOnce(Return(IMS_SUCCESS));
@@ -529,7 +531,8 @@ TEST_F(ConferenceSubscriptionTest,
     EXPECT_EQ(pConferenceSubscription->GetState(), SubscriptionState::SUBSCRIBING);
 }
 
-TEST_F(ConferenceSubscriptionTest, SubscriptionStartFailedBy403AndStartedPutsConfigurationToCache)
+TEST_F(ConferenceSubscriptionTest,
+        SubscriptionStartFailedByAnyErrorExcept423AndStartedPutsConfigurationToCache)
 {
     SetConferenceSubscription(IMS_FALSE);
 
@@ -541,11 +544,12 @@ TEST_F(ConferenceSubscriptionTest, SubscriptionStartFailedBy403AndStartedPutsCon
 
     // Tests.
     MockIMessage objMessage;
-    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_403));
+    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_500));
     ON_CALL(objSubscription, GetPreviousResponse).WillByDefault(Return(&objMessage));
 
     MockISubscription objNewSubscription;
-    // Dialog type is changed to In-Dialog after receiving 403 so objISession is used.
+    // Dialog type is changed to In-Dialog after receiving error response except 423,
+    // so objISession is used.
     EXPECT_CALL(objSubsHolder, GetISubscription(&objISession, _))
             .WillOnce(Return(&objNewSubscription));
     EXPECT_CALL(objNewSubscription, Subscribe).WillOnce(Return(IMS_SUCCESS));
@@ -634,6 +638,56 @@ TEST_F(ConferenceSubscriptionTest, SubscriptionStartFailedBy423TriggersNewSubscr
     EXPECT_EQ(pConferenceSubscription->GetState(), SubscriptionState::SUBSCRIBING);
 }
 
+TEST_F(ConferenceSubscriptionTest,
+        SubscriptionStartFailedBy423TriggersNewSubscriptionWithExpiresOverflow)
+{
+    SetConferenceSubscription(IMS_FALSE);
+
+    // Sets state to Subscribing.
+    MockIMessage objResponse;
+    ON_CALL(objSubscription, GetNextRequest).WillByDefault(Return(&objResponse));
+    ON_CALL(objResponse, GetMessage).WillByDefault(ReturnNull());
+    ON_CALL(objSubscription, Subscribe).WillByDefault(Return(IMS_SUCCESS));
+    pConferenceSubscription->Subscribe(AString::ConstEmpty());
+    EXPECT_EQ(pConferenceSubscription->GetState(), SubscriptionState::SUBSCRIBING);
+
+    // Tests.
+    MockIMessage objMessage;
+    ON_CALL(objMessage, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_423));
+    ON_CALL(objSubscription, GetPreviousResponse).WillByDefault(Return(&objMessage));
+
+    const IMS_SINT32 nMinExpires = 2000000000;
+    const IMS_SINT32 nExpectedExpires = IMS_INT_MAX;
+    EXPECT_CALL(objMessageUtils,
+            GetHeaderValueInt(&objMessage, ISipHeader::MIN_EXPIRES, AString::ConstNull()))
+            .WillOnce(Return(nMinExpires));
+
+    MockISubscription objNewSubscription;
+    EXPECT_CALL(objSubsHolder, GetISubscription(&objCoreService, _, _, _))
+            .WillOnce(Return(&objNewSubscription));
+    EXPECT_CALL(objNewSubscription, Subscribe).WillOnce(Return(IMS_SUCCESS));
+
+    // Sets Headers
+    MockIMessage objRequest;
+    ON_CALL(objNewSubscription, GetNextRequest).WillByDefault(Return(&objRequest));
+    MockISipMessage objSipRequest;
+    ON_CALL(objRequest, GetMessage).WillByDefault(Return(&objSipRequest));
+    const AString strValue(ConferenceConst::APPLICATION_CONFERENCEINFO);
+    EXPECT_CALL(objSipRequest, AddHeader(ISipHeader::ACCEPT, strValue, _));
+    MockIFeatureCaps objFeatureCaps;
+    EXPECT_CALL(objCoreService, GetFeatureCaps).WillOnce(Return(&objFeatureCaps));
+    EXPECT_CALL(objFeatureCaps,
+            AddFeature(AString("+g.3gpp.mid-call"), AString::ConstEmpty(), SipMethod::SUBSCRIBE,
+                    ISipMessage::TYPE_REQUEST));
+    AString strExpires;
+    strExpires.SetNumber(nExpectedExpires);
+    EXPECT_CALL(
+            objSipRequest, SetHeader(ISipHeader::EXPIRES_SEC, strExpires, AString::ConstNull()));
+
+    pConferenceSubscription->SubscriptionStartFailed(&objSubscription);
+    EXPECT_EQ(pConferenceSubscription->GetState(), SubscriptionState::SUBSCRIBING);
+}
+
 TEST_F(ConferenceSubscriptionTest, SubscriptionTerminatedNotifiesTerminated)
 {
     SetConferenceSubscription(IMS_TRUE);
@@ -642,6 +696,13 @@ TEST_F(ConferenceSubscriptionTest, SubscriptionTerminatedNotifiesTerminated)
 
     pConferenceSubscription->SubscriptionTerminated(&objSubscription);
     EXPECT_EQ(pConferenceSubscription->GetState(), SubscriptionState::IDLE);
+}
+
+TEST_F(ConferenceSubscriptionTest, SubscriptionForkedNotifyDestroysForkedSubscription)
+{
+    SetConferenceSubscription(IMS_TRUE);
+    EXPECT_CALL(objSubscription, Destroy()).Times(1);
+    pConferenceSubscription->SubscriptionForkedNotify(&objSubscription, &objSubscription);
 }
 
 }  // namespace android

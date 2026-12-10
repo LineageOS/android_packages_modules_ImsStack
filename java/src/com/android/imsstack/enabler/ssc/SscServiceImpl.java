@@ -27,9 +27,13 @@ import android.telephony.ims.ImsCallForwardInfo;
 import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.ImsSsInfo;
 import android.text.TextUtils;
+import android.util.SparseIntArray;
+
+import androidx.annotation.VisibleForTesting;
 
 import com.android.imsstack.base.ImsPrivateProperties;
 import com.android.imsstack.core.agents.AgentFactory;
+import com.android.imsstack.core.agents.ConfigInterface;
 import com.android.imsstack.core.agents.PhoneStateInterface;
 import com.android.imsstack.core.agents.dcmif.EApnType;
 import com.android.imsstack.enabler.ssc.data.CbServiceData;
@@ -55,11 +59,11 @@ import com.android.imsstack.imsservice.mmtel.ut.base.IUtListener;
 import com.android.imsstack.imsservice.mmtel.ut.base.IUtServiceStateListener;
 import com.android.imsstack.util.ImsLog;
 import com.android.imsstack.util.MessageExecutor;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -76,12 +80,15 @@ public class SscServiceImpl implements IUtInterface {
 
     // Call Waiting and Call Forwarding services are not supported as TB within IMS.
     private static final List<Integer> TERMINAL_BASED_SERVICE_LIST = List.of(
+            SscConfig.SERVICE_TYPE_CBA,
             SscConfig.SERVICE_TYPE_BAOC,
             SscConfig.SERVICE_TYPE_BOIC,
             SscConfig.SERVICE_TYPE_BOIC_EXHC,
             SscConfig.SERVICE_TYPE_BAIC,
             SscConfig.SERVICE_TYPE_BIC_ROAM,
             SscConfig.SERVICE_TYPE_ACR,
+            SscConfig.SERVICE_TYPE_OBS,
+            SscConfig.SERVICE_TYPE_IBS,
             SscConfig.SERVICE_TYPE_OIP,
             SscConfig.SERVICE_TYPE_OIR,
             SscConfig.SERVICE_TYPE_TIP,
@@ -93,8 +100,15 @@ public class SscServiceImpl implements IUtInterface {
             SscServiceClassUtil.SERVICE_CLASS_VIDEO
     );
 
+    private static final Map<Integer, List<Integer>> CB_GROUP_MAPPINGS = Map.of(
+            SscConstant.CONDITION_CBA, SscConstant.CB_CONDITIONS_ALL,
+            SscConstant.CONDITION_OBS, SscConstant.CB_CONDITIONS_OCB,
+            SscConstant.CONDITION_IBS, SscConstant.CB_CONDITIONS_ICB
+    );
+
     private final int mSlotId;
     private final ConcurrentLinkedDeque<SscRequestData> mSscRequestQueue;
+    private final SscCarrierConfigListener mCarrierConfigListener;
 
     private Context mContext = null;
     private IUtListener mUtListener = null;
@@ -106,6 +120,7 @@ public class SscServiceImpl implements IUtInterface {
     private HandlerThread mSscServiceThread = null;
     private SscRequestHandler mSscRequestHandler = null;
     private SscCallbackHandler mSscCallbackHandler = null;
+    private boolean mStarted = false;
 
     @VisibleForTesting
     final Set<TerminalBasedSupplementaryServiceConfigurationChangeListener>
@@ -114,6 +129,7 @@ public class SscServiceImpl implements IUtInterface {
     public SscServiceImpl(int slotId) {
         mSlotId = slotId;
         mSscRequestQueue = new ConcurrentLinkedDeque<SscRequestData>();
+        mCarrierConfigListener = new SscCarrierConfigListener();
         setSscPreferenceHelper(new SscPreferenceHelper(mSlotId));
         setSscTransactionFactory(new SscTransactionFactory());
     }
@@ -137,7 +153,11 @@ public class SscServiceImpl implements IUtInterface {
     }
 
     @Override
-    public void start(Context context) {
+    public synchronized void start(Context context) {
+        if (mStarted) {
+            ImsLog.d(mSlotId, "Already started, ignoring start request.");
+            return;
+        }
         ImsLog.d(mSlotId, "");
 
         mContext = context;
@@ -151,12 +171,18 @@ public class SscServiceImpl implements IUtInterface {
 
         initConnections();
 
+        ConfigInterface config = getConfigInterface();
+        if (config != null) {
+            config.addListener(mCarrierConfigListener);
+        }
+
         mSscServiceThread = new HandlerThread("SscServiceImplThread");
         mSscServiceThread.start();
 
         mSscRequestHandler = new SscRequestHandler(mSscServiceThread.getLooper());
         mSscCallbackHandler = new SscCallbackHandler(mSscServiceThread.getLooper());
         SscServiceStateAgent.getInstance().init(mSlotId, mSscServiceThread.getLooper());
+        mStarted = true;
     }
 
     @Override
@@ -177,8 +203,17 @@ public class SscServiceImpl implements IUtInterface {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
+        if (!mStarted) {
+            ImsLog.d(mSlotId, "Already closed, ignoring close request.");
+            return;
+        }
         ImsLog.d(mSlotId, "");
+
+        ConfigInterface config = getConfigInterface();
+        if (config != null) {
+            config.removeListener(mCarrierConfigListener);
+        }
 
         clearConnections();
         SscConfig.clear(mSlotId);
@@ -196,6 +231,11 @@ public class SscServiceImpl implements IUtInterface {
         }
 
         mSscRequestQueue.clear();
+        mStarted = false;
+    }
+
+    private ConfigInterface getConfigInterface() {
+        return AgentFactory.getInstance().getAgent(ConfigInterface.class, mSlotId);
     }
 
     private void initConnections() {
@@ -271,11 +311,16 @@ public class SscServiceImpl implements IUtInterface {
     public void queryCallBarringForServiceClass(int tId, int condition, int serviceClass) {
         final ESsType ssType;
 
-        if (condition == SscConstant.CONDITION_BAOC || condition == SscConstant.CONDITION_BOIC
-                || condition == SscConstant.CONDITION_BOIC_EXHC) {
+        if (condition == SscConstant.CONDITION_CBA) {
+            ssType = ESsType.CB;
+        } else if (condition == SscConstant.CONDITION_BAOC
+                || condition == SscConstant.CONDITION_BOIC
+                || condition == SscConstant.CONDITION_BOIC_EXHC
+                || condition == SscConstant.CONDITION_OBS) {
             ssType = ESsType.OCB;
         } else {
-            // SscConstant.CONDITION_BAIC, SscConstant.CONDITION_BIC_WR, SscConstant.CONDITION_ACR
+            // SscConstant.CONDITION_BAIC, SscConstant.CONDITION_BIC_WR,
+            // SscConstant.CONDITION_ACR, SscConstant.CONDITION_IBS
             ssType = ESsType.ICB;
         }
 
@@ -489,11 +534,16 @@ public class SscServiceImpl implements IUtInterface {
             String[] barringList, int serviceClass, String password) {
         final ESsType ssType;
 
-        if (condition == SscConstant.CONDITION_BAOC || condition == SscConstant.CONDITION_BOIC
-                || condition == SscConstant.CONDITION_BOIC_EXHC) {
+        if (condition == SscConstant.CONDITION_CBA) {
+            ssType = ESsType.CB;
+        } else if (condition == SscConstant.CONDITION_BAOC
+                || condition == SscConstant.CONDITION_BOIC
+                || condition == SscConstant.CONDITION_BOIC_EXHC
+                || condition == SscConstant.CONDITION_OBS) {
             ssType = ESsType.OCB;
         } else {
-            // SscConstant.CONDITION_BAIC, SscConstant.CONDITION_BIC_WR, SscConstant.CONDITION_ACR
+            // SscConstant.CONDITION_BAIC, SscConstant.CONDITION_BIC_WR,
+            // SscConstant.CONDITION_ACR, SscConstant.CONDITION_IBS
             ssType = ESsType.ICB;
         }
 
@@ -525,9 +575,22 @@ public class SscServiceImpl implements IUtInterface {
                     SscConstant.EVENT_SSC_QUERY_DOCUMENT, tId, 0));
         }
 
-        requestData.offerSscData(new CbServiceUpdateData(mSlotId, ssType,
-                SscConstant.EVENT_SSC_UPDATE_CB,  tId, action, condition, barringList,
-                serviceClass, password));
+        List<Integer> targetConditions = CB_GROUP_MAPPINGS.get(condition);
+        if (targetConditions != null) {
+            for (int cond : targetConditions) {
+                ESsType condSsType = SscConstant.CB_CONDITIONS_OCB.contains(cond)
+                        ? ESsType.OCB : ESsType.ICB;
+                if (isServerBasedService(condSsType, cond)) {
+                    requestData.offerSscData(new CbServiceUpdateData(mSlotId, condSsType,
+                            SscConstant.EVENT_SSC_UPDATE_CB, tId, action, cond, barringList,
+                            serviceClass, password));
+                }
+            }
+        } else {
+            requestData.offerSscData(new CbServiceUpdateData(mSlotId, ssType,
+                    SscConstant.EVENT_SSC_UPDATE_CB,  tId, action, condition, barringList,
+                    serviceClass, password));
+        }
 
         addRequestToQueue(requestData);
     }
@@ -574,12 +637,6 @@ public class SscServiceImpl implements IUtInterface {
                 ImsLog.e(mSlotId, "Invalid timer : " + timeSeconds);
                 handleInvalidRequest(tId, REQUEST_TYPE_UPDATE);
                 return;
-            }
-
-            if (SscConfig.getCfnrTimerUpdateMethod(mSlotId)
-                    == SscConfig.CFNR_TIMER_UPDATE_METHOD_NOT_SUPPORT) {
-                ImsLog.d(mSlotId, "CFNR Timer is not supported");
-                timeSeconds = 0;
             }
         }
 
@@ -917,19 +974,15 @@ public class SscServiceImpl implements IUtInterface {
             return;
         }
 
-        int mediaType = (data.getServiceClass() == SscServiceClassUtil.SERVICE_CLASS_VIDEO)
-                ? SscXmlFormat.MEDIA_TYPE_VIDEO : SscXmlFormat.MEDIA_TYPE_AUDIO;
-        String ruleId = SscXmlFormat.getRuleId(data.getSlotId(), mediaType,
-                data.getSsType().getSsName(), data.getCondition());
-        if (ruleId != null) {
+        if (SscXmlGov.getInstance(sscData.getSlotId()).hasRule(data)) {
             return;
         }
 
         if (sscData.getEventNumber() == SscConstant.EVENT_SSC_UPDATE_CB) {
-            ImsLog.w(mSlotId, "Need to insert new rule ID for CB");
+            ImsLog.d(mSlotId, "Need to insert new rule ID for CB");
             sscData.setEventNumber(SscConstant.EVENT_SSC_INSERT_CB);
         } else if (sscData.getEventNumber() == SscConstant.EVENT_SSC_UPDATE_CF) {
-            ImsLog.w(mSlotId, "Need to insert new rule ID for CF");
+            ImsLog.d(mSlotId, "Need to insert new rule ID for CF");
             sscData.setEventNumber(SscConstant.EVENT_SSC_INSERT_CF);
         }
     }
@@ -939,13 +992,30 @@ public class SscServiceImpl implements IUtInterface {
             return;
         }
 
-        int status = mSscPreferenceHelper.queryCb(condition, serviceClass);
-        if (status == SscConstant.STATUS_NOT_REGISTERED) {
-            status = SscConstant.STATUS_DISABLE;
+        ImsSsInfo[] cbInfo;
+        List<Integer> targetConditions = CB_GROUP_MAPPINGS.get(condition);
+        if (targetConditions != null) {
+            SparseIntArray states = new SparseIntArray();
+            for (int cond : targetConditions) {
+                final ESsType ssType = SscConstant.CB_CONDITIONS_OCB.contains(cond)
+                        ? ESsType.OCB : ESsType.ICB;
+                if (isTerminalBasedService(ssType, cond)) {
+                    int status = mSscPreferenceHelper.queryCb(cond, serviceClass);
+                    if (status == SscConstant.STATUS_NOT_REGISTERED) {
+                        status = SscConstant.STATUS_DISABLE;
+                    }
+                    states.put(cond, status);
+                }
+            }
+            cbInfo = createCombinedCallBarringInfo(states, targetConditions);
+        } else {
+            int status = mSscPreferenceHelper.queryCb(condition, serviceClass);
+            if (status == SscConstant.STATUS_NOT_REGISTERED) {
+                status = SscConstant.STATUS_DISABLE;
+            }
+            cbInfo = new ImsSsInfo[1];
+            cbInfo[0] = new ImsSsInfo.Builder(status).build();
         }
-
-        ImsSsInfo[] cbInfo = new ImsSsInfo[1];
-        cbInfo[0] = new ImsSsInfo.Builder(status).build();
 
         postAndRunTask(() -> mUtListener.utConfigurationCallBarringQueried(tId, cbInfo));
     }
@@ -1043,12 +1113,28 @@ public class SscServiceImpl implements IUtInterface {
                 || action == SscConstant.ACTION_REGISTRATION)
                 ? SscConstant.STATUS_ENABLE : SscConstant.STATUS_DISABLE;
 
-        boolean result = mSscPreferenceHelper.updateCb(condition, serviceClass, status);
+        boolean result = true;
+        List<SupplementaryServiceConfiguration> cbInfoList = new ArrayList<>();
+
+        List<Integer> targetConditions = CB_GROUP_MAPPINGS.get(condition);
+        if (targetConditions != null) {
+            for (int cond : targetConditions) {
+                final ESsType ssType = SscConstant.CB_CONDITIONS_OCB.contains(cond)
+                        ? ESsType.OCB : ESsType.ICB;
+                if (isTerminalBasedService(ssType, cond)) {
+                    result &= mSscPreferenceHelper.updateCb(cond, serviceClass, status);
+                    cbInfoList.add(new CbData(cond, serviceClass, status));
+                }
+            }
+        } else {
+            result = mSscPreferenceHelper.updateCb(condition, serviceClass, status);
+            cbInfoList.add(new CbData(condition, serviceClass, status));
+        }
+
         if (result) {
             postAndRunTask(() -> {
                 mUtListener.utConfigurationUpdated(tId);
-                notifyTbSscChanged(
-                        Collections.singletonList(new CbData(condition, serviceClass, status)));
+                notifyTbSscChanged(cbInfoList);
             });
         } else {
             ImsLog.w(mSlotId, "ImsReasonInfo.CODE_LOCAL_INTERNAL_ERROR");
@@ -1198,6 +1284,31 @@ public class SscServiceImpl implements IUtInterface {
                 || (regState == android.telephony.NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
     }
 
+    private ImsSsInfo[] createCombinedCallBarringInfo(
+            SparseIntArray states, List<Integer> targetConditions) {
+        ImsSsInfo[] cbInfo = new ImsSsInfo[1];
+        int combinedState = SscConstant.STATUS_ENABLE;
+        for (int condition : targetConditions) {
+            int state = states.get(condition, SscConstant.STATUS_DISABLE);
+            combinedState &= state;
+        }
+        cbInfo[0] = new ImsSsInfo.Builder(combinedState).build();
+        return cbInfo;
+    }
+
+    private final class SscCarrierConfigListener implements ConfigInterface.Listener {
+
+        @Override
+        public void onCarrierConfigChanged(int slotId, int subId) {
+            ImsLog.d(mSlotId, "slotId : " + slotId + ", subId : " + subId);
+
+            SscConfig.init(mSlotId);
+            initConnections();
+
+            SscServiceStateAgent.getInstance().onCarrierConfigChanged(mSlotId);
+        }
+    }
+
     private final class SscRequestHandler extends Handler {
         private SscRequestHandler(Looper looper) {
             super(looper);
@@ -1258,9 +1369,15 @@ public class SscServiceImpl implements IUtInterface {
 
             int resultState = rr.getResultState();
             if (resultState == SscConstant.REQUEST_FAILURE) {
-                if (rr.getCode() == SscConstant.HTTP_PRECONDITION_FAILURE) {
+                int responseCode = rr.getCode();
+                if (responseCode == SscConstant.HTTP_PRECONDITION_FAILURE) {
                     if (handlePreconditionFailure(requestData)) {
                         ImsLog.d(mSlotId, "handlePreconditionFailure");
+                        return;
+                    }
+                } else if (SscConfig.shouldRetryToAlternateServer(mSlotId, responseCode)) {
+                    if (handleRetryToAlternateServer(requestData)) {
+                        ImsLog.d(mSlotId, "handleRetryToAlternateServer");
                         return;
                     }
                 }
@@ -1268,6 +1385,12 @@ public class SscServiceImpl implements IUtInterface {
                 if (handleRetryWhenFailure(requestData)) {
                     ImsLog.d(mSlotId, "Need to retry. retryCount = " + requestData.getRetryCount());
                     return;
+                }
+
+                if (responseCode == ISscHttpConnection.HTTP_REQUEST_FAILED_BY_DNS) {
+                    SscServiceStateAgent.getInstance().setDnsQueryFailed(mSlotId, true);
+                } else if (responseCode == ISscHttpConnection.HTTP_REQUEST_FAILED_BY_TIMEOUT) {
+                    SscServiceStateAgent.getInstance().setSocketConnectionExpired(mSlotId, true);
                 }
             }
 
@@ -1306,6 +1429,7 @@ public class SscServiceImpl implements IUtInterface {
                 mSscTransaction = null;
             }
 
+            SscDnsQueryHelper.getInstance(mSlotId).clear();
             mSscRequestQueue.pollFirst();
             processQueueData();
         }
@@ -1323,6 +1447,20 @@ public class SscServiceImpl implements IUtInterface {
                     SscConstant.EVENT_SSC_QUERY_DOCUMENT, requestData.getTransactionId(), 0));
             processQueueData();
             return true;
+        }
+
+        private boolean handleRetryToAlternateServer(SscRequestData requestData) {
+            if (requestData.isTriedToAlternateXcapServer()) {
+                return false;
+            }
+
+            if (SscDnsQueryHelper.getInstance(mSlotId).moveToNextAddress()) {
+                requestData.setTriedToAlternateXcapServer(true);
+                processQueueData();
+                return true;
+            }
+
+            return false;
         }
 
         private boolean handleRetryWhenFailure(SscRequestData requestData) {
@@ -1452,13 +1590,14 @@ public class SscServiceImpl implements IUtInterface {
             }
 
             switch (data.getSsType()) {
+                case CB:
                 case OCB:
                 case ICB:
                     final ImsSsInfo[] cbInfo = createCallBarringInfo(data);
                     if (cbInfo == null) {
                         ImsReasonInfo ri = new ImsReasonInfo(
-                            ImsReasonInfo.CODE_UT_OPERATION_NOT_ALLOWED,
-                            ImsReasonInfo.CODE_UNSPECIFIED, null);
+                                ImsReasonInfo.CODE_UT_OPERATION_NOT_ALLOWED,
+                                ImsReasonInfo.CODE_UNSPECIFIED, null);
                         mUtListener.utConfigurationQueryFailed(id, ri);
                     } else {
                         mUtListener.utConfigurationCallBarringQueried(id, cbInfo);
@@ -1503,7 +1642,8 @@ public class SscServiceImpl implements IUtInterface {
                 return null;
             }
 
-            if (data.getSsType() != ESsType.OCB && data.getSsType() != ESsType.ICB) {
+            if (data.getSsType() != ESsType.OCB && data.getSsType() != ESsType.ICB
+                        && data.getSsType() != ESsType.CB) {
                 ImsLog.e(mSlotId, "Invalid SsType");
                 return null;
             }
@@ -1518,6 +1658,20 @@ public class SscServiceImpl implements IUtInterface {
 
                 // No RuleSet case : status_disable
                 cbInfo[0] = new ImsSsInfo.Builder(SscConstant.STATUS_DISABLE).build();
+                return cbInfo;
+            }
+
+            List<Integer> targetConditions = CB_GROUP_MAPPINGS.get(data.getCondition());
+            if (targetConditions != null) {
+                SparseIntArray states = new SparseIntArray();
+                for (SscRuleData ruleData : cbData.getRuleSet()) {
+                    int condition = ruleData.getSsCondition();
+                    if (targetConditions.contains(condition)) {
+                        states.put(condition, ruleData.getState());
+                    }
+                }
+                ImsSsInfo[] cbInfo = createCombinedCallBarringInfo(states, targetConditions);
+                ImsLog.d(mSlotId, "CB index 0: " + cbInfo[0].toString());
                 return cbInfo;
             }
 

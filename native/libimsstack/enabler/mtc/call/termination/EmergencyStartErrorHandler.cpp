@@ -55,6 +55,8 @@ const std::unordered_map<IMS_SINT32, EmergencyStartErrorHandler::ActionFunc>
             &EmergencyStartErrorHandler::HandleSilentReinviteToAlternatePcscfOnce},
     {ConfigEmergency::START_ERROR_ACTION_SILENT_REINVITE_TO_ALTERNATE_PCSCF,
             &EmergencyStartErrorHandler::HandleSilentReinviteToAlternatePcscf},
+    {ConfigEmergency::START_ERROR_ACTION_SILENT_REINVITE,
+            &EmergencyStartErrorHandler::HandleSilentReinvite},
 };
 // clang-format on
 
@@ -73,17 +75,6 @@ PUBLIC GLOBAL std::optional<CallReasonInfo>
 EmergencyStartErrorHandler::MaybeGetOverriddenCallReasonInfo(
         IN const MtcConfigurationProxy& objProxy, IN const CallReasonInfo& objReason)
 {
-    if (objReason.nCode == CODE_TIMEOUT_1XX_WAITING || objReason.nCode == CODE_TIMEOUT_NO_ANSWER)
-    {
-        ImsVector<IMS_SINT32> objActions = MtcConfigurationResolver::LookupActionForStatusCode(
-                objProxy, ConfigEmergency::KEY_REJECT_CODE_AND_ACTION_SET_STRING_ARRAY,
-                SipStatusCode::SC_INVALID);
-        if (objActions.Contains(ConfigEmergency::START_ERROR_ACTION_TERMINATE))
-        {
-            return CallReasonInfo(GetDefaultReasonCode(objProxy, SipStatusCode::SC_INVALID));
-        }
-    }
-
     if (objReason.nCode == CODE_USER_TERMINATED || objReason.nCode == CODE_EMERGENCY_TEMP_FAILURE ||
             objReason.nCode == CODE_EMERGENCY_PERM_FAILURE)
     {
@@ -94,6 +85,14 @@ EmergencyStartErrorHandler::MaybeGetOverriddenCallReasonInfo(
             objReason.nExtraCode == EXTRA_CODE_CALL_RETRY_EMERGENCY)
     {
         return std::nullopt;
+    }
+
+    IMS_SINT32 nOverriddenReasonCode =
+            MtcConfigurationResolver::LookupReasonCodeOverrideForEmergency(
+                    objProxy, objReason.nCode);
+    if (nOverriddenReasonCode != CODE_NONE)
+    {
+        return CallReasonInfo(nOverriddenReasonCode);
     }
 
     return CallReasonInfo(CODE_LOCAL_CALL_CS_RETRY_REQUIRED, EXTRA_CODE_CALL_RETRY_EMERGENCY);
@@ -287,6 +286,15 @@ CallReasonInfo EmergencyStartErrorHandler::HandleSilentReinviteToAlternatePcscf(
 {
     IMS_TRACE_D("HandleSilentReinviteToAlternatePcscf", 0, 0, 0);
     return HandleSilentReinviteToAlternatePcscfInternal(EXTRA_CODE_REDIAL_WITH_NEXT_PCSCF);
+}
+
+PRIVATE
+CallReasonInfo EmergencyStartErrorHandler::HandleSilentReinvite(
+        IN [[maybe_unused]] const IMessage* piMessage) const
+{
+    IMS_TRACE_D("HandleSilentReinvite", 0, 0, 0);
+    // Redial on the same P-CSCF with retry limit
+    return CallReasonInfo(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_EMERGENCY_BY_ERROR_RESPONSE);
 }
 
 PRIVATE

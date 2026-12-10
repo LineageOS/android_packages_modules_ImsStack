@@ -557,6 +557,9 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
                     IMS_FALSE))
             .WillOnce(Return(IMS_FALSE));
     EXPECT_CALL(objCarrierConfig,
+            GetBoolean(CarrierConfig::Ims::KEY_DEREG_REQUIRED_WHEN_TTY_ENABLED_BOOL, IMS_FALSE))
+            .WillOnce(Return(IMS_FALSE));
+    EXPECT_CALL(objCarrierConfig,
             GetBoolean(
                     CarrierConfig::Ims::KEY_DESTROY_UNSECURE_TCP_SOCKET_ON_ACCOMPLISHING_REG_BOOL,
                     IMS_FALSE))
@@ -595,6 +598,10 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
                     IMS_FALSE))
             .WillOnce(Return(IMS_FALSE));
     EXPECT_CALL(objCarrierConfig,
+            GetBoolean(CarrierConfig::Ims::KEY_IGNORE_RETRY_TIMER_ON_IPCAN_CHANGE_BOOL,
+                    IMS_FALSE))
+            .WillOnce(Return(IMS_TRUE));
+    EXPECT_CALL(objCarrierConfig,
             GetBoolean(CarrierConfig::ImsVoice::KEY_IGNORE_VOPS_FOR_VOLTE_ENABLE_BOOL, IMS_FALSE))
             .WillOnce(Return(IMS_TRUE));
     EXPECT_CALL(objCarrierConfig,
@@ -616,6 +623,13 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
             GetBoolean(CarrierConfig::Ims::
                                KEY_KEEP_EXISTING_PCSCF_ON_PCSCF_CHANGE_DURING_THE_CALL_BOOL,
                     IMS_FALSE))
+            .WillOnce(Return(IMS_FALSE));
+    EXPECT_CALL(objCarrierConfig,
+            GetBoolean(CarrierConfig::Ims::KEY_KEEP_PDN_UP_ON_NETWORK_INITIATED_DEREGISTRATION_BOOL,
+                    IMS_FALSE))
+            .WillOnce(Return(IMS_FALSE));
+    EXPECT_CALL(objCarrierConfig,
+            GetBoolean(CarrierConfig::Ims::KEY_REMOVE_NETWORK_REQUEST_ON_VOLTE_OFF_BOOL, IMS_FALSE))
             .WillOnce(Return(IMS_FALSE));
     EXPECT_CALL(objCarrierConfig,
             GetBoolean(
@@ -715,11 +729,27 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
                     IMS_FALSE))
             .WillOnce(Return(IMS_FALSE));
     EXPECT_CALL(objCarrierConfig,
+            GetBoolean(
+                    CarrierConfig::Ims::KEY_SUPPORT_PCSCF_ADDRESS_ON_REGISTRATION_BOOL, IMS_FALSE))
+            .WillOnce(Return(IMS_TRUE));
+    EXPECT_CALL(objCarrierConfig,
+            GetBoolean(CarrierConfig::Ims::KEY_SUPPORT_SIP_SECURITY_AGREEMENT_REQUIRED_BOOL,
+                    IMS_FALSE))
+            .WillOnce(Return(IMS_FALSE));
+    EXPECT_CALL(objCarrierConfig,
+            GetBoolean(
+                    CarrierConfig::Ims::KEY_SUPPORT_SMS_BASED_ON_NETWORK_FOR_REG_BOOL, IMS_FALSE))
+            .WillOnce(Return(IMS_FALSE));
+    EXPECT_CALL(objCarrierConfig,
             GetBoolean(CarrierConfig::Ims::KEY_SUPPORT_VERSTAT_BASED_ON_NETWORK_FOR_REG_BOOL,
                     IMS_FALSE))
             .WillOnce(Return(IMS_FALSE));
     EXPECT_CALL(objCarrierConfig,
             GetBoolean(CarrierConfig::Ims::KEY_SUPPORT_VERSTAT_FOR_REG_BOOL, IMS_FALSE))
+            .WillOnce(Return(IMS_FALSE));
+    EXPECT_CALL(objCarrierConfig,
+            GetBoolean(CarrierConfig::Ims::KEY_UPDATE_HOME_DOMAIN_NAME_FROM_P_ASSOCIATED_URI_BOOL,
+                    IMS_FALSE))
             .WillOnce(Return(IMS_FALSE));
     EXPECT_CALL(objCarrierConfig,
             GetBoolean(CarrierConfig::ImsEmergency::KEY_SUPPORT_VIDEO_FOR_EREG_BOOL, IMS_FALSE))
@@ -782,6 +812,9 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
             GetInt(CarrierConfig::ImsEmergency::KEY_EREG_RETRY_TIMER_MILLIS_INT, -1))
             .WillOnce(Return(3000));
     EXPECT_CALL(objCarrierConfig,
+            GetInt(CarrierConfig::ImsEmergency::KEY_EREG_RETRY_WITH_IP_VER_FALLBACK_POLICY_INT, -1))
+            .WillOnce(Return(CarrierConfig::ImsEmergency::IPV_FB_ROAM));
+    EXPECT_CALL(objCarrierConfig,
             GetInt(CarrierConfig::Ims::KEY_GEOLOCATION_PIDF_FORMING_POLICY_INT, -1))
             .WillOnce(Return(1));
     EXPECT_CALL(objCarrierConfig,
@@ -790,6 +823,9 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
     EXPECT_CALL(objCarrierConfig,
             GetInt(CarrierConfig::Ims::KEY_IMS_ESTABLISHMENT_TIME_FOR_NR_SEC_INT, -1))
             .WillOnce(Return(180));
+    EXPECT_CALL(objCarrierConfig,
+            GetInt(CarrierConfig::Ims::KEY_IMS_ESTABLISHMENT_TIME_FOR_WLAN_SEC_INT, -1))
+            .WillOnce(Return(120));
     EXPECT_CALL(objCarrierConfig, GetInt(CarrierConfig::Ims::KEY_IMS_PREFERRED_IPTYPE_INT, -1))
             .WillOnce(Return(1));
     EXPECT_CALL(objCarrierConfig, GetInt(CarrierConfig::Ims::KEY_IMS_SIGNALLING_DSCP_INT, -1))
@@ -806,6 +842,9 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
             .WillOnce(Return(0));
     EXPECT_CALL(objCarrierConfig, GetInt(CarrierConfig::Ims::KEY_REG_DEFAULT_WAIT_TIME_INT, -1))
             .WillOnce(Return(0));
+    EXPECT_CALL(objCarrierConfig,
+            GetInt(CarrierConfig::Ims::KEY_REG_GEOLOCATION_ROUTING_HEADER_MODE_INT, -1))
+            .WillOnce(Return(CarrierConfig::Ims::REG_GEOLOCATION_HEADER_MODE_NOT_PRESENT));
     EXPECT_CALL(objCarrierConfig, GetInt(CarrierConfig::Ims::KEY_REG_OUT_OF_SERVICE_POLICY_INT, -1))
             .WillOnce(Return(CarrierConfig::Ims::REG_OOS_POLICY_DEFAULT));
     EXPECT_CALL(objCarrierConfig, GetInt(CarrierConfig::Ims::KEY_REG_PCSCF_UPDATE_POLICY_INT, -1))
@@ -876,13 +915,32 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
                     CarrierConfig::Ims::KEY_KEEP_REG_WITH_MMTEL_FEATURE_TAG_POLICY_INT_ARRAY, _))
             .WillOnce(Return(objKeepRegWithMmtelFeatureTagPolicy));
 
+    ImsVector<IMS_SINT32> objKeepRegWithSmsFeatureTagPolicy;
+    objKeepRegWithSmsFeatureTagPolicy.Clear();
+    objKeepRegWithSmsFeatureTagPolicy.Add(CarrierConfig::Ims::UNAVAILABLE_FEATURE_POLICY_3G);
+    EXPECT_CALL(objCarrierConfig,
+            GetIntArray(CarrierConfig::Ims::KEY_KEEP_REG_WITH_SMS_FEATURE_TAG_POLICY_INT_ARRAY, _))
+            .WillOnce(Return(objKeepRegWithSmsFeatureTagPolicy));
+
+    ImsVector<IMS_SINT32> objLingerSupportedRats;
+    objLingerSupportedRats.Clear();
+    objLingerSupportedRats.Add(CarrierConfig::Ims::ACCESS_NETWORK_TYPE_EUTRAN);
+    EXPECT_CALL(objCarrierConfig,
+            GetIntArray(CarrierConfig::Ims::KEY_LINGER_SUPPORTED_RATS_INT_ARRAY, _))
+            .WillOnce(Return(objLingerSupportedRats));
+
     ImsVector<IMS_SINT32> objRegErrCodeForPcscfDiscovery;
     objRegErrCodeForPcscfDiscovery.Clear();
     objRegErrCodeForPcscfDiscovery.Add(408);
     EXPECT_CALL(objCarrierConfig,
             GetIntArray(CarrierConfig::Ims::KEY_REG_ERR_CODE_FOR_PCSCF_DISCOVERY_INT_ARRAY, _))
             .WillOnce(Return(objRegErrCodeForPcscfDiscovery));
-
+    ImsVector<IMS_SINT32> objRegInitialOnPcscfUpdateRat;
+    objRegInitialOnPcscfUpdateRat.Clear();
+    objRegInitialOnPcscfUpdateRat.Add(CarrierConfig::Ims::ACCESS_NETWORK_TYPE_NGRAN);
+    EXPECT_CALL(objCarrierConfig,
+            GetIntArray(CarrierConfig::Ims::KEY_REG_INITIAL_ON_PCSCF_UPDATE_RAT_INT_ARRAY, _))
+            .WillOnce(Return(objRegInitialOnPcscfUpdateRat));
     ImsVector<IMS_SINT32> objRegPermanentErrMaxCnt;
     objRegPermanentErrMaxCnt.Clear();
     objRegPermanentErrMaxCnt.Add(2);
@@ -921,6 +979,14 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
                                 KEY_REREG_ERR_CODE_FOR_INIT_REG_WITH_AVAILABLE_PCSCF_INT_ARRAY,
                     _))
             .WillOnce(Return(objReregErrCodeForInitRegWithAvailablePcscf));
+
+    ImsVector<IMS_SINT32> objReregOnPlmnChangeRat;
+    objReregOnPlmnChangeRat.Clear();
+    objReregOnPlmnChangeRat.Add(CarrierConfig::Ims::ACCESS_NETWORK_TYPE_NGRAN);
+    objReregOnPlmnChangeRat.Add(CarrierConfig::Ims::ACCESS_NETWORK_TYPE_EUTRAN);
+    EXPECT_CALL(objCarrierConfig,
+            GetIntArray(CarrierConfig::Ims::KEY_REREG_ON_PLMN_CHANGE_RAT_INT_ARRAY, _))
+            .WillOnce(Return(objReregOnPlmnChangeRat));
 
     ImsVector<IMS_SINT32> objReregErrCodeForImsPdnReactivation;
     objReregErrCodeForImsPdnReactivation.Clear();
@@ -1003,6 +1069,14 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
             GetIntArray(CarrierConfig::ImsWfc::KEY_VOWIFI_SUB_ERR_CODE_FOR_INIT_REG_INT_ARRAY, _))
             .WillOnce(Return(objVowifiSubErrorCodeForInitReg));
 
+    ImsVector<AString> objCountriesSimlessEmergencyRttSupported;
+    objCountriesSimlessEmergencyRttSupported.Add("us");
+    EXPECT_CALL(objCarrierConfig,
+            GetStringArray(CarrierConfig::ImsEmergency::
+                                   KEY_COUNTRIES_SIMLESS_EMERGENCY_RTT_SUPPORTED_STRING_ARRAY,
+                    _))
+            .WillOnce(Return(objCountriesSimlessEmergencyRttSupported));
+
     ImsVector<AString> objPlmnsReleaseEPdnUponECallEndInFakeMode;
     objPlmnsReleaseEPdnUponECallEndInFakeMode.Add("310410");
     EXPECT_CALL(objCarrierConfig,
@@ -1033,6 +1107,7 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
     EXPECT_TRUE(m_pAosNConfiguration->IsBlockPcscfOnRegFailure());
     EXPECT_TRUE(m_pAosNConfiguration->IsBlockRegOnCsCall());
     EXPECT_FALSE(m_pAosNConfiguration->IsCallEndAndPdnReactivationByRegTerminated());
+    EXPECT_FALSE(m_pAosNConfiguration->IsDeregRequiredWhenTtyEnabled());
     EXPECT_FALSE(m_pAosNConfiguration->IsUnsecureTcpSocketOnAccomplishingRegDestroyed());
     EXPECT_FALSE(m_pAosNConfiguration->IsDelayEPdnReleaseWhenECallFailure());
     EXPECT_FALSE(m_pAosNConfiguration->IsEmergencyCallBasedOnPauOfNormalRegistrationSupported());
@@ -1041,6 +1116,7 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
     EXPECT_TRUE(m_pAosNConfiguration->IsERegUsingFirstImpuInIsim());
     EXPECT_TRUE(m_pAosNConfiguration->IsSupportERegWhenEAttachWithValidSim());
     EXPECT_FALSE(m_pAosNConfiguration->IsRegWithIpcanChangedDuringImsCallHeld());
+    EXPECT_TRUE(m_pAosNConfiguration->IsIgnoreRetryTimerOnIpcanChange());
     EXPECT_TRUE(m_pAosNConfiguration->IsVopsIgnoredForVolteEnabled());
     EXPECT_FALSE(m_pAosNConfiguration->IsDeregOn3gNetwork());
     EXPECT_FALSE(m_pAosNConfiguration->IsImsiBasedUriPrioritized());
@@ -1067,9 +1143,13 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
     EXPECT_FALSE(m_pAosNConfiguration->IsPaniHeaderInWfcInitReg());
     EXPECT_FALSE(m_pAosNConfiguration->IsReregRetryWithChangedCountryOnWifi());
     EXPECT_TRUE(m_pAosNConfiguration->IsSipOverIpsecInRoamingEnabled());
+    EXPECT_TRUE(m_pAosNConfiguration->IsPcscfAddressOnRegistrationSupported());
+    EXPECT_FALSE(m_pAosNConfiguration->IsSupportSipSecurityAgreementRequired());
+    EXPECT_FALSE(m_pAosNConfiguration->IsRegSupportSmsBasedOnNetwork());
     EXPECT_TRUE(m_pAosNConfiguration->IsSmsOverImsAvailableWithoutVoiceCapability());
     EXPECT_FALSE(m_pAosNConfiguration->IsVerstatForRegistrationSupported());
     EXPECT_FALSE(m_pAosNConfiguration->IsVerstatSupportedBasedOnNetworkForReg());
+    EXPECT_FALSE(m_pAosNConfiguration->IsUpdateHomeDomainNameFromPAssociatedUri());
     EXPECT_TRUE(m_pAosNConfiguration->IsUpdateOngoingRegRetryTimerOnImsEstTimerExpiry());
     EXPECT_FALSE(m_pAosNConfiguration->IsUseLastAvailablePcscfOnCall());
     EXPECT_FALSE(m_pAosNConfiguration->IsGGsmaRcsTelephonyFeatureTagUsedAsAvailableVoiceCallType());
@@ -1083,6 +1163,8 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
             CarrierConfig::Ims::TEST_MODE_PERMANENT_FAILURE_WITHOUT_IMS_PDN_DEACTIVATION));
     EXPECT_FALSE(m_pAosNConfiguration->ShouldDisableN1ModeOnImsPduEstablishFailure());
     EXPECT_FALSE(m_pAosNConfiguration->ShouldKeepExistingPcscfOnPcscfChangeDuringTheCall());
+    EXPECT_FALSE(m_pAosNConfiguration->ShouldKeepPdnUpOnNetworkInitiatedDeregistration());
+    EXPECT_FALSE(m_pAosNConfiguration->ShouldRemoveNetworkRequestOnVolteOff());
 
     EXPECT_EQ(0, m_pAosNConfiguration->GetAuthFailureRetryMaxCnt());
     EXPECT_EQ(1, m_pAosNConfiguration->GetUserInfoPolicyForNonRegisterMessage());
@@ -1090,15 +1172,20 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
     EXPECT_EQ(1, m_pAosNConfiguration->GetEmergencyPreferredIpType());
     EXPECT_EQ(2, m_pAosNConfiguration->GetEmcRegRetryMaxCnt());
     EXPECT_EQ(3000, m_pAosNConfiguration->GetEmcRegRetryTimerMillis());
+    EXPECT_EQ(CarrierConfig::ImsEmergency::IPV_FB_ROAM,
+            m_pAosNConfiguration->GetERegRetryWithIpVerFallbackPolicy());
     EXPECT_EQ(1, m_pAosNConfiguration->GetGeolocationPidfFormingPolicy());
     EXPECT_EQ(120, m_pAosNConfiguration->GetImsEstablishmentTimeForLte());
     EXPECT_EQ(180, m_pAosNConfiguration->GetImsEstablishmentTimeForNr());
+    EXPECT_EQ(120, m_pAosNConfiguration->GetImsEstablishmentTimeForWlan());
     EXPECT_EQ(1, m_pAosNConfiguration->GetPreferredIpType());
     EXPECT_EQ(46, m_pAosNConfiguration->GetImsSignallingDscp());
     EXPECT_EQ(1500, m_pAosNConfiguration->GetMaxAllowedNetworkMtu());
     EXPECT_EQ(0, m_pAosNConfiguration->GetPdnReconnectDelayOnWfcSetupFailAllPcscfsWithCsRoam());
     EXPECT_EQ(0, m_pAosNConfiguration->GetRegActualWaitTimePolicy());
     EXPECT_EQ(0, m_pAosNConfiguration->GetRegDefaultWaitTime());
+    EXPECT_EQ(CarrierConfig::Ims::REG_GEOLOCATION_HEADER_MODE_NOT_PRESENT,
+            m_pAosNConfiguration->GetRegGeolocationRoutingHeaderMode());
     EXPECT_EQ(CarrierConfig::Ims::REG_OOS_POLICY_DEFAULT,
             m_pAosNConfiguration->GetRegOutOfServicePolicy());
     EXPECT_EQ(CarrierConfig::Ims::SIP_305_CODE_POLICY_DEFAULT,
@@ -1147,8 +1234,20 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
 
     ImsVector<IMS_SINT32> objPolicy = m_pAosNConfiguration->GetKeepRegWithMmtelFeatureTagPolicy();
     EXPECT_EQ(CarrierConfig::Ims::UNAVAILABLE_FEATURE_POLICY_3G, objPolicy.GetAt(0));
+
+    ImsVector<IMS_SINT32> objSmsPolicy = m_pAosNConfiguration->GetKeepRegWithSmsFeatureTagPolicy();
+    EXPECT_EQ(CarrierConfig::Ims::UNAVAILABLE_FEATURE_POLICY_3G, objSmsPolicy.GetAt(0));
+
+    ImsVector<IMS_SINT32> objLingerRats = m_pAosNConfiguration->GetLingerSupportedRats();
+    EXPECT_EQ(CarrierConfig::Ims::ACCESS_NETWORK_TYPE_EUTRAN, objLingerRats.GetAt(0));
     ImsVector<IMS_SINT32> objErrCode = m_pAosNConfiguration->GetRegErrCodeForPcscfDiscovery();
     EXPECT_EQ(408, objErrCode.GetAt(0));
+
+    ImsVector<IMS_SINT32> objRegInitialOnPcscfUpdateRatRes =
+            m_pAosNConfiguration->GetRegInitialOnPcscfUpdateRat();
+    EXPECT_EQ(CarrierConfig::Ims::ACCESS_NETWORK_TYPE_NGRAN,
+            objRegInitialOnPcscfUpdateRatRes.GetAt(0));
+
     ImsVector<IMS_SINT32> objCount = m_pAosNConfiguration->GetRegPermanentErrMaxCount();
     EXPECT_EQ(1, objCount.GetSize());
     objErrCode.Clear();
@@ -1172,6 +1271,18 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
     objErrCode.Clear();
     objErrCode = m_pAosNConfiguration->GetReregErrCodeForInitRegWithAvailablePcscf();
     EXPECT_EQ(0, objErrCode.GetSize());
+
+    ImsVector<IMS_SINT32> objRats = m_pAosNConfiguration->GetReregOnPlmnChangeRat();
+    IMS_BOOL bLteSupported = IMS_FALSE;
+    for (IMS_UINT32 i = 0; i < objRats.GetSize(); i++)
+    {
+        if (objRats.GetAt(i) == CarrierConfig::Ims::ACCESS_NETWORK_TYPE_EUTRAN)
+        {
+            bLteSupported = IMS_TRUE;
+        }
+    }
+    EXPECT_TRUE(bLteSupported);
+
     objErrCode.Clear();
     objErrCode = m_pAosNConfiguration->GetReregRetryErrCodeForInitRegWithSamePcscf();
     EXPECT_EQ(407, objErrCode.GetAt(0));
@@ -1181,9 +1292,10 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
     objErrCode.Clear();
     objErrCode = m_pAosNConfiguration->GetSubErrorStoppingResub();
     EXPECT_EQ(606, objErrCode.GetAt(0));
-    ImsVector<IMS_SINT32> objRats = m_pAosNConfiguration->GetSupportedRoamingRats();
+    objRats.Clear();
+    objRats = m_pAosNConfiguration->GetSupportedRoamingRats();
     IMS_BOOL bNrSupported = IMS_FALSE;
-    for (IMS_UINT32 i = 0; i < objErrCode.GetSize(); i++)
+    for (IMS_UINT32 i = 0; i < objRats.GetSize(); i++)
     {
         if (objRats.GetAt(i) == CarrierConfig::Ims::ACCESS_NETWORK_TYPE_NGRAN)
         {
@@ -1209,6 +1321,10 @@ TEST_F(AosNConfigurationTest, InitAssetsConfig)
     }
     EXPECT_EQ(2, cnt);
     objErrCode.Clear();
+    ImsVector<AString> objCountries =
+            m_pAosNConfiguration->GetCountriesSimlessEmergencyRttSupported();
+    EXPECT_EQ(AString("us"), objCountries.GetAt(0));
+    objCountries.Clear();
     ImsVector<AString> objPlmns = m_pAosNConfiguration->GetPlmnsReleaseEPdnUponECallEndInFakeMode();
     EXPECT_EQ(AString("310410"), objPlmns.GetAt(0));
     objPlmns.Clear();
@@ -1349,12 +1465,13 @@ TEST_F(AosNConfigurationTest, InitBundleConfigForNotifyTerminatedForInitReg)
             GetBundle(CarrierConfig::Ims::KEY_NOTIFY_TERMINATED_FOR_INIT_REG_BUNDLE))
             .WillByDefault(Return(&objNotifyTerminated));
     ON_CALL(objNotifyTerminated,
-            GetInt(CarrierConfig::Ims::KEY_NOTIFY_TERMINATED_FOR_INIT_REG_WITH_WAIT_TIME_INT, 0))
+            GetInt(CarrierConfig::Ims::KEY_NOTIFY_TERMINATED_FOR_INIT_REG_WITH_WAIT_TIME_INT, 30))
             .WillByDefault(Return(40));
     ImsVector<IMS_SINT32> objEventForInitRegOnTerminatedState;
     objEventForInitRegOnTerminatedState.Add(1);
     objEventForInitRegOnTerminatedState.Add(2);
     objEventForInitRegOnTerminatedState.Add(3);
+    objEventForInitRegOnTerminatedState.Add(5);
     IMS_BOOL bKeyExistValue = IMS_TRUE;
     ON_CALL(objNotifyTerminated,
             GetIntArray(
@@ -1386,6 +1503,8 @@ TEST_F(AosNConfigurationTest, InitBundleConfigForNotifyTerminatedForInitReg)
     EXPECT_TRUE(IAosNConfiguration::NOTIFY_TERMINATED_PROBATION &
             (m_pAosNConfiguration->GetNotifyEventForInitialRegistration()));
     EXPECT_FALSE(IAosNConfiguration::NOTIFY_TERMINATED_UNREGISTERED &
+            (m_pAosNConfiguration->GetNotifyEventForInitialRegistration()));
+    EXPECT_TRUE(IAosNConfiguration::NOTIFY_TERMINATED_REJECTED &
             (m_pAosNConfiguration->GetNotifyEventForInitialRegistration()));
 
     EXPECT_FALSE(IAosNConfiguration::NOTIFY_TERMINATED_EXPIRED &
@@ -1433,8 +1552,11 @@ TEST_F(AosNConfigurationTest, InitBundleConfigForNotifyTerminatedForInitRegWitho
             (m_pAosNConfiguration->GetNotifyEventForInitialRegistration()));
     EXPECT_FALSE(IAosNConfiguration::NOTIFY_TERMINATED_UNREGISTERED &
             (m_pAosNConfiguration->GetNotifyEventForInitialRegistration()));
+    EXPECT_TRUE(IAosNConfiguration::NOTIFY_TERMINATED_REJECTED &
+            (m_pAosNConfiguration->GetNotifyEventForInitialRegistration()));
 
-    EXPECT_EQ(0, m_pAosNConfiguration->GetNotifyEventForInitialRegWithWaitTime());
+    EXPECT_EQ(IAosNConfiguration::NOTIFY_TERMINATED_REJECTED,
+            m_pAosNConfiguration->GetNotifyEventForInitialRegWithWaitTime());
 }
 
 TEST_F(AosNConfigurationTest, InitBundleConfigForPcscfRecoveryConditions)
@@ -1850,10 +1972,10 @@ TEST_F(AosNConfigurationTest, ShouldInitializeNotifyTerminatedContainersWhenInit
     // THEN
     ImsVector<IMS_SINT32>& objEvents =
             m_pAosNConfiguration->GetNotifyTerminatedForInitRegUsedEvent();
-    EXPECT_EQ(3, objEvents.GetSize());
+    EXPECT_EQ(4, objEvents.GetSize());
     ImsVector<IMS_SINT32>& objEventsWithWaitTime =
             m_pAosNConfiguration->GetNotifyTerminatedForInitRegUsedEventWithWaitTime();
-    EXPECT_EQ(0, objEventsWithWaitTime.GetSize());
+    EXPECT_EQ(1, objEventsWithWaitTime.GetSize());
 }
 
 TEST_F(AosNConfigurationTest,

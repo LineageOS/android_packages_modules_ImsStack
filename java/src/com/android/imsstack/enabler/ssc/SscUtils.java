@@ -20,6 +20,8 @@ import android.annotation.SuppressLint;
 import android.telephony.TelephonyManager;
 import android.text.TextUtils;
 
+import androidx.annotation.VisibleForTesting;
+
 import com.android.imsstack.core.agents.AgentFactory;
 import com.android.imsstack.core.agents.ImsRadioInterface;
 import com.android.imsstack.core.agents.SimInterface;
@@ -27,8 +29,8 @@ import com.android.imsstack.core.agents.SubsInfoInterface;
 import com.android.imsstack.core.agents.TelephonyInterface;
 import com.android.imsstack.enabler.ssc.SscConfig.CarrierConfigServiceType;
 import com.android.imsstack.enabler.ssc.SscConstant.AccessNetworkTypes;
+import com.android.imsstack.enabler.ssc.data.SscServiceQueryData;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -147,7 +149,9 @@ public class SscUtils {
         }
 
         String number;
-        if (uri.startsWith("tel:") || uri.startsWith("sip:") || uri.startsWith("sips:")) {
+        String uriLower = uri.toLowerCase(Locale.US);
+        if (uriLower.startsWith("tel:") || uriLower.startsWith("sip:")
+                || uriLower.startsWith("sips:")) {
             number = uri.substring(uri.indexOf(":") + 1);
 
             if (number.contains(";")) {
@@ -366,14 +370,21 @@ public class SscUtils {
                 }
 
                 return SscConfig.SERVICE_TYPE_INVALID;
+            case CB:  // FALL-THROUGH
             case OCB: // FALL-THROUGH
             case ICB:
-                if (condition == SscConstant.CONDITION_BAOC) {
+                if (condition == SscConstant.CONDITION_CBA) {
+                    return SscConfig.SERVICE_TYPE_CBA;
+                } else if (condition == SscConstant.CONDITION_OBS) {
+                    return SscConfig.SERVICE_TYPE_OBS;
+                } else if (condition == SscConstant.CONDITION_BAOC) {
                     return SscConfig.SERVICE_TYPE_BAOC;
                 } else if (condition == SscConstant.CONDITION_BOIC) {
                     return SscConfig.SERVICE_TYPE_BOIC;
                 } else if (condition == SscConstant.CONDITION_BOIC_EXHC) {
                     return SscConfig.SERVICE_TYPE_BOIC_EXHC;
+                } else if (condition == SscConstant.CONDITION_IBS) {
+                    return SscConfig.SERVICE_TYPE_IBS;
                 } else if (condition == SscConstant.CONDITION_BAIC) {
                     return SscConfig.SERVICE_TYPE_BAIC;
                 } else if (condition == SscConstant.CONDITION_BIC_WR) {
@@ -406,6 +417,24 @@ public class SscUtils {
             case SscConfig.SERVICE_TYPE_ACR -> SscConstant.CONDITION_ACR;
             default -> SscConstant.CONDITION_INVALID;
         };
+    }
+
+    protected static boolean isQueryByRuleId(SscServiceQueryData data) {
+        if (!SscConfig.isQueryByRuleId(data.getSlotId())) {
+            return false;
+        }
+
+        if (data.getSsType() == ESsType.CF) {
+            return data.getCondition() != SscConstant.CONDITION_CFNR
+                    && data.getCondition() != SscConstant.CONDITION_CFA
+                    && data.getCondition() != SscConstant.CONDITION_CFAC;
+        } else if (data.getSsType() == ESsType.OCB || data.getSsType() == ESsType.ICB) {
+            return true;
+        }
+
+        // ESsType.NONE, ESsType.OIP, ESsType.OIR, ESsType.TIP, ESsType.TIR,
+        // ESsType.CFSC, ESsType.CB, ESsType.CBSC, ESsType.CW.
+        return false;
     }
 
     protected static boolean isHttpPutEvent(int event) {

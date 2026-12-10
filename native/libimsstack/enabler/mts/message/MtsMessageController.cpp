@@ -22,7 +22,6 @@
 #include "GeolocationPidfCreator.h"
 #include "ImsTypeDef.h"
 #include "ServiceConfig.h"
-#include "ServiceMessage.h"
 #include "ServiceTimer.h"
 #include "ServiceTrace.h"
 #include "SipAddress.h"
@@ -67,9 +66,6 @@ MtsMessageController::MtsMessageController(IN IMtsContext& objContext) :
         m_strLastRcvIpsmgwAddr(AString::ConstNull()),
         m_strPreviousCallId(AString::ConstNull()),
         m_piMtsErrorHandler(IMS_NULL),
-        m_piRetryAfterTimer(IMS_NULL),
-        m_objRetryFunction(),
-        m_pRetryContent(IMS_NULL),
         m_objTimerUpdateHelper(
                 ConfigService::GetConfigService()->GetCarrierConfig(m_objContext.GetSlotId()),
                 Engine::GetConfiguration()->GetSipConfig(m_objContext.GetSlotId())),
@@ -85,8 +81,6 @@ PUBLIC MtsMessageController::~MtsMessageController()
     IMS_TRACE_I("~MtsMessageController [slot_%d]", m_objContext.GetSlotId(), 0, 0);
 
     DestroyMtsMessage();
-    StopRetryAfterTimer();
-    m_objRetryFunction = {};
     delete m_piMtsErrorHandler;
 }
 
@@ -100,36 +94,35 @@ void MtsMessageController::PageMessageDelivered(IN IPageMessage* piPageMessage)
     {
         IMS_TRACE_E(0, "No IMtsMessage matching IPageMessage in the Message list", 0, 0, 0);
         TerminateAllMessages();
-        CleanRetryContent();
         return;
     }
 
     const IMessage* piMessage = piPageMessage->GetPreviousResponse(IMessage::PAGEMESSAGE_SEND);
-    if (piMessage == IMS_NULL)
-    {
-        IMS_TRACE_E(0, "No received responses in the page message", 0, 0, 0);
-        ReportTransmissionResult(
-                SipStatusCode::SC_200, piMtsMessage->GetSmsFormat(), piMtsMessage->GetSeqId());
-        CleanMtsMessage(piMtsMessage);
-        CleanRetryContent();
-        return;
-    }
-
-    // report success send results.
-    ReportTransmissionResult(
-            piMessage->GetStatusCode(), piMtsMessage->GetSmsFormat(), piMtsMessage->GetSeqId());
 
     IMS_SINT32 nMti = piMtsMessage->GetMti();
-    if (nMti == SMS_3GPP_MTI_RP_ACK_FROM_MS || nMti == SMS_3GPP_MTI_RP_ERROR_FROM_MS)
+    if (piMtsMessage->GetSmsFormat() == SmsFormatType::SMSFORMAT_3GPP &&
+            (nMti == SMS_3GPP_MTI_RP_ACK_FROM_MS || nMti == SMS_3GPP_MTI_RP_ERROR_FROM_MS))
     {
         IMS_TRACE_I("PageMessageDelivered : Response recv for ACK( Del Report / Error )", 0, 0, 0);
         m_bProcessingMsg = IMS_FALSE;
         CleanMtsMessageWithRpMr(piMtsMessage->GetMessageReference());
     }
 
+    if (piMessage == IMS_NULL)
+    {
+        IMS_TRACE_E(0, "No received responses in the page message", 0, 0, 0);
+        ReportTransmissionResult(
+                SipStatusCode::SC_200, piMtsMessage->GetSmsFormat(), piMtsMessage->GetSeqId());
+    }
+    else
+    {
+        // report success send results.
+        ReportTransmissionResult(
+                piMessage->GetStatusCode(), piMtsMessage->GetSmsFormat(), piMtsMessage->GetSeqId());
+    }
+
     // remove this MtsMessage, so that MtsService send any following sms messages.
     CleanMtsMessage(piMtsMessage);
-    CleanRetryContent();
     return;
 }
 
@@ -142,7 +135,6 @@ void MtsMessageController::PageMessageDeliveryFailed(IN IPageMessage* piPageMess
     {
         IMS_TRACE_E(0, "No IMtsMessage matching IPageMessage in the Message list", 0, 0, 0);
         TerminateAllMessages();
-        CleanRetryContent();
         return;
     }
 
@@ -153,8 +145,17 @@ void MtsMessageController::PageMessageDeliveryFailed(IN IPageMessage* piPageMess
             m_objContext.GetService(MtsServiceType::NORMAL), piMtsMessage);
     if (nResult == MO_ERROR_BY_RETRY_AFTER)
     {
-        StartRetryAfterTimer(m_piMtsErrorHandler->GetRetryAfterValue());
-        CleanMtsMessage(piMtsMessage);
+        ITimer* piTimer = TimerService::GetTimerService()->CreateTimer();
+        piMtsMessage->SetRetryTimer(piTimer);
+        piTimer->SetTimer(m_piMtsErrorHandler->GetRetryAfterValue() * 1000, this);
+
+        // Release the SIP transaction since it failed
+        IPageMessage* piPageMessage = piMtsMessage->GetPageMessage();
+        if (piPageMessage != IMS_NULL)
+        {
+            piPageMessage->Destroy();
+            piMtsMessage->SetPageMessage(IMS_NULL);
+        }
         return;
     }
 
@@ -163,24 +164,22 @@ void MtsMessageController::PageMessageDeliveryFailed(IN IPageMessage* piPageMess
     m_piMtsErrorHandler->ResetRetryAfterStatus();
 
     const IMessage* piMessage = piPageMessage->GetPreviousResponse(IMessage::PAGEMESSAGE_SEND);
-    if (piMessage == IMS_NULL)
-    {
-        IMS_TRACE_E(0, "No received responses in the page message", 0, 0, 0);
-        CleanMtsMessage(piMtsMessage);
-        CleanRetryContent();
-        return;
-    }
 
     IMS_SINT32 nMti = piMtsMessage->GetMti();
-    if (nMti == SMS_3GPP_MTI_RP_ACK_FROM_MS || nMti == SMS_3GPP_MTI_RP_ERROR_FROM_MS)
+    if (piMtsMessage->GetSmsFormat() == SmsFormatType::SMSFORMAT_3GPP &&
+            (nMti == SMS_3GPP_MTI_RP_ACK_FROM_MS || nMti == SMS_3GPP_MTI_RP_ERROR_FROM_MS))
     {
         m_bProcessingMsg = IMS_FALSE;
         CleanMtsMessageWithRpMr(piMtsMessage->GetMessageReference());
     }
 
+    if (piMessage == IMS_NULL)
+    {
+        IMS_TRACE_E(0, "No received responses in the page message", 0, 0, 0);
+    }
+
     // remove this MtsMessage, so that MtsService send any following sms messages.
     CleanMtsMessage(piMtsMessage);
-    CleanRetryContent();
     return;
 }
 
@@ -236,21 +235,25 @@ void MtsMessageController::Timer_TimerExpired(IN ITimer* piTimer)
     {
         return;
     }
-    else if (piTimer == m_piRetryAfterTimer)
-    {
-        if (m_objRetryFunction != IMS_NULL && m_pRetryContent != IMS_NULL)
-        {
-            m_objRetryFunction();
-        }
 
-        piTimer->KillTimer();
-        TimerService::GetTimerService()->DestroyTimer(piTimer);
-        m_piRetryAfterTimer = IMS_NULL;
+    IMtsMessage* piMtsMessage = SearchByTimer(piTimer);
+    if (piMtsMessage != IMS_NULL)
+    {
+        ByteArray* pRetryContent = piMtsMessage->ReleaseRetryContent();
+        std::function<void()> objRetryFunction = piMtsMessage->GetRetryFunction();
+        CleanMtsMessage(piMtsMessage);
+        if (objRetryFunction)
+        {
+            objRetryFunction();
+        }
+        else
+        {
+            delete pRetryContent;
+        }
     }
     else
     {
-        IMS_TRACE_I("Timer_TimerExpired : can't find the expired timer", 0, 0, 0);
-        return;
+        IMS_TRACE_E(0, "Timer_TimerExpired : can't find the expired timer", 0, 0, 0);
     }
 }
 
@@ -467,6 +470,7 @@ PRIVATE void MtsMessageController::ReceiveMtsMessage(
     IMtsMessage* piMtsMessage = new MtsMessage(m_objContext.GetSlotId());
     AString strImpu = pMtsICoreService->GetAuthorizedUserId().GetUri();
     piMtsMessage->SetImpu(strImpu);
+    piMtsMessage->SetPageMessage(piPageMessage);
 
     const ByteArray& objContent = ProcessReceivedMessage(piPageMessage, piMtsMessage);
     if (objContent.IsNull())
@@ -560,11 +564,11 @@ PRIVATE IMS_RESULT MtsMessageController::SendMtsMessage(IN SmsFormatType eSmsFor
     {
         IMS_TRACE_E(0, "piPageMessage is null", 0, 0, 0);
         ReportTransmissionResult(MO_ERROR_GENERIC, eSmsFormat, nSeqId);
-        delete piMtsMessage;
         return IMS_FAILURE;
     }
 
     piMtsMessage = new MtsMessage(m_objContext.GetSlotId());
+    piMtsMessage->SetPageMessage(piPageMessage);
     piMtsMessage->SetSeqId(nSeqId);
     piMtsMessage->SetRetryCount(nRetryCount);
     IMessage* piMessage = piPageMessage->GetNextRequest();
@@ -605,12 +609,12 @@ PRIVATE IMS_RESULT MtsMessageController::SendMtsMessage(IN SmsFormatType eSmsFor
      */
     Add(piMtsMessage);
 
-    m_pRetryContent = pContent;
-    m_objRetryFunction = [=, this]()
+    piMtsMessage->SetRetryContent(pContent);
+    piMtsMessage->SetRetryFunction([=, this]()
     {
         ProcessMoSms(eSmsFormat, pContent, strAddress, nSeqId, bEmergencyNumber, eServiceType,
                 nRetryCount);
-    };
+    });
 
     SetMessageInfo(piPageMessage, *pContent, eSmsFormat, strDestination,
             MtsTransactionType::MESSAGE_TYPE_SEND, piMtsMessage);
@@ -897,6 +901,7 @@ const ByteArray& MtsMessageController::ProcessReceivedMessage(
     if (objContent.GetLength() > 255)  // WMS_MAX_LEN
     {
         IMS_TRACE_E(0, "Too Large RPDU(%d)", objContent.GetLength(), 0, 0);
+        piPageMessage->Reject(413, 0);
 
         return ByteArray::ConstNull();
     }
@@ -999,7 +1004,8 @@ IMS_RESULT MtsMessageController::RespondReceivedMessage(
         IN IPageMessage* piPageMessage, IN IMtsMessage* piMtsMessage, IN IMS_BOOL bAdded)
 {
     IMS_SINT32 nMti = piMtsMessage->GetMti();
-    if (nMti == SMS_3GPP_MTI_RP_DATA_FROM_N)
+    if (piMtsMessage->GetSmsFormat() == SmsFormatType::SMSFORMAT_3GPP &&
+            nMti == SMS_3GPP_MTI_RP_DATA_FROM_N)
     {
         IMS_TRACE_I("RespondReceivedMessage : bAdded[%s]", _TRACE_B_(bAdded), 0, 0);
         if (bAdded)
@@ -1011,16 +1017,15 @@ IMS_RESULT MtsMessageController::RespondReceivedMessage(
         {
             IMS_TRACE_E(0, "RespondReceivedMessage : Accept failed", 0, 0, 0);
             m_bProcessingMsg = IMS_FALSE;
-            if (bAdded)
-            {
-                Remove(piMtsMessage);
-            }
+            // Remove from list before deletion to prevent dangling pointer (UAF)
+            Remove(piMtsMessage);
             delete piMtsMessage;
             return IMS_FAILURE;
         }
         return IMS_SUCCESS;
     }
-    else if (nMti == SMS_3GPP_MTI_RP_ACK_FROM_N || nMti == SMS_3GPP_MTI_RP_ERROR_FROM_N)
+    else if (piMtsMessage->GetSmsFormat() == SmsFormatType::SMSFORMAT_3GPP &&
+             (nMti == SMS_3GPP_MTI_RP_ACK_FROM_N || nMti == SMS_3GPP_MTI_RP_ERROR_FROM_N))
     {
         if (ConfigService::GetConfigService()
                         ->GetCarrierConfig(m_objContext.GetSlotId())
@@ -1051,6 +1056,12 @@ void MtsMessageController::Retry_MtsMessageInPending(IN IMtsMessage* piMtsMessag
     IPageMessage* piPageMessage = piMtsMessage->GetPageMessage();
     SmsFormatType eSmsFormat = piMtsMessage->GetSmsFormat();
     const ByteArray& objContent = ProcessReceivedMessage(piPageMessage, piMtsMessage);
+    if (objContent.IsNull())
+    {
+        m_bProcessingMsg = IMS_FALSE;
+        CleanMtsMessage(piMtsMessage);
+        return;
+    }
     if (RespondReceivedMessage(piPageMessage, piMtsMessage, IMS_FALSE) == IMS_SUCCESS)
     {
         ReportMtSms(eSmsFormat, objContent);
@@ -1123,23 +1134,38 @@ void MtsMessageController::CleanMtsMessageWithMessageReference(
     }
 
     IMS_SINT32 nMrOfRp = m_objContext.GetDynamicLoader().GetMtsSmUtils()->GetRpMr(objContent);
-    IMtsMessage* piMtsMessage = Search(nMrOfRp, MtsTransactionType::MESSAGE_TYPE_SEND);
 
-    if (piMtsMessage != IMS_NULL)
+    for (IMS_UINT32 i = 0; i < m_objMsgList.GetSize(); i++)
     {
-        IMS_TRACE_I("CleanMtsMessageWithMessageReference: Found and removing pending MO message "
-                    "with MR [%d]",
-                nMrOfRp, 0, 0);
-        Remove(piMtsMessage);
-        delete piMtsMessage;
+        IMtsMessage* piMtsMessage = m_objMsgList.GetAt(i);
+        if (IsSentMessage(piMtsMessage) &&
+                piMtsMessage->GetMessageReference() == nMrOfRp &&
+                piMtsMessage->GetSmsFormat() == SmsFormatType::SMSFORMAT_3GPP &&
+                (piMtsMessage->GetMti() == SMS_3GPP_MTI_RP_DATA_FROM_MS ||
+                 piMtsMessage->GetMti() == SMS_3GPP_MTI_RP_SMMA))
+        {
+            IMS_TRACE_I("CleanMtsMessageWithMessageReference: Found and removing pending MO "
+                        "message with MR [%d]",
+                    nMrOfRp, 0, 0);
+            Remove(piMtsMessage);
+            delete piMtsMessage;
+            break;
+        }
     }
 }
 
 PRIVATE
-void MtsMessageController::CleanRetryContent()
+IMtsMessage* MtsMessageController::SearchByTimer(IN const ITimer* piTimer)
 {
-    delete m_pRetryContent;
-    m_pRetryContent = IMS_NULL;
+    for (IMS_UINT32 i = 0; i < m_objMsgList.GetSize(); i++)
+    {
+        IMtsMessage* piMtsMessage = m_objMsgList.GetAt(i);
+        if (piMtsMessage != IMS_NULL && piMtsMessage->GetRetryTimer() == piTimer)
+        {
+            return piMtsMessage;
+        }
+    }
+    return IMS_NULL;
 }
 
 PRIVATE
@@ -1450,33 +1476,7 @@ void MtsMessageController::SetMessageInfo(IN IPageMessage* piPageMessage,
     }
 }
 
-PRIVATE
-void MtsMessageController::StartRetryAfterTimer(IN IMS_SINT32 nRetryAfterValue)
-{
-    IMS_TRACE_I("StartRetryAfterTimer : Duration[%d]", nRetryAfterValue, 0, 0);
 
-    if (m_piRetryAfterTimer != IMS_NULL)
-    {
-        m_piRetryAfterTimer->KillTimer();
-        TimerService::GetTimerService()->DestroyTimer(m_piRetryAfterTimer);
-    }
-
-    m_piRetryAfterTimer = TimerService::GetTimerService()->CreateTimer();
-    m_piRetryAfterTimer->SetTimer(nRetryAfterValue * 1000, this);
-}
-
-PRIVATE
-void MtsMessageController::StopRetryAfterTimer()
-{
-    IMS_TRACE_I("StopRetryAfterTimer", 0, 0, 0);
-
-    if (m_piRetryAfterTimer != IMS_NULL)
-    {
-        m_piRetryAfterTimer->KillTimer();
-        TimerService::GetTimerService()->DestroyTimer(m_piRetryAfterTimer);
-        m_piRetryAfterTimer = IMS_NULL;
-    }
-}
 
 PRIVATE
 IMS_RESULT MtsMessageController::ValidateInReplyToHeader(

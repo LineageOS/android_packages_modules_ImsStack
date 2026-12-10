@@ -287,6 +287,11 @@ PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsCallEndAndPdnReactivationByRegTermi
     return m_objAsset.bCallEndAndPdnReactivationByRegTerminated;
 }
 
+PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsDeregRequiredWhenTtyEnabled() const
+{
+    return m_objAsset.bDeregRequiredWhenTtyEnabled;
+}
+
 PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsUnsecureTcpSocketOnAccomplishingRegDestroyed() const
 {
     return m_objAsset.bDestroyUnsecureTcpSocketOnAccomplishingReg;
@@ -339,6 +344,11 @@ PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsERegUsingFirstImpuInIsim() const
 PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsRegWithIpcanChangedDuringImsCallHeld() const
 {
     return m_objAsset.bHoldRegWithIpcanChangedDuringImsCall;
+}
+
+PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsIgnoreRetryTimerOnIpcanChange() const
+{
+    return m_objAsset.bIgnoreRetryTimerOnIpcanChange;
 }
 
 PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsDeregOn3gNetwork() const
@@ -499,6 +509,21 @@ PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsRegRequiredAfterImsECallEndOnRegHel
     return m_objAsset.bRequiredInitRegAfterImsECallEndOnRegHeld;
 }
 
+PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsPcscfAddressOnRegistrationSupported() const
+{
+    return m_objAsset.bSupportPcscfAddressOnRegistration;
+}
+
+PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsSupportSipSecurityAgreementRequired() const
+{
+    return m_objAsset.bSupportSipSecurityAgreementRequired;
+}
+
+PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsRegSupportSmsBasedOnNetwork() const
+{
+    return m_objAsset.bSupportSmsBasedOnNetworkForReg;
+}
+
 PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsVerstatForRegistrationSupported() const
 {
     return m_objAsset.bSupportVerstatForReg;
@@ -507,6 +532,11 @@ PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsVerstatForRegistrationSupported() c
 PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsVerstatSupportedBasedOnNetworkForReg() const
 {
     return m_objAsset.bSupportVerstatBasedOnNetworkForReg;
+}
+
+PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsUpdateHomeDomainNameFromPAssociatedUri() const
+{
+    return m_objAsset.bUpdateHomeDomainNameFromPAssociatedUri;
 }
 
 PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::IsPlmnBlockWithTimeoutOnVoiceCallUnavailable() const
@@ -560,6 +590,16 @@ PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::ShouldKeepExistingPcscfOnPcscfChangeD
     return m_objAsset.bKeepExistingPcscfOnPcscfChangeDuringTheCall;
 }
 
+PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::ShouldKeepPdnUpOnNetworkInitiatedDeregistration() const
+{
+    return m_objAsset.bKeepPdnUpOnNetworkInitiatedDeregistration;
+}
+
+PUBLIC VIRTUAL IMS_BOOL AosNConfiguration::ShouldRemoveNetworkRequestOnVolteOff() const
+{
+    return m_objAsset.bRemoveNetworkRequestOnVolteOff;
+}
+
 PUBLIC VIRTUAL IMS_SINT32 AosNConfiguration::GetSipTimerT1()
 {
     return static_cast<IMS_SINT32>(m_objCarrierConfig.nSipTimerT1Millis);
@@ -605,6 +645,11 @@ PUBLIC VIRTUAL IMS_SINT32 AosNConfiguration::GetImsEstablishmentTimeForNr() cons
     return m_objAsset.nImsEstablishmentTimeForNrSec;
 }
 
+PUBLIC VIRTUAL IMS_SINT32 AosNConfiguration::GetImsEstablishmentTimeForWlan() const
+{
+    return m_objAsset.nImsEstablishmentTimeForWlanSec;
+}
+
 PUBLIC VIRTUAL IMS_SINT32 AosNConfiguration::GetPreferredImsDscp() const
 {
     return m_objCarrierConfig.nPreferredImsDscp;
@@ -643,6 +688,11 @@ PUBLIC VIRTUAL IMS_SINT32 AosNConfiguration::GetEmcRegRetryMaxCnt() const
 PUBLIC VIRTUAL IMS_SINT32 AosNConfiguration::GetEmcRegRetryTimerMillis() const
 {
     return m_objAsset.nEmcRegRetryTimerMillis;
+}
+
+PUBLIC VIRTUAL IMS_SINT32 AosNConfiguration::GetERegRetryWithIpVerFallbackPolicy() const
+{
+    return m_objAsset.nERegRetryWithIpVerFallbackPolicy;
 }
 
 PUBLIC VIRTUAL IMS_SINT32 AosNConfiguration::GetPcscfPort() const
@@ -709,6 +759,11 @@ PUBLIC VIRTUAL IMS_SINT32 AosNConfiguration::GetRegActualWaitTimePolicy() const
 PUBLIC VIRTUAL IMS_SINT32 AosNConfiguration::GetRegDefaultWaitTime() const
 {
     return m_objAsset.nRegDefaultWaitTime;
+}
+
+PUBLIC VIRTUAL IMS_SINT32 AosNConfiguration::GetRegGeolocationRoutingHeaderMode() const
+{
+    return m_objAsset.nRegGeolocationRoutingHeaderMode;
 }
 
 PUBLIC VIRTUAL IMS_SINT32 AosNConfiguration::GetRegOutOfServicePolicy() const
@@ -994,6 +1049,16 @@ PUBLIC VIRTUAL ImsVector<IMS_SINT32>& AosNConfiguration::GetKeepRegWithMmtelFeat
     return m_objAsset.objKeepRegWithMmtelFeatureTagPolicy;
 }
 
+PUBLIC VIRTUAL ImsVector<IMS_SINT32>& AosNConfiguration::GetKeepRegWithSmsFeatureTagPolicy()
+{
+    return m_objAsset.objKeepRegWithSmsFeatureTagPolicy;
+}
+
+PUBLIC VIRTUAL ImsVector<IMS_SINT32>& AosNConfiguration::GetLingerSupportedRats()
+{
+    return m_objAsset.objLingerSupportedRats;
+}
+
 PUBLIC VIRTUAL ImsVector<IMS_SINT32>&
 AosNConfiguration::GetReregRetryErrCodeForInitRegWithSamePcscf()
 {
@@ -1003,6 +1068,11 @@ AosNConfiguration::GetReregRetryErrCodeForInitRegWithSamePcscf()
 PUBLIC VIRTUAL ImsVector<IMS_SINT32>& AosNConfiguration::GetRegPermanentErrCode()
 {
     return m_objCarrierConfig.objRegistrationPermanentErrorCode;
+}
+
+PUBLIC VIRTUAL ImsVector<IMS_SINT32>& AosNConfiguration::GetRegInitialOnPcscfUpdateRat()
+{
+    return m_objAsset.objRegInitialOnPcscfUpdateRat;
 }
 
 PUBLIC VIRTUAL ImsVector<IMS_SINT32>& AosNConfiguration::GetRegPermanentErrMaxCount()
@@ -1046,6 +1116,11 @@ AosNConfiguration::GetReregErrCodeForInitRegWithAvailablePcscf()
     return m_objAsset.objReregErrCodeForInitRegWithAvailablePcscf;
 }
 
+PUBLIC VIRTUAL ImsVector<IMS_SINT32>& AosNConfiguration::GetReregOnPlmnChangeRat()
+{
+    return m_objAsset.objReregOnPlmnChangeRat;
+}
+
 PUBLIC VIRTUAL ImsVector<IMS_SINT32>& AosNConfiguration::GetReregErrCodeForImsPdnReactivation()
 {
     return m_objAsset.objReregErrCodeForImsPdnReactivation;
@@ -1065,6 +1140,11 @@ PUBLIC VIRTUAL ImsVector<IMS_SINT32>&
 AosNConfiguration::GetNetworkAttachRejectCausesForCrossStackRedial()
 {
     return m_objAsset.objNetworkAttachRejectCausesForCrossStackRedial;
+}
+
+PUBLIC VIRTUAL ImsVector<AString>& AosNConfiguration::GetCountriesSimlessEmergencyRttSupported()
+{
+    return m_objAsset.objCountriesSimlessEmergencyRttSupported;
 }
 
 PUBLIC VIRTUAL ImsVector<AString>& AosNConfiguration::GetPlmnsReleaseEPdnUponECallEndInFakeMode()
@@ -1242,7 +1322,7 @@ void AosNConfiguration::InitBundleForNotifyTerminatedForInitReg(IN const ICarrie
     if (piCcBundle != IMS_NULL)
     {
         m_objNotifyTerminated.nWaitTimeForInitRegOnTerminatedState = piCcBundle->GetInt(
-                CarrierConfig::Ims::KEY_NOTIFY_TERMINATED_FOR_INIT_REG_WITH_WAIT_TIME_INT, 0);
+                CarrierConfig::Ims::KEY_NOTIFY_TERMINATED_FOR_INIT_REG_WITH_WAIT_TIME_INT, 30);
         IMS_BOOL bKeyExist = IMS_FALSE;
         ImsVector<IMS_SINT32> objEventForInitRegOnTerminatedState = piCcBundle->GetIntArray(
                 CarrierConfig::Ims::KEY_NOTIFY_TERMINATED_FOR_INIT_REG_USED_EVENT_INT_ARRAY,
@@ -1688,6 +1768,8 @@ void AosNConfiguration::InitAssetsConfig(IN const ICarrierConfig* piCc)
             piCc->GetBoolean(CarrierConfig::Ims::KEY_BLOCK_REG_ON_CS_CALL_BOOL);
     m_objAsset.bCallEndAndPdnReactivationByRegTerminated = piCc->GetBoolean(
             CarrierConfig::Ims::KEY_CALL_END_AND_PDN_REACTIVATION_BY_REG_TERMINATED_BOOL);
+    m_objAsset.bDeregRequiredWhenTtyEnabled =
+            piCc->GetBoolean(CarrierConfig::Ims::KEY_DEREG_REQUIRED_WHEN_TTY_ENABLED_BOOL);
     m_objAsset.bDestroyUnsecureTcpSocketOnAccomplishingReg = piCc->GetBoolean(
             CarrierConfig::Ims::KEY_DESTROY_UNSECURE_TCP_SOCKET_ON_ACCOMPLISHING_REG_BOOL);
     m_objAsset.bDisableN1ModeOnImsPduEstablishFailure = piCc->GetBoolean(
@@ -1704,6 +1786,8 @@ void AosNConfiguration::InitAssetsConfig(IN const ICarrierConfig* piCc)
             piCc->GetBoolean(CarrierConfig::ImsEmergency::KEY_EREG_USING_FIRST_IMPU_IN_ISIM_BOOL);
     m_objAsset.bHoldRegWithIpcanChangedDuringImsCall = piCc->GetBoolean(
             CarrierConfig::Ims::KEY_HOLD_REG_WITH_IPCAN_CHANGED_DURING_IMS_CALL_BOOL);
+    m_objAsset.bIgnoreRetryTimerOnIpcanChange = piCc->GetBoolean(
+            CarrierConfig::Ims::KEY_IGNORE_RETRY_TIMER_ON_IPCAN_CHANGE_BOOL);
     m_objAsset.bIgnoreVopsForVolteEnable =
             piCc->GetBoolean(CarrierConfig::ImsVoice::KEY_IGNORE_VOPS_FOR_VOLTE_ENABLE_BOOL);
     m_objAsset.bImsDeregOn3gNetwork =
@@ -1718,6 +1802,8 @@ void AosNConfiguration::InitAssetsConfig(IN const ICarrierConfig* piCc)
             piCc->GetBoolean(CarrierConfig::ImsEmergency::KEY_KEEP_EREG_RETRY_ON_WLAN_BOOL);
     m_objAsset.bKeepExistingPcscfOnPcscfChangeDuringTheCall = piCc->GetBoolean(
             CarrierConfig::Ims::KEY_KEEP_EXISTING_PCSCF_ON_PCSCF_CHANGE_DURING_THE_CALL_BOOL);
+    m_objAsset.bKeepPdnUpOnNetworkInitiatedDeregistration = piCc->GetBoolean(
+            CarrierConfig::Ims::KEY_KEEP_PDN_UP_ON_NETWORK_INITIATED_DEREGISTRATION_BOOL);
     m_objAsset.bKeepRegRetryCntUponPdnReconnect =
             piCc->GetBoolean(CarrierConfig::Ims::KEY_KEEP_REG_RETRY_CNT_UPON_PDN_RECONNECT_BOOL);
     m_objAsset.bKeepRegRetryTimerOnAllEnablersDetached = piCc->GetBoolean(
@@ -1742,6 +1828,8 @@ void AosNConfiguration::InitAssetsConfig(IN const ICarrierConfig* piCc)
             CarrierConfig::ImsEmergency::KEY_RELEASE_EPDN_UPON_ECALL_END_IF_EATTACH_BOOL);
     m_objAsset.bReleaseEPdnUponECallEndInFakeMode = piCc->GetBoolean(
             CarrierConfig::ImsEmergency::KEY_RELEASE_EPDN_UPON_ECALL_END_IN_FAKE_MODE_BOOL);
+    m_objAsset.bRemoveNetworkRequestOnVolteOff =
+            piCc->GetBoolean(CarrierConfig::Ims::KEY_REMOVE_NETWORK_REQUEST_ON_VOLTE_OFF_BOOL);
     m_objAsset.bRemoveOldSaOnEstablishingSa =
             piCc->GetBoolean(CarrierConfig::Ims::KEY_REMOVE_OLD_SA_ON_ESTABLISHING_SA_BOOL);
     m_objAsset.bRequiredCdmalessFeatureTag =
@@ -1770,10 +1858,18 @@ void AosNConfiguration::InitAssetsConfig(IN const ICarrierConfig* piCc)
             piCc->GetBoolean(CarrierConfig::ImsEmergency::KEY_SUPPORT_EREREG_ON_IPCAN_CHANGE_BOOL);
     m_objAsset.bSupportGibaForERegInRoaming = piCc->GetBoolean(
             CarrierConfig::ImsEmergency::KEY_SUPPORT_GIBA_FOR_EREG_IN_ROAMING_BOOL);
+    m_objAsset.bSupportPcscfAddressOnRegistration =
+            piCc->GetBoolean(CarrierConfig::Ims::KEY_SUPPORT_PCSCF_ADDRESS_ON_REGISTRATION_BOOL);
+    m_objAsset.bSupportSipSecurityAgreementRequired =
+            piCc->GetBoolean(CarrierConfig::Ims::KEY_SUPPORT_SIP_SECURITY_AGREEMENT_REQUIRED_BOOL);
+    m_objAsset.bSupportSmsBasedOnNetworkForReg =
+            piCc->GetBoolean(CarrierConfig::Ims::KEY_SUPPORT_SMS_BASED_ON_NETWORK_FOR_REG_BOOL);
     m_objAsset.bSupportVerstatBasedOnNetworkForReg =
             piCc->GetBoolean(CarrierConfig::Ims::KEY_SUPPORT_VERSTAT_BASED_ON_NETWORK_FOR_REG_BOOL);
     m_objAsset.bSupportVerstatForReg =
             piCc->GetBoolean(CarrierConfig::Ims::KEY_SUPPORT_VERSTAT_FOR_REG_BOOL);
+    m_objAsset.bUpdateHomeDomainNameFromPAssociatedUri = piCc->GetBoolean(
+            CarrierConfig::Ims::KEY_UPDATE_HOME_DOMAIN_NAME_FROM_P_ASSOCIATED_URI_BOOL);
     m_objAsset.bSupportVideoForEmergencyReg =
             piCc->GetBoolean(CarrierConfig::ImsEmergency::KEY_SUPPORT_VIDEO_FOR_EREG_BOOL);
     m_objAsset.bUpdateOngoingRegRetryTimerOnImsEstTimerExpiry = piCc->GetBoolean(
@@ -1807,12 +1903,16 @@ void AosNConfiguration::InitAssetsConfig(IN const ICarrierConfig* piCc)
             piCc->GetInt(CarrierConfig::ImsEmergency::KEY_EREG_RETRY_MAX_CNT_INT);
     m_objAsset.nEmcRegRetryTimerMillis =
             piCc->GetInt(CarrierConfig::ImsEmergency::KEY_EREG_RETRY_TIMER_MILLIS_INT);
+    m_objAsset.nERegRetryWithIpVerFallbackPolicy = piCc->GetInt(
+            CarrierConfig::ImsEmergency::KEY_EREG_RETRY_WITH_IP_VER_FALLBACK_POLICY_INT);
     m_objAsset.nGeolocationPidfFormingPolicy =
             piCc->GetInt(CarrierConfig::Ims::KEY_GEOLOCATION_PIDF_FORMING_POLICY_INT);
     m_objAsset.nImsEstablishmentTimeForLteSec =
             piCc->GetInt(CarrierConfig::Ims::KEY_IMS_ESTABLISHMENT_TIME_FOR_LTE_SEC_INT);
     m_objAsset.nImsEstablishmentTimeForNrSec =
             piCc->GetInt(CarrierConfig::Ims::KEY_IMS_ESTABLISHMENT_TIME_FOR_NR_SEC_INT);
+    m_objAsset.nImsEstablishmentTimeForWlanSec =
+            piCc->GetInt(CarrierConfig::Ims::KEY_IMS_ESTABLISHMENT_TIME_FOR_WLAN_SEC_INT);
     m_objAsset.nImsPreferredIpType = piCc->GetInt(CarrierConfig::Ims::KEY_IMS_PREFERRED_IPTYPE_INT);
     m_objAsset.nImsSignallingDscp = piCc->GetInt(CarrierConfig::Ims::KEY_IMS_SIGNALLING_DSCP_INT);
     m_objAsset.nMaxAllowedNetworkMtu =
@@ -1823,6 +1923,8 @@ void AosNConfiguration::InitAssetsConfig(IN const ICarrierConfig* piCc)
             piCc->GetInt(CarrierConfig::Ims::KEY_REG_ACTUAL_WAIT_TIME_POLICY_INT);
     m_objAsset.nRegDefaultWaitTime =
             piCc->GetInt(CarrierConfig::Ims::KEY_REG_DEFAULT_WAIT_TIME_INT);
+    m_objAsset.nRegGeolocationRoutingHeaderMode =
+            piCc->GetInt(CarrierConfig::Ims::KEY_REG_GEOLOCATION_ROUTING_HEADER_MODE_INT);
     m_objAsset.nRegOutOfServicePolicy =
             piCc->GetInt(CarrierConfig::Ims::KEY_REG_OUT_OF_SERVICE_POLICY_INT);
     m_objAsset.nRegPcscfUpdatePolicy =
@@ -1866,8 +1968,14 @@ void AosNConfiguration::InitAssetsConfig(IN const ICarrierConfig* piCc)
             CarrierConfig::ImsWfc::KEY_SUB_CONSECUTIVE_RETRY_CNT_FOR_REG_FORBIDDEN_IN_WIFI_INT);
     m_objAsset.objKeepRegWithMmtelFeatureTagPolicy = piCc->GetIntArray(
             CarrierConfig::Ims::KEY_KEEP_REG_WITH_MMTEL_FEATURE_TAG_POLICY_INT_ARRAY);
+    m_objAsset.objKeepRegWithSmsFeatureTagPolicy = piCc->GetIntArray(
+            CarrierConfig::Ims::KEY_KEEP_REG_WITH_SMS_FEATURE_TAG_POLICY_INT_ARRAY);
+    m_objAsset.objLingerSupportedRats =
+            piCc->GetIntArray(CarrierConfig::Ims::KEY_LINGER_SUPPORTED_RATS_INT_ARRAY);
     m_objAsset.objRegErrCodeForPcscfDiscovery =
             piCc->GetIntArray(CarrierConfig::Ims::KEY_REG_ERR_CODE_FOR_PCSCF_DISCOVERY_INT_ARRAY);
+    m_objAsset.objRegInitialOnPcscfUpdateRat =
+            piCc->GetIntArray(CarrierConfig::Ims::KEY_REG_INITIAL_ON_PCSCF_UPDATE_RAT_INT_ARRAY);
     m_objAsset.objRegPermanentErrMaxCnt =
             piCc->GetIntArray(CarrierConfig::Ims::KEY_REG_PERMANENT_ERR_MAX_CNT_INT_ARRAY);
     m_objAsset.objRegRetryErrCodeWithoutIpsec =
@@ -1880,6 +1988,8 @@ void AosNConfiguration::InitAssetsConfig(IN const ICarrierConfig* piCc)
             CarrierConfig::Ims::KEY_REREG_ERR_CODE_FOR_IMS_PDN_REACTIVATION_INT_ARRAY);
     m_objAsset.objReregErrCodeForInitRegWithAvailablePcscf = piCc->GetIntArray(
             CarrierConfig::Ims::KEY_REREG_ERR_CODE_FOR_INIT_REG_WITH_AVAILABLE_PCSCF_INT_ARRAY);
+    m_objAsset.objReregOnPlmnChangeRat =
+            piCc->GetIntArray(CarrierConfig::Ims::KEY_REREG_ON_PLMN_CHANGE_RAT_INT_ARRAY);
     m_objAsset.objReregRetryErrCodeForInitRegWithSamePcscf = piCc->GetIntArray(
             CarrierConfig::Ims::KEY_REREG_RETRY_ERR_CODE_FOR_INIT_REG_WITH_SAME_PCSCF_INT_ARRAY);
     m_objAsset.objSubErrorCodeForInitRegWithNextPcscf = piCc->GetIntArray(
@@ -1898,6 +2008,8 @@ void AosNConfiguration::InitAssetsConfig(IN const ICarrierConfig* piCc)
                             KEY_NETWORK_ATTACH_REJECT_CAUSES_FOR_CROSS_STACK_REDIAL_INT_ARRAY);
     m_objAsset.objVowifiSubErrorCodeForInitReg = piCc->GetIntArray(
             CarrierConfig::ImsWfc::KEY_VOWIFI_SUB_ERR_CODE_FOR_INIT_REG_INT_ARRAY);
+    m_objAsset.objCountriesSimlessEmergencyRttSupported = piCc->GetStringArray(CarrierConfig::
+                    ImsEmergency::KEY_COUNTRIES_SIMLESS_EMERGENCY_RTT_SUPPORTED_STRING_ARRAY);
     m_objAsset.objPlmnsReleaseEPdnUponECallEndInFakeMode = piCc->GetStringArray(CarrierConfig::
                     ImsEmergency::KEY_PLMNS_RELEASE_EPDN_UPON_ECALL_END_IN_FAKE_MODE_STRING_ARRAY);
 

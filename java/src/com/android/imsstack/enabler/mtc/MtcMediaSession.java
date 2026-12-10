@@ -813,7 +813,11 @@ public class MtcMediaSession implements IMtcMediaVideoCallProvider, IMtcMediaInt
 
     private int convertToTransportType(int accessNetwork) {
         switch (accessNetwork) {
+            case AccessNetworkType.GERAN:
+            case AccessNetworkType.UTRAN:
             case AccessNetworkType.EUTRAN:
+            case AccessNetworkType.CDMA2000:
+            case AccessNetworkType.NGRAN:
                 return AccessNetworkConstants.TRANSPORT_TYPE_WWAN;
             case AccessNetworkType.IWLAN:
                 return AccessNetworkConstants.TRANSPORT_TYPE_WLAN;
@@ -832,6 +836,11 @@ public class MtcMediaSession implements IMtcMediaVideoCallProvider, IMtcMediaInt
         synchronized (mLock) {
             log("setMediaQualityReporter");
             mMediaQualityReporter = mediaQualityReporter;
+
+            if (mIsAudioSessionOpened && mediaQualityReporter != null) {
+                log("setMediaQualityReporter: session already opened, adding listener");
+                mediaQualityReporter.getMediaRegistry().addListener(mMediaThresholdListener);
+            }
         }
     }
 

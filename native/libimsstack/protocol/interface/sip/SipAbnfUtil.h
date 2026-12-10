@@ -60,6 +60,7 @@
 #define SIP_LR_PRM                 "lr"
 #define SIP_OTHER_PRM              "other-param"
 #define SIP_HEADERS                "headers"
+#define SIP_CRLF                   "\r\n"
 
 #define IS_ALPHA(ch)               (((ch) >= 97 && (ch) <= 122) || ((ch) >= 65 && (ch) <= 90))
 #define IS_DIGIT(ch)               ((ch) >= 48 && (ch) <= 57)
@@ -158,6 +159,10 @@
     (((ch) == '[') || ((ch) == ']') || ((ch) == '/') || ((ch) == '?') || ((ch) == ':') || \
             ((ch) == '+') || ((ch) == '$'))
 
+#define IS_PARAM_UNRESERVED(ch)                                                           \
+    (((ch) == '[') || ((ch) == ']') || ((ch) == '/') || ((ch) == ':') || ((ch) == '&') || \
+            ((ch) == '+') || ((ch) == '$'))
+
 #define IS_ESCAPED(ch1, ch2, ch3) (((ch1) == '%') && (IS_HEXDIG((ch2))) && (IS_HEXDIG((ch3))))
 
 // clang-format off
@@ -198,9 +203,9 @@ class SipAbnfUtil
 public:
     static SIP_BOOL HasSpace(const SIP_CHAR* pszValue);
 
-    static const SIP_CHAR* SkipRightWhiteSpace(const SIP_CHAR* pStartPt, const SIP_CHAR* pEndPt);
+    static const SIP_CHAR* SkipRightWhiteSpace(const SIP_CHAR* pStartPt, const SIP_CHAR* pLastPt);
 
-    static SIP_BOOL FindActualPosition(const SIP_CHAR* pStartPt, const SIP_CHAR* pEndPt,
+    static SIP_BOOL FindActualPosition(const SIP_CHAR* pStartPt, const SIP_CHAR* pLastPt,
             const SIP_CHAR*& pTempPre, const SIP_CHAR*& pTempNext, const SIP_CHAR cDelimiter);
 
     static SIP_VOID UpdateCurrentPosition(SIP_CHAR*& pMsgBuffer);
@@ -208,20 +213,21 @@ public:
     static SIP_VOID Append(SIP_CHAR*& pMsgBuffer, const SIP_CHAR* pszSrc);
 
     static SIP_BOOL FindWhiteSpace(
-            const SIP_CHAR* pStartPt, const SIP_CHAR* pEndPt, const SIP_CHAR*& pTempLoc);
+            const SIP_CHAR* pStartPt, const SIP_CHAR* pLastPt, const SIP_CHAR*& pTempLoc);
 
-    static const SIP_CHAR* SkipWhiteSpaceFromLeft(const SIP_CHAR* pStartPt, const SIP_CHAR* pEndPt);
+    static const SIP_CHAR* SkipWhiteSpaceFromLeft(
+            const SIP_CHAR* pStartPt, const SIP_CHAR* pLastPt);
 
     static const SIP_CHAR* SkipWhiteSpaceFromRight(
-            const SIP_CHAR* pStartPt, const SIP_CHAR* pEndPt);
+            const SIP_CHAR* pStartPt, const SIP_CHAR* pLastPt);
 
-    static SIP_BOOL FindPostDelimiter(const SIP_CHAR* pStartPt, const SIP_CHAR* pEndPt,
+    static SIP_BOOL FindPostDelimiter(const SIP_CHAR* pStartPt, const SIP_CHAR* pLastPt,
             const SIP_CHAR*& pTempLoc, const SIP_CHAR cDelimiter);
 
-    static SIP_BOOL FindPreDelimiter(const SIP_CHAR* pStartPt, const SIP_CHAR* pEndPt,
+    static SIP_BOOL FindPreDelimiter(const SIP_CHAR* pStartPt, const SIP_CHAR* pLastPt,
             const SIP_CHAR*& pTempLoc, const SIP_CHAR cDelimiter);
 
-    static SIP_CHAR* CreateString(const SIP_CHAR* pStartPt, const SIP_CHAR* pEndPt);
+    static SIP_CHAR* CreateString(const SIP_CHAR* pStartPt, const SIP_CHAR* pLastPt);
 
     static SIP_BOOL FindCrlf(
             const SIP_CHAR* pStartPt, const SIP_CHAR* pEndPt, const SIP_CHAR*& pTempLoc);
@@ -229,7 +235,7 @@ public:
     static SIP_BOOL FindTerminatingCrlf(const SIP_CHAR* pStartPoint, const SIP_CHAR* pEndPoint,
             const SIP_CHAR*& pLocation, SIP_BOOL& bHdrEnd);
 
-    static const SIP_CHAR* SkipConsecutiveCrlf(const SIP_CHAR* pStartPt);
+    static const SIP_CHAR* SkipConsecutiveCrlf(const SIP_CHAR* pStartPt, const SIP_CHAR* pEndPt);
 };
 
 #endif  //__SIP_ABNF_UTIL_H__

@@ -614,6 +614,31 @@ const AString& SipAddress::GetUserPart() const
 }
 
 PUBLIC
+IMS_BOOL SipAddress::IsSameIpAndPort(IN const SipAddress& objOther) const
+{
+    if (GetPort() != objOther.GetPort())
+    {
+        return IMS_FALSE;
+    }
+
+    IpAddress objIp(GetHost());
+
+    if (!objIp.IsIPv4Address() && !objIp.IsIPv6Address())
+    {
+        return IMS_FALSE;
+    }
+
+    IpAddress objOtherIp(objOther.GetHost());
+
+    if (!objOtherIp.IsIPv4Address() && !objOtherIp.IsIPv6Address())
+    {
+        return IMS_FALSE;
+    }
+
+    return objIp.Equals(objOtherIp);
+}
+
+PUBLIC
 IMS_BOOL SipAddress::IsServiceUrn() const
 {
     if (m_bIsWildcard)
@@ -1302,7 +1327,7 @@ IMS_BOOL SipAddress::CompareTelUris(IN const SipAddress& objAddress) const
 
             for (IMS_UINT32 j = 0; j < objAddress.m_objParams.GetSize(); ++j)
             {
-                const SipParameter* pOtherParam = objAddress.m_objParams.GetAt(i);
+                const SipParameter* pOtherParam = objAddress.m_objParams.GetAt(j);
 
                 if (pOtherParam->GetName().EqualsIgnoreCase(PARAM_PHONE_CONTEXT))
                 {

@@ -22,7 +22,6 @@ import static com.android.imsstack.base.TestAppContext.SUB_ID_2;
 import static com.android.imsstack.base.ImsPrivateProperties.Persistent.KEY_CONFIG_IMPI;
 import static com.android.imsstack.base.ImsPrivateProperties.Persistent.KEY_TEST_IMS_DISABLED;
 
-import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -152,6 +151,11 @@ public class ConfigAgentTest {
                 .getResources().getXml(R.xml.carrier_config_override);
         when(mContext.getResources().getXml(eq(R.xml.carrier_config_override)))
                 .thenReturn(mCarrierConfigOverrideParser);
+        when(mContext.getResources().getStringArray(
+                eq(R.array.config_carrier_config_device_to_device_family_map)))
+                .thenReturn(new String[0]);
+        when(mContext.getResources().getString(
+                eq(R.string.config_carrier_config_default_device_override))).thenReturn("");
         doReturn(mFileIs).when(mContext).openFileInput(any());
         doReturn(mFileOs).when(mContext).openFileOutput(any(), anyInt());
         doReturn(true).when(mContext).deleteFile(any());
@@ -244,80 +248,6 @@ public class ConfigAgentTest {
 
     @Test
     @SmallTest
-    public void testOverrideHiddenBundleWhenHiddenKeyExists() {
-        // CarrierConfigManager bundle contains the AP IMS hidden key
-        PersistableBundle configBundle = buildLoadedConfigBundle();
-        addHiddenKeyToBundle(configBundle);
-
-        // Test overrideHiddenConfigs()
-        mConfigAgent.overrideHiddenConfigs(SUB_ID_1, configBundle);
-
-        // overrideHiddenConfigs() should update private keys from a content of the hidden key
-        verifyPublicConfigIsNotUpdated(configBundle);
-        verifyHiddenConfigIsUpdated(configBundle);
-        verifyHiddenConfigIsNotExist(configBundle);
-    }
-
-    @Test
-    @SmallTest
-    public void testOverrideHiddenBundleWhenHiddenKeyNotExists() {
-        // CarrierConfigManager bundle does not have the AP IMS hidden key
-        PersistableBundle configBundle = buildLoadedConfigBundle();
-
-        // Test overrideHiddenConfigs()
-        mConfigAgent.overrideHiddenConfigs(SUB_ID_1, configBundle);
-
-        // overrideHiddenConfigs() should not update private keys from the hidden key bundle
-        verifyPublicConfigIsNotUpdated(configBundle);
-        verifyHiddenConfigIsNotUpdated(configBundle);
-        verifyHiddenConfigIsNotExist(configBundle);
-    }
-
-    @Test
-    @SmallTest
-    public void testOverrideHiddenBundleWhenHiddenKeyEmpty() {
-        // CarrierConfigManager bundle contains the AP IMS hidden key, but it is empty
-        PersistableBundle configBundle = buildLoadedConfigBundle();
-        configBundle.putPersistableBundle(CarrierConfig.ApIms.KEY_CARRIER_CONFIG_BUNDLE,
-                new PersistableBundle());
-
-        // Test overrideHiddenConfigs()
-        mConfigAgent.overrideHiddenConfigs(SUB_ID_1, configBundle);
-
-        // overrideHiddenConfigs() should not update private keys from the hidden key bundle
-        verifyPublicConfigIsNotUpdated(configBundle);
-        verifyHiddenConfigIsNotUpdated(configBundle);
-        verifyHiddenConfigIsNotExist(configBundle);
-    }
-
-    @Test
-    @SmallTest
-    public void testOverrideConfigWithHiddenKeyWhenCarrierConfigHasHiddenKey() {
-        // CarrierConfig has public IMS keys and the hidden key
-        PersistableBundle carrierConfigBundle = buildCarrierConfigBundleWithPublicKeys();
-        addHiddenKeyToBundle(carrierConfigBundle);
-        setUpCarrierConfig(carrierConfigBundle);
-
-        // Asset has private keys
-        ConfigAgent spyConfigAgent = spy(mConfigAgent);
-        doReturn(buildAssetConfigBundle()).when(spyConfigAgent).readCarrierConfig(anyInt(), any());
-
-        // Test updateCarrierConfig()
-        spyConfigAgent.init(mContext);
-        SimCarrierId scid = new SimCarrierId.Builder().build();
-        spyConfigAgent.updateCarrierConfig(SUB_ID_1, scid);
-
-        // updateCarrierConfig() should save public IMS keys to CarrierConfig
-        CarrierConfig carrierConfig = spyConfigAgent.getCarrierConfig();
-        PersistableBundle resultConfig = carrierConfig.getConfig();
-        verifyPublicConfigIsUpdated(resultConfig);
-        // updateCarrierConfig() should override private keys by a content of the hidden key
-        verifyHiddenConfigIsUpdated(resultConfig);
-        verifyHiddenConfigIsNotExist(resultConfig);
-    }
-
-    @Test
-    @SmallTest
     public void testUpdateCarrierConfigWithParentChildRelationship() throws IOException {
         AssetManager am = mContext.getAssets();
         mConfigAgent.init(mContext);
@@ -373,6 +303,126 @@ public class ConfigAgentTest {
         assertEquals(valueInt, cc.getInt(keyInt));
         assertEquals(valueBool, cc.getBoolean(keyBool));
         assertEquals(valueString, cc.getString(keyString));
+    }
+
+    @Test
+    @SmallTest
+    public void testUpdateCarrierConfigWithCarrierConfigOverride() throws IOException {
+        AssetManager am = mContext.getAssets();
+        mConfigAgent.init(mContext);
+
+        final String[] testOverrideFiles = new String[] {
+                "carrier_config_carrierid_20001_TestOverride.xml" };
+        final String keyInt = "ims.ims_test_int";
+        final String keyString = "ims.ims_test_string";
+        final int valueIntOverride = 999;
+        final String valueStringBase = "base-string";
+        final String xmlBase =
+                "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+                + "<carrier_config>\n"
+                + "<int name=\"" + keyInt + "\" value=\"100\"/>\n"
+                + "<string name=\"" + keyString + "\">" + valueStringBase + "</string>\n"
+                + "</carrier_config>";
+        final String xmlOverride =
+                "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+                + "<carrier_config>\n"
+                + "<int name=\"" + keyInt + "\" value=\"" + valueIntOverride + "\"/>\n"
+                + "</carrier_config>";
+        final String[] testBaseFiles = new String[] {
+                "carrier_config_carrierid_20001_TestBase.xml" };
+
+        when(am.list(eq(CarrierConfig.CARRIER_CONFIG))).thenReturn(testBaseFiles);
+        when(am.list(eq(CarrierConfig.CARRIER_CONFIG_OVERRIDE))).thenReturn(testOverrideFiles);
+        when(am.list(eq(CarrierConfig.PUBLIC_CARRIER_CONFIG))).thenReturn(new String[0]);
+
+        ByteArrayInputStream configXmlBase =
+                new ByteArrayInputStream(xmlBase.getBytes(StandardCharsets.UTF_8));
+        ByteArrayInputStream configXmlOverride =
+                new ByteArrayInputStream(xmlOverride.getBytes(StandardCharsets.UTF_8));
+        when(am.open(eq(CarrierConfig.CARRIER_CONFIG + "/" + testBaseFiles[0])))
+                .thenReturn(configXmlBase);
+        when(am.open(eq(CarrierConfig.CARRIER_CONFIG_OVERRIDE + "/" + testOverrideFiles[0])))
+                .thenReturn(configXmlOverride);
+
+        SimCarrierId scid = new SimCarrierId.Builder()
+                .setCarrierId(20001)
+                .build();
+        mConfigAgent.updateCarrierConfig(SUB_ID_1, scid);
+
+        CarrierConfig cc = mConfigAgent.getCarrierConfig();
+        assertEquals(valueIntOverride, cc.getInt(keyInt));
+        assertEquals(valueStringBase, cc.getString(keyString));
+    }
+
+    @Test
+    @SmallTest
+    public void testUpdateCarrierConfigWithDeviceSpecificCarrierConfigOverride()
+            throws IOException {
+        AssetManager am = mContext.getAssets();
+        mConfigAgent.init(mContext);
+
+        final String deviceName = android.os.Build.DEVICE;
+        final String deviceFamily = "phone";
+        final String keyInt = "ims.device_override_int";
+        final int valueInt = 777;
+
+        when(mContext.getResources().getStringArray(
+                eq(R.array.config_carrier_config_device_to_device_family_map)))
+                .thenReturn(new String[] { deviceName + ":" + deviceFamily });
+
+        final String xmlDeviceOverride =
+                "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+                + "<carrier_config>\n"
+                + "<int name=\"" + keyInt + "\" value=\"" + valueInt + "\"/>\n"
+                + "</carrier_config>";
+        ByteArrayInputStream configXml =
+                new ByteArrayInputStream(xmlDeviceOverride.getBytes(StandardCharsets.UTF_8));
+
+        when(am.open(eq(CarrierConfig.CARRIER_CONFIG_OVERRIDE + "/" + deviceFamily + ".xml")))
+                .thenReturn(configXml);
+
+        SimCarrierId scid = new SimCarrierId.Builder().build();
+        mConfigAgent.updateCarrierConfig(SUB_ID_1, scid);
+
+        CarrierConfig cc = mConfigAgent.getCarrierConfig();
+        assertEquals(valueInt, cc.getInt(keyInt));
+    }
+
+    @Test
+    @SmallTest
+    public void testCheckFiltersWithDeviceAttribute() throws IOException {
+        AssetManager am = mContext.getAssets();
+        mConfigAgent.init(mContext);
+
+        final String currentDevice = android.os.Build.DEVICE;
+        final String matchedKey = "ims.matched_device_key";
+        final String unmatchedKey = "ims.unmatched_device_key";
+
+        final String xmlWithDeviceFilter =
+                "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+                + "<carrier_config_list>\n"
+                + "<carrier_config device=\"" + currentDevice + "\">\n"
+                + "<boolean name=\"" + matchedKey + "\" value=\"true\"/>\n"
+                + "</carrier_config>\n"
+                + "<carrier_config device=\"other_non_matching_device\">\n"
+                + "<boolean name=\"" + unmatchedKey + "\" value=\"true\"/>\n"
+                + "</carrier_config>\n"
+                + "</carrier_config_list>";
+        final String[] testFiles = new String[] { "carrier_config_carrierid_20002_TestDevice.xml" };
+        ByteArrayInputStream configXml =
+                new ByteArrayInputStream(xmlWithDeviceFilter.getBytes(StandardCharsets.UTF_8));
+
+        when(am.list(eq(CarrierConfig.CARRIER_CONFIG))).thenReturn(testFiles);
+        when(am.open(eq(CarrierConfig.CARRIER_CONFIG + "/" + testFiles[0]))).thenReturn(configXml);
+
+        SimCarrierId scid = new SimCarrierId.Builder()
+                .setCarrierId(20002)
+                .build();
+        mConfigAgent.updateCarrierConfig(SUB_ID_1, scid);
+
+        CarrierConfig cc = mConfigAgent.getCarrierConfig();
+        assertTrue(cc.getBoolean(matchedKey));
+        assertFalse(cc.getBoolean(unmatchedKey));
     }
 
     @Test
@@ -962,104 +1012,5 @@ public class ConfigAgentTest {
         while (!mTestableLooper.getLooper().getQueue().isIdle()) {
             mTestableLooper.processAllMessages();
         }
-    }
-
-    private static PersistableBundle buildLoadedConfigBundle() {
-        PersistableBundle configBundle = new PersistableBundle();
-
-        configBundle.putInt("TEST_KEY_PUBLIC_INT", 1);
-        configBundle.putInt("TEST_KEY_PRIVATE_INT", 0);
-        configBundle.putString("TEST_KEY_PUBLIC_STRING", "static_value");
-        configBundle.putString("TEST_KEY_PRIVATE_STRING", "default_value");
-        configBundle.putBoolean("TEST_KEY_PUBLIC_BOOLEAN", false);
-        configBundle.putBoolean("TEST_KEY_PRIVATE_BOOLEAN", true);
-        configBundle.putIntArray("TEST_KEY_PUBLIC_INT_ARRAY", new int[]{0, 1});
-        configBundle.putIntArray("TEST_KEY_PRIVATE_INT_ARRAY", null);
-        PersistableBundle nestedBundle = new PersistableBundle();
-        nestedBundle.putInt("NESTED_KEY_INT", -1);
-        configBundle.putPersistableBundle("TEST_KEY_PRIVATE_BUNDLE", nestedBundle);
-
-        return configBundle;
-    }
-
-    private static PersistableBundle buildCarrierConfigBundleWithPublicKeys() {
-        PersistableBundle carrierConfigBundle = new PersistableBundle();
-
-        carrierConfigBundle.putInt("TEST_KEY_PUBLIC_INT", 100);
-        carrierConfigBundle.putString("TEST_KEY_PUBLIC_STRING", "public_value");
-        carrierConfigBundle.putBoolean("TEST_KEY_PUBLIC_BOOLEAN", true);
-        carrierConfigBundle.putIntArray("TEST_KEY_PUBLIC_INT_ARRAY", new int[]{9999});
-
-        return carrierConfigBundle;
-    }
-
-    private static void addHiddenKeyToBundle(PersistableBundle bundle) {
-        PersistableBundle hiddenKeyBundle = new PersistableBundle();
-
-        hiddenKeyBundle.putInt("TEST_KEY_PRIVATE_INT", 1);
-        hiddenKeyBundle.putString("TEST_KEY_PRIVATE_STRING", "overridden_value");
-        hiddenKeyBundle.putBoolean("TEST_KEY_PRIVATE_BOOLEAN", false);
-        hiddenKeyBundle.putIntArray("TEST_KEY_PRIVATE_INT_ARRAY", new int[]{3600, 1800});
-        PersistableBundle nestedBundleInHidden = new PersistableBundle();
-        nestedBundleInHidden.putInt("NESTED_KEY_INT", 11);
-        nestedBundleInHidden.putString("NESTED_KEY_STRING", "volte");
-        hiddenKeyBundle.putPersistableBundle("TEST_KEY_PRIVATE_BUNDLE", nestedBundleInHidden);
-
-        bundle.putPersistableBundle(CarrierConfig.ApIms.KEY_CARRIER_CONFIG_BUNDLE,
-                hiddenKeyBundle);
-    }
-
-    private static PersistableBundle buildAssetConfigBundle() {
-        PersistableBundle configBundle = new PersistableBundle();
-
-        configBundle.putInt("TEST_KEY_PRIVATE_INT", 0);
-        configBundle.putString("TEST_KEY_PRIVATE_STRING", "default_value");
-        configBundle.putBoolean("TEST_KEY_PRIVATE_BOOLEAN", true);
-        configBundle.putIntArray("TEST_KEY_PRIVATE_INT_ARRAY", null);
-        PersistableBundle nestedBundle = new PersistableBundle();
-        nestedBundle.putInt("NESTED_KEY_INT", -1);
-        configBundle.putPersistableBundle("TEST_KEY_PRIVATE_BUNDLE", nestedBundle);
-
-        return configBundle;
-    }
-
-    private static void verifyPublicConfigIsUpdated(PersistableBundle configBundle) {
-        assertEquals(100, configBundle.getInt("TEST_KEY_PUBLIC_INT"));
-        assertEquals("public_value", configBundle.getString("TEST_KEY_PUBLIC_STRING"));
-        assertEquals(true, configBundle.getBoolean("TEST_KEY_PUBLIC_BOOLEAN"));
-        assertArrayEquals(new int[]{9999}, configBundle.getIntArray("TEST_KEY_PUBLIC_INT_ARRAY"));
-    }
-
-    private static void verifyPublicConfigIsNotUpdated(PersistableBundle configBundle) {
-        assertEquals(1, configBundle.getInt("TEST_KEY_PUBLIC_INT"));
-        assertEquals("static_value", configBundle.getString("TEST_KEY_PUBLIC_STRING"));
-        assertEquals(false, configBundle.getBoolean("TEST_KEY_PUBLIC_BOOLEAN"));
-        assertArrayEquals(new int[]{0, 1}, configBundle.getIntArray("TEST_KEY_PUBLIC_INT_ARRAY"));
-    }
-
-    private static void verifyHiddenConfigIsUpdated(PersistableBundle configBundle) {
-        assertEquals(1, configBundle.getInt("TEST_KEY_PRIVATE_INT"));
-        assertEquals("overridden_value", configBundle.getString("TEST_KEY_PRIVATE_STRING"));
-        assertEquals(false, configBundle.getBoolean("TEST_KEY_PRIVATE_BOOLEAN"));
-        assertArrayEquals(new int[]{3600, 1800},
-                configBundle.getIntArray("TEST_KEY_PRIVATE_INT_ARRAY"));
-        PersistableBundle outputNestedBundle =
-                configBundle.getPersistableBundle("TEST_KEY_PRIVATE_BUNDLE");
-        assertEquals(11, outputNestedBundle.getInt("NESTED_KEY_INT"));
-        assertEquals("volte", outputNestedBundle.getString("NESTED_KEY_STRING"));
-    }
-
-    private static void verifyHiddenConfigIsNotUpdated(PersistableBundle configBundle) {
-        assertEquals(0, configBundle.getInt("TEST_KEY_PRIVATE_INT"));
-        assertEquals("default_value", configBundle.getString("TEST_KEY_PRIVATE_STRING"));
-        assertEquals(true, configBundle.getBoolean("TEST_KEY_PRIVATE_BOOLEAN"));
-        assertEquals(null, configBundle.getIntArray("TEST_KEY_PRIVATE_INT_ARRAY"));
-        PersistableBundle outputNestedBundle =
-                configBundle.getPersistableBundle("TEST_KEY_PRIVATE_BUNDLE");
-        assertEquals(-1, outputNestedBundle.getInt("NESTED_KEY_INT"));
-    }
-
-    private static void verifyHiddenConfigIsNotExist(PersistableBundle configBundle) {
-        assertFalse(configBundle.containsKey(CarrierConfig.ApIms.KEY_CARRIER_CONFIG_BUNDLE));
     }
 }

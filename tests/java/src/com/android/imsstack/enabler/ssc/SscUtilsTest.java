@@ -34,6 +34,9 @@ import com.android.imsstack.core.agents.SimInterface;
 import com.android.imsstack.core.agents.SubsInfoInterface;
 import com.android.imsstack.core.agents.TelephonyInterface;
 import com.android.imsstack.core.config.CarrierConfig;
+import com.android.imsstack.enabler.ssc.data.CbServiceQueryData;
+import com.android.imsstack.enabler.ssc.data.CfServiceQueryData;
+import com.android.imsstack.enabler.ssc.data.SscServiceQueryData;
 
 import org.junit.After;
 import org.junit.Before;
@@ -540,6 +543,110 @@ public class SscUtilsTest {
 
     @Test
     @SmallTest
+    public void getNumberFromUri_caseInsensitive() {
+        assertEquals("+1234567890", mSscUtils.getNumberFromUri(SLOT_0, "TEL:+1234567890"));
+        assertEquals("+1234567890",
+                mSscUtils.getNumberFromUri(SLOT_0, "SIP:+1234567890@operator.com"));
+        assertEquals("+1234567890",
+                mSscUtils.getNumberFromUri(SLOT_0, "SIPS:+1234567890@operator.com"));
+        assertEquals("+1234567890",
+                mSscUtils.getNumberFromUri(SLOT_0, "Sip:+1234567890@operator.com"));
+    }
+
+    @Test
+    @SmallTest
+    public void isQueryByRuleId_nonRuleIdBasedQuery() {
+        SscConfig.setConfigInterface(SLOT_0, mMockConfigInterface);
+        when(mMockCarrierConfig.getBoolean(CarrierConfig.ImsSs.KEY_UT_QUERY_BY_RULE_ID_BOOL))
+                .thenReturn(true);
+
+        SscServiceQueryData data = new CfServiceQueryData(SLOT_0, ESsType.CF,
+                SscConstant.EVENT_SSC_QUERY_CF, 1, SscConstant.CONDITION_CFNR, "", 0);
+        assertFalse(SscUtils.isQueryByRuleId(data));
+
+        data = new CfServiceQueryData(SLOT_0, ESsType.CF,
+                SscConstant.EVENT_SSC_QUERY_CF, 1, SscConstant.CONDITION_CFA, "", 0);
+        assertFalse(SscUtils.isQueryByRuleId(data));
+
+        data = new CfServiceQueryData(SLOT_0, ESsType.CF,
+                SscConstant.EVENT_SSC_QUERY_CF, 1, SscConstant.CONDITION_CFAC, "", 0);
+        assertFalse(SscUtils.isQueryByRuleId(data));
+
+        data = new SscServiceQueryData(SLOT_0, ESsType.CW,
+                SscConstant.EVENT_SSC_QUERY_CW, 1, -1);
+        assertFalse(SscUtils.isQueryByRuleId(data));
+
+        data = new SscServiceQueryData(SLOT_0, ESsType.OIP,
+                SscConstant.EVENT_SSC_QUERY_OIP, 1, -1);
+        assertFalse(SscUtils.isQueryByRuleId(data));
+
+        data = new SscServiceQueryData(SLOT_0, ESsType.OIR,
+                SscConstant.EVENT_SSC_QUERY_OIR, 1, -1);
+        assertFalse(SscUtils.isQueryByRuleId(data));
+
+        data = new SscServiceQueryData(SLOT_0, ESsType.TIP,
+                SscConstant.EVENT_SSC_QUERY_TIP, 1, -1);
+        assertFalse(SscUtils.isQueryByRuleId(data));
+
+        data = new SscServiceQueryData(SLOT_0, ESsType.TIR,
+                SscConstant.EVENT_SSC_QUERY_TIR, 1, -1);
+        assertFalse(SscUtils.isQueryByRuleId(data));
+
+        SscConfig.clear(SLOT_0);
+    }
+
+    @Test
+    @SmallTest
+    public void isQueryByRuleId_ruleIdBasedQuery() {
+        SscConfig.setConfigInterface(SLOT_0, mMockConfigInterface);
+        when(mMockCarrierConfig.getBoolean(CarrierConfig.ImsSs.KEY_UT_QUERY_BY_RULE_ID_BOOL))
+                .thenReturn(true);
+
+        SscServiceQueryData data = new CfServiceQueryData(SLOT_0, ESsType.CF,
+                SscConstant.EVENT_SSC_QUERY_CF, 1, SscConstant.CONDITION_CFU, "", 0);
+        assertTrue(SscUtils.isQueryByRuleId(data));
+
+        data = new CfServiceQueryData(SLOT_0, ESsType.CF,
+                SscConstant.EVENT_SSC_QUERY_CF, 1, SscConstant.CONDITION_CFB, "", 0);
+        assertTrue(SscUtils.isQueryByRuleId(data));
+
+        data = new CfServiceQueryData(SLOT_0, ESsType.CF,
+                SscConstant.EVENT_SSC_QUERY_CF, 1, SscConstant.CONDITION_CFNRC, "", 0);
+        assertTrue(SscUtils.isQueryByRuleId(data));
+
+        data = new CfServiceQueryData(SLOT_0, ESsType.CF,
+                SscConstant.EVENT_SSC_QUERY_CF, 1, SscConstant.CONDITION_CFNL, "", 0);
+        assertTrue(SscUtils.isQueryByRuleId(data));
+
+        data = new CbServiceQueryData(SLOT_0, ESsType.ICB,
+                SscConstant.EVENT_SSC_QUERY_CB, 1, SscConstant.CONDITION_BAIC, 0);
+        assertTrue(SscUtils.isQueryByRuleId(data));
+
+        data = new CbServiceQueryData(SLOT_0, ESsType.OCB,
+                SscConstant.EVENT_SSC_QUERY_CB, 1, SscConstant.CONDITION_BAOC, 0);
+        assertTrue(SscUtils.isQueryByRuleId(data));
+
+        data = new CbServiceQueryData(SLOT_0, ESsType.OCB,
+                SscConstant.EVENT_SSC_QUERY_CB, 1, SscConstant.CONDITION_BOIC, 0);
+        assertTrue(SscUtils.isQueryByRuleId(data));
+
+        data = new CbServiceQueryData(SLOT_0, ESsType.OCB,
+                SscConstant.EVENT_SSC_QUERY_CB, 1, SscConstant.CONDITION_BOIC_EXHC, 0);
+        assertTrue(SscUtils.isQueryByRuleId(data));
+
+        data = new CbServiceQueryData(SLOT_0, ESsType.ICB,
+                SscConstant.EVENT_SSC_QUERY_CB, 1, SscConstant.CONDITION_BIC_WR, 0);
+        assertTrue(SscUtils.isQueryByRuleId(data));
+
+        data = new CbServiceQueryData(SLOT_0, ESsType.ICB,
+                SscConstant.EVENT_SSC_QUERY_CB, 1, SscConstant.CONDITION_ACR, 0);
+        assertTrue(SscUtils.isQueryByRuleId(data));
+
+        SscConfig.clear(SLOT_0);
+    }
+
+    @Test
+    @SmallTest
     public void convertToImsRadioNetworkType() {
         assertEquals(ImsRadioInterface.ACCESS_NETWORK_TYPE_IWLAN,
                 SscUtils.convertToImsRadioNetworkType(TelephonyManager.NETWORK_TYPE_IWLAN));
@@ -654,6 +761,9 @@ public class SscUtilsTest {
         assertEquals(SscConfig.SERVICE_TYPE_BOIC_EXHC,
                 SscUtils.getSupplementaryServiceTypeForCarrierConfig(ESsType.OCB,
                         SscConstant.CONDITION_BOIC_EXHC));
+        assertEquals(SscConfig.SERVICE_TYPE_OBS,
+                SscUtils.getSupplementaryServiceTypeForCarrierConfig(ESsType.OCB,
+                        SscConstant.CONDITION_OBS));
         assertEquals(SscConfig.SERVICE_TYPE_INVALID,
                 SscUtils.getSupplementaryServiceTypeForCarrierConfig(ESsType.OCB,
                         SscConstant.CONDITION_INVALID));
@@ -667,6 +777,9 @@ public class SscUtilsTest {
         assertEquals(SscConfig.SERVICE_TYPE_ACR,
                 SscUtils.getSupplementaryServiceTypeForCarrierConfig(ESsType.ICB,
                         SscConstant.CONDITION_ACR));
+        assertEquals(SscConfig.SERVICE_TYPE_IBS,
+                SscUtils.getSupplementaryServiceTypeForCarrierConfig(ESsType.ICB,
+                        SscConstant.CONDITION_IBS));
         assertEquals(SscConfig.SERVICE_TYPE_INVALID,
                 SscUtils.getSupplementaryServiceTypeForCarrierConfig(ESsType.ICB,
                         SscConstant.CONDITION_INVALID));
@@ -710,6 +823,10 @@ public class SscUtilsTest {
                 SscUtils.getConditionFromSsType(SscConfig.SERVICE_TYPE_ACR));
 
         // Test other service types (should return CONDITION_INVALID).
+        assertEquals(SscConstant.CONDITION_INVALID,
+                SscUtils.getConditionFromSsType(SscConfig.SERVICE_TYPE_OBS));
+        assertEquals(SscConstant.CONDITION_INVALID,
+                SscUtils.getConditionFromSsType(SscConfig.SERVICE_TYPE_IBS));
         assertEquals(SscConstant.CONDITION_INVALID,
                 SscUtils.getConditionFromSsType(SscConfig.SERVICE_TYPE_CW));
         assertEquals(SscConstant.CONDITION_INVALID,

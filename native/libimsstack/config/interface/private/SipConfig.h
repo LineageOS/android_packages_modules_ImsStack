@@ -181,6 +181,10 @@ public:
     {
         return HasFeature(SIP_FEATURE_CAPS_IGNORE_UDP_TRANSPORT_PARAMETER_FOR_OUTGOING_REQUEST);
     }
+    inline IMS_BOOL IsImplicitRouteUsedForOutgoingRequest() const
+    {
+        return HasFeature(SIP_FEATURE_CAPS_USE_IMPLICIT_ROUTE_FOR_OUTGOING_REQUEST);
+    }
     inline IMS_BOOL IsSessionIdHeaderSupported() const
     {
         return HasFeature(SIP_FEATURE_CAPS_SUPPORT_SESSION_ID_HEADER);
@@ -190,6 +194,10 @@ public:
         return HasFeature(SIP_FEATURE_CAPS_LOCAL_TIMEZONE_PARAM_IN_PANI_HEADER);
     }
     inline IMS_SINT32 GetHideMacInPaniHeaderPolicy() const { return m_nHideMacInPaniHeader; }
+    inline IMS_BOOL IsTransportParameterIgnoredForContactUriComparison() const
+    {
+        return m_bIgnoreTransportParameterForContactUriComparison;
+    }
     inline IMS_SINT32 GetRegContactUserInfoPart() const { return m_nRegContactUserInfoPart; }
     inline IMS_SINT32 GetRegExpiration() const
     {
@@ -210,6 +218,11 @@ public:
         return ((m_nRegExpiresMask & EXPIRES_REG_SUB) != EXPIRES_REG_SUB) ? INVALID_EXPIRATION
                                                                           : m_nRegSubExpiration;
     }
+    inline IMS_BOOL ShouldAddContentLengthForSdpInMultipartBody() const
+    {
+        return m_bAddContentLengthForSdpInMultipartBody;
+    }
+    inline IMS_BOOL ShouldSkipRequestUriValidation() const { return m_bSkipRequestUriValidation; }
 
     inline const SipConfigV* GetServiceConfig() const { return m_pSipConfigV; }
 
@@ -291,6 +304,8 @@ private:
 
     IMS_SINT32 m_nHideMacInPaniHeader;
     IMS_SINT32 m_nSupportMultipleReg;
+    IMS_BOOL m_bIgnoreTransportParameterForContactUriComparison;
+    IMS_BOOL m_bSkipRequestUriValidation;
 
     // Registration parameters
     enum
@@ -306,6 +321,7 @@ private:
     AStringArray m_objAllowMethods;
     IMS_BOOL m_bRegSubscription;
     IMS_SINT32 m_nRegSubExpiration;
+    IMS_BOOL m_bAddContentLengthForSdpInMultipartBody;
 
     // SERVICE SPECIFIC SIP CONFIGURATIONS
     SipConfigV* m_pSipConfigV;

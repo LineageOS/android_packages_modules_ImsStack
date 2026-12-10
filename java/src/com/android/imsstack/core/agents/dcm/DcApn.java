@@ -26,6 +26,9 @@ import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyManager;
 import android.telephony.data.ApnSetting;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.VisibleForTesting;
+
 import com.android.imsstack.base.AppContext;
 import com.android.imsstack.base.MSimUtils;
 import com.android.imsstack.base.SystemServiceProxy.ConnectivityManagerProxy;
@@ -40,7 +43,8 @@ import com.android.imsstack.core.agents.dcmif.EIpVersion;
 import com.android.imsstack.core.agents.dcmif.IApn;
 import com.android.imsstack.core.agents.dcmif.IDcApn;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
+import com.android.imsstack.util.IndentingPrintWriter;
+import com.android.imsstack.util.LocalLog;
 
 import java.io.FileDescriptor;
 import java.io.IOException;
@@ -82,6 +86,8 @@ public class DcApn implements IDcApn {
     @VisibleForTesting
     protected PreciseDcStateListener mPreciseDcStateListener = null;
     private Sim.Listener mSimListener;
+    private static final int MAX_LOG_SIZE = 100;
+    private final LocalLog mLocalLog = new LocalLog(MAX_LOG_SIZE);
 
     // Public methods --------------------------------------------
     public DcApn(int slotId) {
@@ -91,7 +97,7 @@ public class DcApn implements IDcApn {
 
     @Override
     public void init(Context context) {
-        ImsLog.d(mSlotId, "");
+        logd("init");
 
         if (context == null) {
             return;
@@ -104,6 +110,10 @@ public class DcApn implements IDcApn {
         mSimListener = new Sim.Listener() {
                 @Override
                 public void onSimStateChanged() {
+                    updateSubscription();
+                }
+                @Override
+                public void onSubscriptionChanged() {
                     updateSubscription();
                 }
             };
@@ -122,52 +132,54 @@ public class DcApn implements IDcApn {
 
     @Override
     public void cleanup() {
-        ImsLog.d(mSlotId, "");
+        synchronized (mLock) {
+            logd("cleanup");
 
-        if (mSimListener != null) {
-            SimInterface sim = AgentFactory.getInstance().getAgent(SimInterface.class, mSlotId);
-            if (sim != null) {
-                sim.removeListener(mSimListener);
+            if (mSimListener != null) {
+                SimInterface sim = AgentFactory.getInstance().getAgent(SimInterface.class, mSlotId);
+                if (sim != null) {
+                    sim.removeListener(mSimListener);
+                }
+                mSimListener = null;
             }
-            mSimListener = null;
-        }
 
-        if (mPreciseDcStateListener != null) {
-            mPreciseDcStateListener.unregister();
-            mPreciseDcStateListener = null;
-        }
+            if (mPreciseDcStateListener != null) {
+                mPreciseDcStateListener.unregister();
+                mPreciseDcStateListener = null;
+            }
 
-        cleanUpApns();
-        mMapLocalIP.clear();
+            cleanUpApns();
+            mMapLocalIP.clear();
+        }
     }
 
     @Override
     public boolean connect(int apnType) {
-        if (!isNativeServiceReady()) {
-            ImsLog.w(mSlotId, "native is not ready, apnType = " + apnType);
-            return false;
-        }
+        synchronized (mLock) {
+            if (!isNativeServiceReady()) {
+                ImsLog.w(mSlotId, "native is not ready, apnType = " + apnType);
+                return false;
+            }
 
-        // Finally, we can get APN.
-        IApn iApn = getApnControl(apnType);
+            // Finally, we can get APN.
+            IApn iApn = getApnControl(apnType);
 
-        if (iApn == null) {
-            ImsLog.w(mSlotId, "apn is null, apnType = " + apnType);
-            return false;
-        }
+            if (iApn == null) {
+                ImsLog.w(mSlotId, "apn is null, apnType = " + apnType);
+                return false;
+            }
 
-        if (apnType == EApnType.EMERGENCY.getType() && mSubId == MSimUtils.INVALID_SUB_ID) {
-            if (mPreciseDcStateListener == null) {
-                synchronized (mLock) {
+            if (apnType == EApnType.EMERGENCY.getType() && mSubId == MSimUtils.INVALID_SUB_ID) {
+                if (mPreciseDcStateListener == null) {
                     mPreciseDcStateListener = new PreciseDcStateListener();
                     TelephonyManagerProxy tmp = AppContext.getInstance()
                             .getSystemServiceProxy(TelephonyManagerProxy.class);
                     mPreciseDcStateListener.register(tmp);
                 }
             }
+            logd("connect, apnType = " + apnType);
+            return iApn.connect();
         }
-
-        return iApn.connect();
     }
 
     @Override
@@ -179,7 +191,7 @@ public class DcApn implements IDcApn {
             ImsLog.w(mSlotId, "apn is null, apnType = " + apnType);
             return false;
         }
-
+        logd("disconnect, apnType = " + apnType);
         return iApn.disconnect();
     }
 
@@ -492,6 +504,27 @@ public class DcApn implements IDcApn {
         return apn.getIpVersion() == EIpVersion.IPV6V4.getInt();
     }
 
+    @Override
+    public void dump(@NonNull IndentingPrintWriter pw) {
+        pw.println("DcApn:");
+        pw.increaseIndent();
+        pw.println("Most recent logs:");
+        pw.increaseIndent();
+        mLocalLog.dump(pw);
+        pw.decreaseIndent();
+        pw.decreaseIndent();
+
+        Set<Integer> apnList = mMapApn.keySet();
+        Iterator<Integer> iterator = apnList.iterator();
+        while (iterator.hasNext()) {
+            Integer key = iterator.next();
+            IApn apn = mMapApn.get(key);
+            if (apn != null) {
+                apn.dump(pw);
+            }
+        }
+    }
+
     // Interface implementation methods --------------------------
     // Private/Protected methods ---------------------------------
     private void apnFactory() {
@@ -748,7 +781,7 @@ public class DcApn implements IDcApn {
         @Override
         public void onPreciseDataConnectionStateChanged(
                 PreciseDataConnectionState dataConnectionState) {
-            ImsLog.d(mSlotId, "onPreciseDataConnectionStateChanged :: " + dataConnectionState);
+            logd("onPreciseDataConnectionStateChanged :: " + dataConnectionState);
 
             ApnSetting apnSetting = dataConnectionState.getApnSetting();
             if (apnSetting == null) {
@@ -772,5 +805,10 @@ public class DcApn implements IDcApn {
     @VisibleForTesting
     protected int getSlotId(int subId) {
         return MSimUtils.getSlotId(subId);
+    }
+
+    private void logd(String s) {
+        ImsLog.d(mSlotId, s);
+        mLocalLog.log(s);
     }
 }

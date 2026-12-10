@@ -73,16 +73,19 @@ SipConfig::SipConfig(IN IMS_SINT32 nSlotId) :
         m_nListenChannel(DEFAULT_CHANNEL),
         m_nTransportType(TRANSPORT_TYPE_UDP),
         m_nMaxAllowedNetworkMtu(-1),
-        m_nTimerValue100Trying(200),
+        m_nTimerValue100Trying(0),
         m_nTcpCriterionLength(TCP_CRITERION_LEN),
         m_objTcpTimerValues(SipConfig::TcpTimerValues()),
         m_nHideMacInPaniHeader(HIDE_MAC_IN_PANI),
         m_nSupportMultipleReg(CarrierConfig::Ims::MULTIPLE_REGISTRATION_NONE),
+        m_bIgnoreTransportParameterForContactUriComparison(IMS_FALSE),
+        m_bSkipRequestUriValidation(IMS_FALSE),
         m_nRegContactUserInfoPart(CarrierConfig::Ims::REGISTRATION_CONTACT_USER_INFO_PART_UUID),
         m_nRegExpiresMask(EXPIRES_NONE),
         m_nRegExpiration(DEFAULT_EXPIRATION),
         m_bRegSubscription(IMS_TRUE),
         m_nRegSubExpiration(DEFAULT_EXPIRATION),
+        m_bAddContentLengthForSdpInMultipartBody(IMS_TRUE),
         m_pSipConfigV(IMS_NULL),
         m_pConfigurable(IMS_NULL)
 {
@@ -194,6 +197,16 @@ PROTECTED VIRTUAL IMS_BOOL SipConfig::ReadFrom()
             CarrierConfig::Ims::KEY_HIDE_MAC_ADDRESS_IN_PANI_HEADER_INT, HIDE_MAC_IN_PANI);
     m_nSupportMultipleReg = piCc->GetInt(CarrierConfig::Ims::KEY_SUPPORT_MULTIPLE_REGISTRATION_INT,
             CarrierConfig::Ims::MULTIPLE_REGISTRATION_NONE);
+    m_bIgnoreTransportParameterForContactUriComparison = piCc->GetBoolean(
+            CarrierConfig::Ims::KEY_IGNORE_TRANSPORT_PARAMETER_FOR_CONTACT_URI_COMPARISON_BOOL);
+    m_bSkipRequestUriValidation =
+            piCc->GetBoolean(CarrierConfig::Ims::KEY_SKIP_REQUEST_URI_VALIDATION_BOOL);
+
+    if (m_bSkipRequestUriValidation && !IsRequestUriValidationRequiredInMidDialog())
+    {
+        m_nSipFeatureCaps |= SIP_FEATURE_CAPS_REQUEST_URI_VALIDATION_REQUIRED_IN_MID_DIALOG;
+    }
+
     m_nRegContactUserInfoPart =
             piCc->GetInt(CarrierConfig::Ims::KEY_REGISTRATION_CONTACT_USER_INFO_PART_INT,
                     CarrierConfig::Ims::REGISTRATION_CONTACT_USER_INFO_PART_UUID);
@@ -237,6 +250,9 @@ PROTECTED VIRTUAL IMS_BOOL SipConfig::ReadFrom()
     {
         m_nRegSubExpiration = DEFAULT_EXPIRATION;
     }
+
+    m_bAddContentLengthForSdpInMultipartBody = piCc->GetBoolean(
+            CarrierConfig::Ims::KEY_ADD_CONTENT_LENGTH_FOR_SDP_IN_MULTIPART_BODY_BOOL, IMS_TRUE);
 
     IMS_TRACE_D("SIP feature caps: %08X", m_nSipFeatureCaps, 0, 0);
 
@@ -494,6 +510,11 @@ PRIVATE GLOBAL IMS_SINT32 SipConfig::ReadSipFeatureCaps(IN const ICarrierConfig*
                 CarrierConfig::Ims::KEY_IGNORE_UDP_TRANSPORT_PARAMETER_FOR_OUTGOING_REQUEST_BOOL))
     {
         nSipFeatureCaps |= SIP_FEATURE_CAPS_IGNORE_UDP_TRANSPORT_PARAMETER_FOR_OUTGOING_REQUEST;
+    }
+
+    if (piCc->GetBoolean(CarrierConfig::Ims::KEY_USE_IMPLICIT_ROUTE_FOR_OUTGOING_REQUEST_BOOL))
+    {
+        nSipFeatureCaps |= SIP_FEATURE_CAPS_USE_IMPLICIT_ROUTE_FOR_OUTGOING_REQUEST;
     }
 
     if (piCc->GetBoolean(CarrierConfig::Ims::KEY_SUPPORT_COUNTRY_PARAM_IN_PANI_HEADER_BOOL))

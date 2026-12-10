@@ -62,6 +62,7 @@ public:
     MOCK_METHOD(IMS_BOOL, IsBlockPcscfOnRegFailure, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsBlockRegOnCsCall, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsCallEndAndPdnReactivationByRegTerminated, (), (const, override));
+    MOCK_METHOD(IMS_BOOL, IsDeregRequiredWhenTtyEnabled, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsUnsecureTcpSocketOnAccomplishingRegDestroyed, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsSmsOverImsSupported, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsImsOverNrEnabled, (), (const, override));
@@ -75,6 +76,7 @@ public:
     MOCK_METHOD(IMS_BOOL, IsEmergencyReregSupportedOnIpcanChange, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsGibaSupportedForERegInRoaming, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsRegWithIpcanChangedDuringImsCallHeld, (), (const, override));
+    MOCK_METHOD(IMS_BOOL, IsIgnoreRetryTimerOnIpcanChange, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsDeregOn3gNetwork, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsImsiBasedUriPrioritized, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsIpsecInitializedWithNewPcscf, (), (const, override));
@@ -106,8 +108,12 @@ public:
     MOCK_METHOD(IMS_BOOL, IsReleaseEPdnUponECallEndInFakeMode, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsRegRequiredAfterImsCallEndOnRegHeld, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsRegRequiredAfterImsECallEndOnRegHeld, (), (const, override));
+    MOCK_METHOD(IMS_BOOL, IsPcscfAddressOnRegistrationSupported, (), (const, override));
+    MOCK_METHOD(IMS_BOOL, IsSupportSipSecurityAgreementRequired, (), (const, override));
+    MOCK_METHOD(IMS_BOOL, IsRegSupportSmsBasedOnNetwork, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsVerstatForRegistrationSupported, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsVerstatSupportedBasedOnNetworkForReg, (), (const, override));
+    MOCK_METHOD(IMS_BOOL, IsUpdateHomeDomainNameFromPAssociatedUri, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsPlmnBlockWithTimeoutOnVoiceCallUnavailable, (), (const, override));
     MOCK_METHOD(IMS_BOOL, IsWfcErrorMessageSupported, (IN IMS_SINT32 nError), (const, override));
     MOCK_METHOD(IMS_BOOL, IsVideoSupportedForEmergencyReg, (), (const, override));
@@ -115,6 +121,8 @@ public:
     MOCK_METHOD(IMS_BOOL, IsTestModeEnabled, (IN IMS_SINT32 nType), (const, override));
     MOCK_METHOD(IMS_BOOL, ShouldDisableN1ModeOnImsPduEstablishFailure, (), (const, override));
     MOCK_METHOD(IMS_BOOL, ShouldKeepExistingPcscfOnPcscfChangeDuringTheCall, (), (const, override));
+    MOCK_METHOD(IMS_BOOL, ShouldKeepPdnUpOnNetworkInitiatedDeregistration, (), (const, override));
+    MOCK_METHOD(IMS_BOOL, ShouldRemoveNetworkRequestOnVolteOff, (), (const, override));
 
     MOCK_METHOD(IMS_SINT32, GetSipTimerT1, (), (override));
     MOCK_METHOD(IMS_UINT32, GetRegistrationRetryBaseTime, (), (override));
@@ -125,6 +133,7 @@ public:
     MOCK_METHOD(IMS_SINT32, GetGeolocationPidfFormingPolicy, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetImsEstablishmentTimeForLte, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetImsEstablishmentTimeForNr, (), (const, override));
+    MOCK_METHOD(IMS_SINT32, GetImsEstablishmentTimeForWlan, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetPreferredImsDscp, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetRegistrationPreferredAccessTypeFeatureTag, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetUssdMethod, (), (const, override));
@@ -133,6 +142,7 @@ public:
     MOCK_METHOD(IMS_SINT32, GetEmergencyPreferredIpType, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetEmcRegRetryMaxCnt, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetEmcRegRetryTimerMillis, (), (const, override));
+    MOCK_METHOD(IMS_SINT32, GetERegRetryWithIpVerFallbackPolicy, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetPcscfPort, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetSipPreferredTransport, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetIpv4MtuSize, (), (const, override));
@@ -147,6 +157,7 @@ public:
             (const, override));
     MOCK_METHOD(IMS_SINT32, GetRegActualWaitTimePolicy, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetRegDefaultWaitTime, (), (const, override));
+    MOCK_METHOD(IMS_SINT32, GetRegGeolocationRoutingHeaderMode, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetRegOutOfServicePolicy, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetRoamingPreferredEmcReg, (), (const, override));
     MOCK_METHOD(IMS_SINT32, GetWaitTimeMillisForReleaseEpdnAfterEmcModeExitInFakeModeWithUicc, (),
@@ -206,9 +217,12 @@ public:
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetExtraReregErrCode, (), (override));
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetExtraRegErrWaitTime, (), (override));
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetKeepRegWithMmtelFeatureTagPolicy, (), (override));
+    MOCK_METHOD(ImsVector<IMS_SINT32>&, GetKeepRegWithSmsFeatureTagPolicy, (), (override));
+    MOCK_METHOD(ImsVector<IMS_SINT32>&, GetLingerSupportedRats, (), (override));
     MOCK_METHOD(
             ImsVector<IMS_SINT32>&, GetReregRetryErrCodeForInitRegWithSamePcscf, (), (override));
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetRegPermanentErrCode, (), (override));
+    MOCK_METHOD(ImsVector<IMS_SINT32>&, GetRegInitialOnPcscfUpdateRat, (), (override));
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetRegPermanentErrMaxCount, (), (override));
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetRegErrCodeWithoutIpsec, (), (override));
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetRegErrCodeWithRetryAfterTime, (), (override));
@@ -218,11 +232,13 @@ public:
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetReregErrCodeForCallEnd, (), (override));
     MOCK_METHOD(
             ImsVector<IMS_SINT32>&, GetReregErrCodeForInitRegWithAvailablePcscf, (), (override));
+    MOCK_METHOD(ImsVector<IMS_SINT32>&, GetReregOnPlmnChangeRat, (), (override));
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetReregErrCodeForImsPdnReactivation, (), (override));
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetUnavailableFeaturesInLimitedReg, (), (override));
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetERegErrCodeNotSupportedCommonPolicy, (), (override));
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetNetworkAttachRejectCausesForCrossStackRedial, (),
             (override));
+    MOCK_METHOD(ImsVector<AString>&, GetCountriesSimlessEmergencyRttSupported, (), (override));
     MOCK_METHOD(ImsVector<AString>&, GetPlmnsReleaseEPdnUponECallEndInFakeMode, (), (override));
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetIpsecUeClientPortRange, (), (override));
     MOCK_METHOD(ImsVector<IMS_SINT32>&, GetIpsecUeServerPortRange, (), (override));

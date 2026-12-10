@@ -332,6 +332,15 @@ public:
     virtual IMS_BOOL IsCallEndAndPdnReactivationByRegTerminated() const = 0;
 
     /**
+     * @brief Check if TTY mode triggers IMS deregistration on carriers that do not support VoLTE
+     * TTY.
+     *
+     * @return IMS_TRUE if required, IMS_FALSE if not required.
+     * @see {@code ims.dereg_required_when_tty_enabled_bool}
+     */
+    virtual IMS_BOOL IsDeregRequiredWhenTtyEnabled() const = 0;
+
+    /**
      * @brief Returns whether unsecure tcp socket is destroyed on accomplishing the registration
      *
      * @return IMS_BOOL Return whether to be applied or not
@@ -447,6 +456,15 @@ public:
      * @see {@code ims.hold_reg_with_ipcan_changed_during_ims_call_bool}
      */
     virtual IMS_BOOL IsRegWithIpcanChangedDuringImsCallHeld() const = 0;
+
+    /**
+     * @brief Returns flag indicating whether to ignore the registration retry timer and trigger
+     *        the initial registration immediately when IP-CAN changes.
+     *
+     * @return IMS_BOOL Return whether to ignore or not
+     * @see {@code ims.ignore_retry_timer_on_ipcan_change_bool}
+     */
+    virtual IMS_BOOL IsIgnoreRetryTimerOnIpcanChange() const = 0;
 
     /**
      * @brief Flag specifying whether IMS de-registers if the network is changed to 3G
@@ -680,7 +698,9 @@ public:
 
     /**
      * @brief Returns whether IMS registration is retried based on IP version fallback
-     *        from IPv6 to IPv4
+     *        between IPv6 and IPv4.
+     *        This will only apply to carriers that follow standard RFC specifications
+     *        and lack specific requirements.
      *
      * @return IMS_BOOL Return whether to be applied or not
      * @see {@code ims.reg_retry_with_ip_ver_fallback_bool}
@@ -734,6 +754,30 @@ public:
     virtual IMS_BOOL IsRegRequiredAfterImsECallEndOnRegHeld() const = 0;
 
     /**
+     * @brief Check if providing P-CSCF address during registration is supported.
+     *
+     * @return IMS_TRUE if supported, IMS_FALSE if not supported.
+     * @see {@code support_pcscf_address_on_registration_bool}
+     */
+    virtual IMS_BOOL IsPcscfAddressOnRegistrationSupported() const = 0;
+
+    /**
+     * @brief Returns flag indicating whether to support SIP Security Agreement Required.
+     *
+     * @return IMS_TRUE if supported, else IMS_FALSE
+     * @see {@code ims.support_sip_security_agreement_required_bool}
+     */
+    virtual IMS_BOOL IsSupportSipSecurityAgreementRequired() const = 0;
+
+    /**
+     * @brief Returns flag indicating whether to support sms based on network for reg.
+     *
+     * @return IMS_TRUE if supported, else IMS_FALSE
+     * @see {@code ims.support_sms_based_on_network_for_reg_bool}
+     */
+    virtual IMS_BOOL IsRegSupportSmsBasedOnNetwork() const = 0;
+
+    /**
      * @brief Flag specifying if verstat is supported for registration or not
      *
      * @return IMS_BOOL Return whether to be supported or not
@@ -749,6 +793,14 @@ public:
      * @see {@code ims.support_verstat_based_on_network_for_reg_bool}
      */
     virtual IMS_BOOL IsVerstatSupportedBasedOnNetworkForReg() const = 0;
+
+    /**
+     * @brief Indicate whether to update the home domain name from the P-Associated-URI.
+     *
+     * @return IMS_TRUE if enabled, IMS_FALSE otherwise.
+     * @see {@code ims.update_home_domain_name_from_p_associated_uri_bool}
+     */
+    virtual IMS_BOOL IsUpdateHomeDomainNameFromPAssociatedUri() const = 0;
 
     /**
      * @brief Flag specifying if service fallback is required when voice call is unavailable.
@@ -816,6 +868,23 @@ public:
      * @see {@code ims.keep_existing_pcscf_on_pcscf_change_during_the_call_bool}
      */
     virtual IMS_BOOL ShouldKeepExistingPcscfOnPcscfChangeDuringTheCall() const = 0;
+
+    /**
+     * @brief Determine whether to keep IMS PDN or release it when IMS registration is terminated by
+     * Network initiated deregistration.
+     *
+     * @return IMS_TRUE if keep IMS PDN, IMS_FALSE if release IMS PDN
+     * @see {@code ims.keep_pdn_up_on_network_initiated_deregistration_bool}
+     */
+    virtual IMS_BOOL ShouldKeepPdnUpOnNetworkInitiatedDeregistration() const = 0;
+
+    /**
+     * @brief Determine whether to remove network request when VoLTE is off.
+     *
+     * @return IMS_TRUE if remove network request, IMS_FALSE if keep network request
+     * @see {@code ims.remove_network_request_on_volte_off_bool}
+     */
+    virtual IMS_BOOL ShouldRemoveNetworkRequestOnVolteOff() const = 0;
 
     /**
      * @brief Get the SIP timer T1
@@ -924,6 +993,14 @@ public:
      * @see {@code ims.ims_establishment_time_for_nr_sec_int}
      */
     virtual IMS_SINT32 GetImsEstablishmentTimeForNr() const = 0;
+
+    /**
+     * @brief Get the IMS establishment time for WLAN.
+     *
+     * @return IMS_SINT32 Returns IMS establishment time for WLAN.
+     * @see {@code ims.ims_establishment_time_for_wlan_sec_int}
+     */
+    virtual IMS_SINT32 GetImsEstablishmentTimeForWlan() const = 0;
 
     /**
      * @brief Indicate whether DSCP(Differentiated Services (Diffserv) Codepoint)
@@ -1052,6 +1129,23 @@ public:
      * @see {@code imsemergency.ereg_retry_timer_millis_int}
      */
     virtual IMS_SINT32 GetEmcRegRetryTimerMillis() const = 0;
+
+    /**
+     * @brief Get the emergency registration retry policy with IP version fallback.
+     *
+     *        This policy indicates the network roaming state that UE has to apply
+     *        IP version fallback scheme for emergency registration retry.
+     *
+     *        Possible values are,
+     *        CarrierConfig::ImsEmergency::IPV_FB_NONE
+     *        CarrierConfig::ImsEmergency::IPV_FB_HOME
+     *        CarrierConfig::ImsEmergency::IPV_FB_ROAM
+     *        CarrierConfig::ImsEmergency::IPV_FB_HOME_ROAM
+     *
+     * @return IMS_SINT32 Return the emergency registration retry policy
+     * @see {@code imsemergency.ereg_retry_with_ip_ver_fallback_policy_int}
+     */
+    virtual IMS_SINT32 GetERegRetryWithIpVerFallbackPolicy() const = 0;
 
     /**
      * @brief Get the IMS Server default port as per operator
@@ -1209,6 +1303,14 @@ public:
      * @see {@code ims.reg_default_wait_time_int}
      */
     virtual IMS_SINT32 GetRegDefaultWaitTime() const = 0;
+
+    /**
+     * @brief Indicate the mode for including the Geolocation-Routing header for registration.
+     *
+     * @return IMS_SINT32 Return the mode for setting Geolocation-Routing header.
+     * @see {@code ims.reg_geolocation_routing_header_mode_int}
+     */
+    virtual IMS_SINT32 GetRegGeolocationRoutingHeaderMode() const = 0;
 
     /**
      * @brief Get the out of service policy object
@@ -1959,6 +2061,27 @@ public:
     virtual ImsVector<IMS_SINT32>& GetKeepRegWithMmtelFeatureTagPolicy() = 0;
 
     /**
+     * @brief Returns list of policies that need to keep the IMS registration with sms
+     *        feature tag.
+     *
+     *        Possible values are,
+     *        CarrierConfig::Ims::UNAVAILABLE_FEATURE_POLICY_3G
+     *
+     * @return vector policy list that needs to keep the IMS registration with sms feature tag.
+     * @see {@code ims.keep_reg_with_sms_feature_tag_policy_int_array}
+     */
+    virtual ImsVector<IMS_SINT32>& GetKeepRegWithSmsFeatureTagPolicy() = 0;
+
+    /**
+     * @brief Returns list of RATs that are allowed to linger IMS tracking without blocking
+     *        registration under cellular Out-Of-Service (OOS) state.
+     *
+     * @return vector of RAT values
+     * @see {@code ims.linger_supported_rats_int_array}
+     */
+    virtual ImsVector<IMS_SINT32>& GetLingerSupportedRats() = 0;
+
+    /**
      * @brief Indicate the error codes to attempt the initial registration with same PCSCF
      *        Negative value elements are used for exclusion purposes.
      *
@@ -1975,6 +2098,19 @@ public:
      * @see {@code ims.registration_permanent_error_code_int_array}
      */
     virtual ImsVector<IMS_SINT32>& GetRegPermanentErrCode() = 0;
+
+    /*
+     * @brief Get the list of RATs where receiving a new P-CSCF list from the network
+     *        triggers a initial registration to the highest-priority entry.
+     *        For the specified RATs, the UE treats any updated P-CSCF list as a different
+     *        configuration, ensuring a new connection is established based on the network's
+     *        provided priority, regardless of whether the currently connected P-CSCF
+     *        remains in the list.
+     *
+     * @return vector of integer RAT network types
+     * @see {@code ims.reg_initial_on_pcscf_update_rat_int_array}
+     */
+    virtual ImsVector<IMS_SINT32>& GetRegInitialOnPcscfUpdateRat() = 0;
 
     /**
      * @brief Indicate the number of error code considered the final result.
@@ -2071,6 +2207,20 @@ public:
     virtual ImsVector<IMS_SINT32>& GetReregErrCodeForInitRegWithAvailablePcscf() = 0;
 
     /**
+     * @brief Indicate the list of Radio Access Technology (RAT) types for which IMS re-registration
+     *        is initiated upon detecting a Public Land Mobile Network (PLMN) change.
+     *        Possible values are,
+     *        CarrierConfig::Ims::ACCESS_NETWORK_TYPE_GERAN
+     *        CarrierConfig::Ims::ACCESS_NETWORK_TYPE_UTRAN
+     *        CarrierConfig::Ims::ACCESS_NETWORK_TYPE_EUTRAN
+     *        CarrierConfig::Ims::ACCESS_NETWORK_TYPE_NGRAN
+     *
+     * @return vector rat list
+     * @see {@code ims.rereg_on_plmn_change_rat_int_array}
+     */
+    virtual ImsVector<IMS_SINT32>& GetReregOnPlmnChangeRat() = 0;
+
+    /**
      * @brief Indicate the error codes of the reregistration followed by IMS PDN reactivation
      *        Negative value elements are used for exclusion purposes.
      *
@@ -2109,6 +2259,15 @@ public:
      * @see {@code imsemergency.network_attach_reject_causes_for_cross_stack_redial_int_array}
      */
     virtual ImsVector<IMS_SINT32>& GetNetworkAttachRejectCausesForCrossStackRedial() = 0;
+
+    /**
+     * @brief Indicate the country ISOs where RTT is supported in simless emergency cases.
+     *        Values should be ISO3166 country codes in lowercase.
+     *
+     * @return vector countries
+     * @see {@code imsemergency.countries_simless_emergency_rtt_supported_string_array}
+     */
+    virtual ImsVector<AString>& GetCountriesSimlessEmergencyRttSupported() = 0;
 
     /**
      * @brief Indicate the PLMNs that require UE to release an emergency PDN/PDU after an emergency

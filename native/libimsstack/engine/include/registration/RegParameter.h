@@ -30,6 +30,7 @@ class ISipClientConnection;
 class ExtraHeaders;
 class ImsSubscriberInfo;
 class RegStateTracker;
+class SipProfile;
 
 class RegParameter final : public ImsSlot, public IRegParameter
 {
@@ -63,6 +64,11 @@ public:
     inline const AStringArray& GetPreloadedRoutes() const { return m_objPreloadedRoutes; }
     IMS_SINT32 GetProtectedPortUc() const;
     IMS_SINT32 GetProtectedPortUs() const;
+    // For testing purpose
+    inline const ImsList<SipSecurityHeader>& GetNewSecurityClients() const
+    {
+        return m_objNewSecurityClients;
+    }
     inline const ImsList<SipSecurityHeader>& GetSecurityClients() const
     {
         return m_objSecurityClients;
@@ -88,7 +94,7 @@ public:
     void RemovePreferredSecurityHeaders();
     inline void RemoveSecurityServers() { m_objSecurityServers.Clear(); }
     void Restore();
-    void RestoreSecurityHeaders();
+    void RestoreSecurityHeaders(IN IMS_BOOL bClearNewSecurityClients);
     void SetTransportExtForIpSec();
     IMS_BOOL UpdateProfile(
             IN const SipAddress& objAor, IN const AString& strSubsId = AString::ConstNull());

@@ -213,7 +213,6 @@ public class SscServiceStateTest {
 
         verify(mMockDcNetWatcher).addListener(any(IDcNetWatcher.Listener.class));
         verify(mMockSimInterface).addListener(mSscServiceState.mSimStateListener);
-        verify(mMockConfigInterface).addListener(mSscServiceState.mCarrierConfigListener);
 
         verify(mMockWifiInterface).addListener(mSscServiceState.mWifiListener);
         verify(mMockAosService).addListener(mSscServiceState.mRegiStateListener);
@@ -254,7 +253,6 @@ public class SscServiceStateTest {
         verify(mMockUtInterface).onServiceStateChanged();
         verify(mMockDcNetWatcher).addListener(any(IDcNetWatcher.Listener.class));
         verify(mMockSimInterface).addListener(mSscServiceState.mSimStateListener);
-        verify(mMockConfigInterface).addListener(mSscServiceState.mCarrierConfigListener);
 
         verify(mMockWifiInterface, never()).addListener(mSscServiceState.mWifiListener);
         verify(mMockAosService, never()).addListener(mSscServiceState.mRegiStateListener);
@@ -299,7 +297,6 @@ public class SscServiceStateTest {
 
         verify(mMockDcNetWatcher).removeListener(any(IDcNetWatcher.Listener.class));
         verify(mMockSimInterface).removeListener(mSscServiceState.mSimStateListener);
-        verify(mMockConfigInterface).removeListener(mSscServiceState.mCarrierConfigListener);
 
         verify(mMockWifiInterface).removeListener(any(WifiInterface.Listener.class));
         verify(mMockAosService).removeListener(any(SscRegiStateListener.class));
@@ -344,7 +341,6 @@ public class SscServiceStateTest {
         verify(mMockUtInterface, times(2)).onServiceStateChanged();
         verify(mMockDcNetWatcher).removeListener(any(IDcNetWatcher.Listener.class));
         verify(mMockSimInterface).removeListener(mSscServiceState.mSimStateListener);
-        verify(mMockConfigInterface).removeListener(mSscServiceState.mCarrierConfigListener);
 
         verify(mMockWifiInterface, never()).removeListener(any(WifiInterface.Listener.class));
         verify(mMockAosService, never()).removeListener(any(SscRegiStateListener.class));
@@ -920,7 +916,26 @@ public class SscServiceStateTest {
     }
 
     @Test
-    public void testSscCarrierConfigListener_onCarrierConfigChanged() {
+    public void testSscSimStateListener_onSubscriptionChanged() {
+        when(mMockCarrierConfig.getBoolean(
+                CarrierConfigManager.ImsSs.KEY_UT_SUPPORTED_WHEN_PS_DATA_OFF_BOOL))
+                .thenReturn(false);
+        mSscServiceState = new SscServiceState(SLOT0, mLooper.getLooper());
+        mSscServiceState.init();
+        TelephonyManagerProxy tmpForSubId2 = org.mockito.Mockito.mock(TelephonyManagerProxy.class);
+        when(mMockTelephonyManagerProxy.createForSubscriptionId(SUB_ID_2)).thenReturn(tmpForSubId2);
+        when(mMockSimInterface.getSubId()).thenReturn(SUB_ID_2);
+
+        ((Sim.Listener) mSscServiceState.mSimStateListener).onSubscriptionChanged();
+
+        verify(mMockTelephonyManagerProxy)
+                .unregisterTelephonyCallback(any(SscMobileDataStateListener.class));
+        verify(tmpForSubId2).registerTelephonyCallback(AppContext.getInstance().getMainExecutor(),
+                mSscServiceState.mMobileDataStateListener);
+    }
+
+    @Test
+    public void testOnCarrierConfigChanged() {
         when(mMockCarrierConfig.getIntArray(
                 CarrierConfigManager.ImsSs.KEY_XCAP_OVER_UT_SUPPORTED_RATS_INT_ARRAY))
                 .thenReturn(new int[] { AccessNetworkType.EUTRAN, AccessNetworkType.IWLAN });
@@ -959,8 +974,7 @@ public class SscServiceStateTest {
                 CarrierConfigManager.KEY_CARRIER_CROSS_SIM_IMS_AVAILABLE_BOOL)).thenReturn(false);
 
         mSscServiceState.mUtAvailability = true;
-        ((ConfigInterface.Listener) mSscServiceState.mCarrierConfigListener)
-                .onCarrierConfigChanged(SLOT0, SUB_ID_1);
+        mSscServiceState.onCarrierConfigChanged();
         processAllMessages();
 
         // Listeners are registered only once during init(). Not in onCarrierConfigChanged()
@@ -992,7 +1006,7 @@ public class SscServiceStateTest {
         mSscServiceState.mRegiStateListener.mImsRegistrationState = false;
 
         mSscServiceState.mRegiStateListener.notifyRegistered(
-                RegistrationType.NORMAL, NetworkType.LTE, 0, null);
+                RegistrationType.NORMAL, NetworkType.LTE, 0, null, null);
         processAllMessages();
 
         verify(mMockUtInterface, times(2)).onServiceStateChanged();
@@ -1009,7 +1023,7 @@ public class SscServiceStateTest {
         mSscServiceState.mUtAvailability = true;
 
         mSscServiceState.mRegiStateListener.notifyRegistered(
-                RegistrationType.NORMAL, NetworkType.LTE, 0, null);
+                RegistrationType.NORMAL, NetworkType.LTE, 0, null, null);
         processAllMessages();
 
         verifyNoMoreInteractions(mMockUtInterface);
@@ -1026,7 +1040,7 @@ public class SscServiceStateTest {
         mSscServiceState.mUtAvailability = false;
 
         mSscServiceState.mRegiStateListener.notifyRegistering(
-                RegistrationType.NORMAL, NetworkType.LTE, 0, null);
+                RegistrationType.NORMAL, NetworkType.LTE, 0, null, null);
         processAllMessages();
 
         verifyNoMoreInteractions(mMockUtInterface);
@@ -1151,7 +1165,7 @@ public class SscServiceStateTest {
 
         // Call notifyRegistered with a non-NORMAL registration type (e.g., EMERGENCY)
         mSscServiceState.mRegiStateListener.notifyRegistered(
-                RegistrationType.EMERGENCY, NetworkType.LTE, 0, null);
+                RegistrationType.EMERGENCY, NetworkType.LTE, 0, null, null);
         processAllMessages();
 
         // Verify that no state change or notification occurs

@@ -82,6 +82,7 @@ protected:
     virtual IMS_BOOL IsWifiConnected();
     virtual IMS_BOOL IsWlanEmergencyBlocked();
     virtual IMS_BOOL IsRegWaitingRequired();
+    virtual IMS_BOOL IsRegWaitingSkipped();
     virtual IMS_BOOL IsECallConnectedNetworkUnavailable();
     virtual void ProcessRegStateCheck();
     virtual void ProcessECallStarted();
@@ -93,6 +94,9 @@ protected:
 
     // IAoSConditionListener
     void Condition_RequestCommand(IN IMS_UINT32 nCommand, IN IMS_UINT32 nReason = 0) override;
+
+    // IAosConnectorListener
+    void Connector_Deactivated(IN IMS_UINT32 nReason) override;
 
     // IAosRegistrationListener
     void Registration_StateChanged(IN IMS_UINT32 nResult, IN IMS_UINT32 nReason = 0) override;

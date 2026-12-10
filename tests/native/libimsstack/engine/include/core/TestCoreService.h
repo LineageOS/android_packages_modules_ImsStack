@@ -25,7 +25,7 @@
 class TestCoreService : public CoreService
 {
 public:
-    TestCoreService();
+    explicit TestCoreService(IN IMS_BOOL bWithRegBinding = IMS_TRUE);
     ~TestCoreService() override;
 
     inline ISipClientConnection* CreateConnection(IN const SipAddress* /*pFrom*/,
@@ -65,6 +65,11 @@ public:
     inline void MarkAsImsConnected(IN IMS_BOOL bImsConnected)
     {
         CoreService::SetImsConnected(bImsConnected);
+    }
+    inline IMS_BOOL TestSetPPreferredIdentityHeader(
+            IN IMS_SINT32 nPreferredId, IN_OUT ISipMessage*& piSipMsg) const
+    {
+        return CoreService::SetPPreferredIdentityHeader(nPreferredId, piSipMsg);
     }
 
     void MarkAsRegistrationActive(IN const SipAddress& objAor);

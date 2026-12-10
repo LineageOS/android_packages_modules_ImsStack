@@ -142,10 +142,37 @@ public:
 
     MtcService* pNormalMtcService;
     MtcService* pEmergencyMtcService;
+    MockISrvccStateListener* pSrvccListener;
+
+    // Delegation tracking for MockSrvccStateManager
+    ISrvccStateListener* pActiveSrvccListener;
+
+    void OnAddSrvccListener(IN ISrvccStateListener* piListener)
+    {
+        pActiveSrvccListener = piListener;
+    }
+
+    void OnRemoveSrvccListener(IN ISrvccStateListener* piListener)
+    {
+        if (pActiveSrvccListener == piListener)
+        {
+            pActiveSrvccListener = IMS_NULL;
+        }
+    }
+
+    void OnUpdateSrvccState(IN SrvccState eState)
+    {
+        if (pActiveSrvccListener != IMS_NULL)
+        {
+            pActiveSrvccListener->OnSrvccStateUpdated(eState);
+        }
+    }
 
 protected:
     virtual void SetUp() override
     {
+        pActiveSrvccListener = IMS_NULL;
+        pSrvccListener = IMS_NULL;
         pConfigurationProxy = new MockMtcConfigurationProxy();
         ON_CALL(objMockContext, GetConfigurationProxy)
                 .WillByDefault(ReturnRef(*pConfigurationProxy));
@@ -191,9 +218,16 @@ protected:
         delete pMockEmergencyManager;
         ON_CALL(objMockContext, GetServiceByType(ServiceType::NORMAL))
                 .WillByDefault(Return(IMS_NULL));
+        if (pNormalMtcService != IMS_NULL && pSrvccListener != IMS_NULL)
+        {
+            pNormalMtcService->RemoveSrvccStateListener(pSrvccListener);
+        }
+        delete pSrvccListener;
+        pSrvccListener = IMS_NULL;
+
         delete pNormalMtcService;
         delete pEmergencyMtcService;
-        delete pConnector;
+        pConnector->ClearConnections();
         delete pConfigurationProxy;
     }
 
@@ -207,6 +241,12 @@ protected:
         pService->ReplaceAosEventHandler(pMockAosEventHandler);
 
         pMockSrvccStateManager = new MockSrvccStateManager();
+        ON_CALL(*pMockSrvccStateManager, AddListener(_))
+                .WillByDefault(Invoke(this, &MtcServiceTest::OnAddSrvccListener));
+        ON_CALL(*pMockSrvccStateManager, RemoveListener(_))
+                .WillByDefault(Invoke(this, &MtcServiceTest::OnRemoveSrvccListener));
+        ON_CALL(*pMockSrvccStateManager, UpdateSrvccState(_))
+                .WillByDefault(Invoke(this, &MtcServiceTest::OnUpdateSrvccState));
         pService->ReplaceSrvccStateManager(pMockSrvccStateManager);
 
         pMockAosConnector = new MockIMtcAosConnector();
@@ -250,7 +290,7 @@ TEST_F(MtcServiceTest, RemoveAosStateListenerInvokesMtcAosEventHandler)
 
 TEST_F(MtcServiceTest, AddSrvccStateListenerThenBeingNotified)
 {
-    MockISrvccStateListener* pSrvccListener = new MockISrvccStateListener();
+    pSrvccListener = new MockISrvccStateListener();
     pNormalMtcService->AddSrvccStateListener(pSrvccListener);
 
     std::vector<SrvccState> objSrvccState{SrvccState::IDLE, SrvccState::STARTED,
@@ -264,7 +304,7 @@ TEST_F(MtcServiceTest, AddSrvccStateListenerThenBeingNotified)
 
 TEST_F(MtcServiceTest, RemoveSrvccStateListenerThenNotBeingNotified)
 {
-    MockISrvccStateListener* pSrvccListener = new MockISrvccStateListener();
+    pSrvccListener = new MockISrvccStateListener();
     pNormalMtcService->AddSrvccStateListener(pSrvccListener);
     pNormalMtcService->RemoveSrvccStateListener(pSrvccListener);
 
@@ -466,6 +506,39 @@ TEST_F(MtcServiceTest, IsEpsOnlyAttachChecksLteInfo)
     ON_CALL(objEventReceiver, GetWParam(IMS_EVENT_LTE_INFO))
             .WillByDefault(Return(IMS_LTE_INFO_EPS_ONLY_ATTACHED));
     EXPECT_TRUE(pNormalMtcService->IsEpsOnlyAttach());
+}
+
+TEST_F(MtcServiceTest, IsEpsCombinedAttachWithSmsOnlyChecksCombinedAttachWithSmsOnly)
+{
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetNetRadioTechType())
+            .WillByDefault(Return(NW_REPORT_RADIO_LTE));
+    ON_CALL(objEventReceiver, GetWParam(IMS_EVENT_LTE_INFO))
+            .WillByDefault(Return(IMS_LTE_INFO_COMBINED_ATTACHED));
+    ON_CALL(objEventReceiver, GetLParam(IMS_EVENT_LTE_INFO))
+            .WillByDefault(Return(IMS_LTE_INFO_EXTRA_SMS_ONLY));
+    EXPECT_TRUE(pNormalMtcService->IsEpsCombinedAttachWithSmsOnly());
+}
+
+TEST_F(MtcServiceTest, IsEpsCombinedAttachWithSmsOnlyReturnsFalseIfCsfbNotPreferredIsSet)
+{
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetNetRadioTechType())
+            .WillByDefault(Return(NW_REPORT_RADIO_LTE));
+    ON_CALL(objEventReceiver, GetWParam(IMS_EVENT_LTE_INFO))
+            .WillByDefault(Return(IMS_LTE_INFO_COMBINED_ATTACHED));
+    ON_CALL(objEventReceiver, GetLParam(IMS_EVENT_LTE_INFO))
+            .WillByDefault(
+                    Return(IMS_LTE_INFO_EXTRA_SMS_ONLY | IMS_LTE_INFO_EXTRA_CSFB_NOT_PREFERRED));
+    EXPECT_FALSE(pNormalMtcService->IsEpsCombinedAttachWithSmsOnly());
+}
+
+TEST_F(MtcServiceTest, IsEpsCombinedAttachWithSmsOnlyReturnsFalseIfSmsOnlyIsNotSet)
+{
+    ON_CALL(objPhoneInfoService.GetMockNetworkWatcher(), GetNetRadioTechType())
+            .WillByDefault(Return(NW_REPORT_RADIO_LTE));
+    ON_CALL(objEventReceiver, GetWParam(IMS_EVENT_LTE_INFO))
+            .WillByDefault(Return(IMS_LTE_INFO_COMBINED_ATTACHED));
+    ON_CALL(objEventReceiver, GetLParam(IMS_EVENT_LTE_INFO)).WillByDefault(Return(0));
+    EXPECT_FALSE(pNormalMtcService->IsEpsCombinedAttachWithSmsOnly());
 }
 
 TEST_F(MtcServiceTest, IsEpsCombinedAttachChecksRatType)

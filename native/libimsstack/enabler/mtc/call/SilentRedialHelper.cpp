@@ -19,6 +19,7 @@
 #include "IMessage.h"
 #include "ISession.h"
 #include "IMtcCallController.h"
+#include "IMtcService.h"
 #include "ImsAosParameter.h"
 #include "ImsTypeDef.h"
 #include "ServiceTimer.h"
@@ -106,7 +107,8 @@ PUBLIC VIRTUAL CallReasonInfo SilentRedialHelper::Redial(IN IMS_SINT32 nInterval
 }
 
 PUBLIC VIRTUAL void SilentRedialHelper::OnCallStateChanged(IN CallKey nCallKey, IN State eState,
-        IN Type /*eType*/, IN IMS_BOOL /*bEmergency*/, IN IMS_SINT32 /*nReason*/)
+        IN Type /*eType*/, IN IMS_BOOL /*bEmergency*/, IN IMS_SINT32 /*nReason*/,
+        IN ServiceType /*eServiceType*/)
 {
     if (nCallKey != m_nCallKey)
     {
@@ -184,6 +186,11 @@ void SilentRedialHelper::SetRedialDetail()
                     ConfigVoice::KEY_SILENT_REDIAL_INTERVAL_MILLIS_INT);
             LoadRetryLimitsFromConfiguration();
             return;
+        case EXTRA_CODE_REDIAL_EMERGENCY_BY_ERROR_RESPONSE:
+            m_nInterval = m_objContext.GetConfigurationProxy().GetInt(
+                    ConfigEmergency::KEY_SILENT_REDIAL_INTERVAL_MILLIS_INT);
+            LoadRetryLimitsFromConfiguration();
+            return;
         case EXTRA_CODE_REDIAL_FOR_REDIRECTION:
         case EXTRA_CODE_REDIAL_BY_EPS_FALLBACK:
         case EXTRA_CODE_REDIAL_BY_EPS_FALLBACK_WITH_REG:
@@ -235,7 +242,8 @@ void SilentRedialHelper::StopCallTimers()
         return;
     }
 
-    m_objContext.GetTimer().StopAll();
+    m_objContext.GetTimer().StopAllExcept(
+            {MtcCallState::TIMER_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK});
 }
 
 PRIVATE

@@ -23,8 +23,10 @@ import android.net.Uri;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.AccessNetworkConstants.AccessNetworkType;
 import android.telephony.CarrierConfigManager;
+import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsMmTelManager;
 import android.telephony.ims.ProvisioningManager;
+import android.telephony.ims.RegistrationManager;
 import android.telephony.ims.feature.CapabilityChangeRequest.CapabilityPair;
 import android.telephony.ims.feature.ImsFeature;
 import android.telephony.ims.feature.MmTelFeature;
@@ -34,6 +36,7 @@ import android.util.SparseArray;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 
 import com.android.imsstack.base.AppContext;
 import com.android.imsstack.base.MSimUtils;
@@ -42,6 +45,7 @@ import com.android.imsstack.base.SystemServiceProxy.ImsMmTelManagerProxy;
 import com.android.imsstack.base.TelephonyManagerProxy;
 import com.android.imsstack.core.agents.AgentFactory;
 import com.android.imsstack.core.agents.ConfigInterface;
+import com.android.imsstack.core.agents.NativeStateInterface;
 import com.android.imsstack.core.agents.SimInterface;
 import com.android.imsstack.core.agents.Usat;
 import com.android.imsstack.core.agents.UsatInterface;
@@ -50,6 +54,7 @@ import com.android.imsstack.core.agents.dcmif.IDcNetWatcher;
 import com.android.imsstack.core.config.CarrierConfig;
 import com.android.imsstack.enabler.IContext;
 import com.android.imsstack.enabler.aos.AosFactory;
+import com.android.imsstack.enabler.aos.IAosInfo;
 import com.android.imsstack.enabler.aos.IAosRegistration;
 import com.android.imsstack.enabler.aos.IAosRegistration.CapabilityPairs;
 import com.android.imsstack.enabler.aos.IAosRegistrationListener;
@@ -57,16 +62,18 @@ import com.android.imsstack.enabler.aos.IAosRegistrationListener.Capability;
 import com.android.imsstack.enabler.aos.IAosRegistrationListener.FeatureTagMask;
 import com.android.imsstack.enabler.aos.IAosRegistrationListener.NetworkType;
 import com.android.imsstack.enabler.aos.IAosRegistrationListener.ReasonCode;
+import com.android.imsstack.enabler.aos.IAosRegistrationListener.ReasonCodeMap;
 import com.android.imsstack.enabler.aos.IAosRegistrationListener.RegistrationType;
+import com.android.imsstack.imsservice.mmtel.base.TtyModeTracker;
 import com.android.imsstack.imsservice.mmtel.config.base.ConfigUtils;
 import com.android.imsstack.imsservice.mmtel.config.base.ConfigurationListener;
 import com.android.imsstack.internal.ImsStackRegistry;
 import com.android.imsstack.internal.imsservice.ImsServiceRegistry;
 import com.android.imsstack.internal.imsservice.MmTelFeatureRegistry;
+import com.android.imsstack.metrics.ImsMetricsLogger;
 import com.android.imsstack.util.ImsLog;
 import com.android.imsstack.util.IndentingPrintWriter;
 import com.android.imsstack.util.LocalLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -109,18 +116,21 @@ public class ImsRegistrationTracker {
             if ((item == ProvisioningManager.KEY_VOICE_OVER_WIFI_ROAMING_ENABLED_OVERRIDE)
                     || (item == ProvisioningManager.KEY_VOICE_OVER_WIFI_MODE_OVERRIDE)
                     || (item == ProvisioningManager.KEY_RTT_ENABLED)) {
-                if ((item == ProvisioningManager.KEY_RTT_ENABLED)
-                        || isVoWifiCapabilitySupportedWhenWifiOnlyOrPreferredInRoaming()) {
-                    logi("onImsConfigurationChanged:: changed item" + item);
+                mContext.getDefaultHandler().post(() -> {
+                    if ((item == ProvisioningManager.KEY_RTT_ENABLED)
+                            || isVoWifiCapabilitySupportedWhenWifiOnlyOrPreferredInRoaming()) {
+                        logi("onImsConfigurationChanged:: changed item=" + item);
 
-                    mLocalLog.log("ImsConfiguration Changed="
-                            + ConfigUtils.getProvisioningItem(item));
+                        mLocalLog.log("ImsConfiguration Changed="
+                                + ConfigUtils.getProvisioningItem(item));
 
-                    CapabilityPairs capabilityPairs = createCapabilityPairsFromCapabilities();
-                    if (capabilityPairs != null) {
-                        mRegTracker.changeCapabilities(capabilityPairs);
+                        CapabilityPairs capabilityPairs =
+                                createCapabilityPairsFromCapabilities();
+                        if (capabilityPairs != null) {
+                            mRegTracker.changeCapabilities(capabilityPairs);
+                        }
                     }
-                }
+                });
             }
         }
     };
@@ -327,6 +337,10 @@ public class ImsRegistrationTracker {
         if (dcnw != null) {
             dcnw.notifyImsCapabilities(mCapabilities);
         }
+
+        if (mRegTracker != null) {
+            mRegTracker.updateTtySettingOnCapabilityChanged(false);
+        }
     }
 
     /**
@@ -349,6 +363,11 @@ public class ImsRegistrationTracker {
     @VisibleForTesting
     protected IAosRegistration getIAosRegistration(int slotId) {
         return AosFactory.getInstance().getAosRegistration(slotId);
+    }
+
+    @VisibleForTesting
+    protected IAosInfo getIAosInfo(int slotId) {
+        return AosFactory.getInstance().getAosInfo(slotId);
     }
 
     @VisibleForTesting
@@ -589,10 +608,6 @@ public class ImsRegistrationTracker {
             if ((configImpl != null)
                     && (configImpl.getConfigInt(ProvisioningManager.KEY_RTT_ENABLED)
                             == ProvisioningManager.PROVISIONING_VALUE_ENABLED)) {
-                if (isRoaming()) {
-                    return getBooleanCarrierConfig(
-                            CarrierConfigManager.KEY_RTT_SUPPORTED_WHILE_ROAMING_BOOL);
-                }
                 return true;
             }
         }
@@ -781,11 +796,20 @@ public class ImsRegistrationTracker {
     }
 
     private class RegTracker implements IAosRegistrationListener,
-            ImsStackRegistry.ImsServiceListener {
+            ImsStackRegistry.ImsServiceListener,
+            NativeStateInterface.Listener {
         private SparseArray<String> mFeatureTags;
         private NetworkType mNetworkType;
         private CapabilityUpdateListener mListener = null;
         private IAosRegistration mAosReg = null;
+        private boolean mTtySettingSent = false;
+
+        @Override
+        public void onNativeServiceReady() {
+            logi("onNativeServiceReady :: sync TTY setting and Capabilities");
+            updateTtySettingOnCapabilityChanged(true);
+            restoreActiveCapabilities();
+        }
 
         public RegTracker() {
             init();
@@ -798,12 +822,25 @@ public class ImsRegistrationTracker {
                 mAosReg.removeListener(this);
             }
             ImsStackRegistry.removeImsServiceListener(this);
+
+            NativeStateInterface nsi = AgentFactory.getInstance().getAgent(
+                    NativeStateInterface.class, mContext.getSlotId());
+            if (nsi != null) {
+                nsi.removeListener(this);
+            }
+            mTtySettingSent = false;
         }
 
         public void init() {
             mNetworkType = NetworkType.LTE;
             mAosReg = getIAosRegistration(mContext.getSlotId());
             ImsStackRegistry.addImsServiceListener(this);
+
+            NativeStateInterface nsi = AgentFactory.getInstance().getAgent(
+                    NativeStateInterface.class, mContext.getSlotId());
+            if (nsi != null) {
+                nsi.addListener(this);
+            }
 
             initFeatureTags();
 
@@ -845,6 +882,72 @@ public class ImsRegistrationTracker {
             return false;
         }
 
+        void updateTtySettingOnCapabilityChanged(boolean isForced) {
+            mContext.getDefaultHandler().post(() -> {
+                MmTelFeatureRegistry mtfr = getMmTelFeatureRegistry(mContext.getSlotId());
+                if (mtfr == null) {
+                    return;
+                }
+
+                IAosInfo aosInfo = getIAosInfo(mContext.getSlotId());
+                if (aosInfo == null) {
+                    return;
+                }
+
+                boolean targetTtySetting;
+                if (mtfr.getTtyMode() != TtyModeTracker.getTtyModeFull()) {
+                    targetTtySetting = false;
+                } else {
+                    targetTtySetting = isVoiceCapabilityDisabledForLteAndNr(mCapabilities);
+                }
+
+                if (!isForced && (mTtySettingSent == targetTtySetting)) {
+                    return;
+                }
+
+                mTtySettingSent = targetTtySetting;
+
+                String logMsg;
+                if (!targetTtySetting && mtfr.getTtyMode() != TtyModeTracker.getTtyModeFull()) {
+                    logMsg = "updateTtySettingOnCapabilityChanged: TTY is not FULL mode";
+                } else {
+                    logMsg = "updateTtySettingOnCapabilityChanged: Voice "
+                            + (targetTtySetting ? "disabled" : "enabled") + " while TTY is on";
+                }
+                logi(logMsg + " (forced=" + isForced + ")");
+                mLocalLog.log(logMsg + " (forced=" + isForced + ")");
+                aosInfo.notifyTtySetting(targetTtySetting);
+            });
+        }
+
+        private void restoreActiveCapabilities() {
+            CapabilityPairs capabilityPairs = createCapabilityPairsFromCapabilities();
+            if (capabilityPairs != null) {
+                changeCapabilities(capabilityPairs);
+            }
+        }
+
+        private boolean isVoiceCapabilityDisabledForLteAndNr(List<Pair<Integer, Integer>> caps) {
+            if (caps == null || caps.isEmpty()) {
+                return true;
+            }
+
+            boolean hasLteVoice = false;
+            boolean hasNrVoice = false;
+
+            for (Pair<Integer, Integer> cap : caps) {
+                if (cap.second == MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE) {
+                    if (cap.first == ImsRegistrationImpl.REGISTRATION_TECH_LTE) {
+                        hasLteVoice = true;
+                    } else if (cap.first == ImsRegistrationImpl.REGISTRATION_TECH_NR) {
+                        hasNrVoice = true;
+                    }
+                }
+            }
+
+            return !hasLteVoice && !hasNrVoice;
+        }
+
         public void updateSipDelegateRegistration() {
             if (mAosReg != null) {
                 mAosReg.updateSipDelegateRegistration();
@@ -870,6 +973,14 @@ public class ImsRegistrationTracker {
         }
 
         public void controlRegistration(int reason) {
+            if (reason == IAosRegistration.Cause.RADIO_SIM_REMOVED.getValue()
+                    || reason == IAosRegistration.Cause.RADIO_SIM_REFRESH.getValue()) {
+                if (!isRegistered()) {
+                    logi("controlRegistration - force to notify deregistered due to sim change");
+                    notifyDeregistered();
+                }
+            }
+
             mAosReg.controlRegistration(IAosRegistration.RequestType.STOP,
                     IAosRegistration.Pcscf.CURRENT, IAosRegistration.Cause.of(reason));
         }
@@ -877,18 +988,24 @@ public class ImsRegistrationTracker {
         @Override
         public void notifyRegistered(@RegistrationType.RegistrationTypeDef int regType,
                 NetworkType networkType, @FeatureTagMask.FeatureTagMaskDef int featureTagBits,
-                Set<String> featureTags) {
+                Set<String> featureTags, @Nullable String pcscfAddress) {
             logi("ImsRegistrationTracker notifyRegistered");
 
             int radioTech = convertToTelephonyNetworkType(networkType);
 
             if (featureTags.isEmpty()) {
-                mRegImpl.notifyRegistered(regType, radioTech, makeFeatureTags(featureTagBits));
+                mRegImpl.notifyRegistered(regType, radioTech, makeFeatureTags(featureTagBits),
+                        pcscfAddress);
             } else {
-                mRegImpl.notifyRegistered(regType, radioTech, featureTags);
+                mRegImpl.notifyRegistered(regType, radioTech, featureTags, pcscfAddress);
             }
 
             if (regType == RegistrationType.NORMAL) {
+                logRegistrationState(
+                        RegistrationManager.REGISTRATION_STATE_REGISTERED,
+                        networkType,
+                        0,
+                        "");
                 boolean networkTypeChanged = updateNetworkType(networkType);
                 boolean featureChanged = updateFeatures(featureTagBits);
 
@@ -901,15 +1018,24 @@ public class ImsRegistrationTracker {
         @Override
         public void notifyRegistering(@RegistrationType.RegistrationTypeDef int regType,
                 NetworkType networkType, @FeatureTagMask.FeatureTagMaskDef int featureTagBits,
-                Set<String> featureTags) {
+                Set<String> featureTags, @Nullable String pcscfAddress) {
             logi("ImsRegistrationTracker notifyRegistering");
 
             int radioTech = convertToTelephonyNetworkType(networkType);
 
             if (featureTags.isEmpty()) {
-                mRegImpl.notifyRegistering(regType, radioTech, makeFeatureTags(featureTagBits));
+                mRegImpl.notifyRegistering(regType, radioTech, makeFeatureTags(featureTagBits),
+                        pcscfAddress);
             } else {
-                mRegImpl.notifyRegistering(regType, radioTech, featureTags);
+                mRegImpl.notifyRegistering(regType, radioTech, featureTags, pcscfAddress);
+            }
+
+            if (regType == RegistrationType.NORMAL) {
+                logRegistrationState(
+                        RegistrationManager.REGISTRATION_STATE_REGISTERING,
+                        networkType,
+                        0,
+                        "");
             }
         }
 
@@ -924,6 +1050,12 @@ public class ImsRegistrationTracker {
             mRegImpl.notifyDeregistered(regType, radioTech, reason, message, dataFailCause);
 
             if (regType == RegistrationType.NORMAL) {
+                int reasonCode = ReasonCodeMap.getImsReasonPair(reason, dataFailCause).first;
+                logRegistrationState(
+                        RegistrationManager.REGISTRATION_STATE_NOT_REGISTERED,
+                        networkType,
+                        reasonCode,
+                        message);
                 boolean networkTypeChanged = updateNetworkType(NetworkType.NONE);
                 boolean featureChanged = updateFeatures(FeatureTagMask.NONE);
 
@@ -931,6 +1063,30 @@ public class ImsRegistrationTracker {
                     updateFeatureCapabilities();
                 }
             }
+        }
+
+        private void logRegistrationState(
+                @RegistrationManager.ImsRegistrationState int regState,
+                NetworkType networkType,
+                int reasonCode,
+                String reasonMessage) {
+            int telephonyNetworkType = convertToTelephonyManagerNetworkType(networkType);
+            ImsMetricsLogger.logRegistrationState(
+                    regState, mContext.getSlotId(), reasonCode, reasonMessage,
+                    telephonyNetworkType);
+        }
+
+        private int convertToTelephonyManagerNetworkType(NetworkType networkType) {
+            if (networkType == null) {
+                return TelephonyManager.NETWORK_TYPE_UNKNOWN;
+            }
+            return switch (networkType) {
+                case LTE -> TelephonyManager.NETWORK_TYPE_LTE;
+                case IWLAN, CROSS_SIM -> TelephonyManager.NETWORK_TYPE_IWLAN;
+                case NR -> TelephonyManager.NETWORK_TYPE_NR;
+                case UTRAN -> TelephonyManager.NETWORK_TYPE_UMTS;
+                default -> TelephonyManager.NETWORK_TYPE_UNKNOWN;
+            };
         }
 
         @Override
@@ -1035,12 +1191,13 @@ public class ImsRegistrationTracker {
                 return;
             }
 
-            if (isRegistered()) {
-                notifyDeregistered();
-            }
-
             if (getIAosRegistration(mContext.getSlotId()) != null) {
+                if (mAosReg.getRegistrationState() != RegistrationState.DEREGISTERED) {
+                    notifyDeregistered();
+                }
                 mAosReg.removeListener(this);
+            } else if (isRegistered()) {
+                notifyDeregistered();
             }
             mAosReg = null;
 
@@ -1107,7 +1264,8 @@ public class ImsRegistrationTracker {
                     return ImsRegistrationImpl.REGISTRATION_TECH_CROSS_SIM;
                 case NR:
                     return ImsRegistrationImpl.REGISTRATION_TECH_NR;
-                case UTRAN: // FALL-THROUGH
+                case UTRAN:
+                    return ImsRegistrationImpl.REGISTRATION_TECH_3G;
                 case NONE: // FALL-THROUGH
                 default:
                     return ImsRegistrationImpl.REGISTRATION_TECH_NONE;

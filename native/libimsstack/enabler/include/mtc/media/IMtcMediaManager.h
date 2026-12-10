@@ -373,6 +373,22 @@ public:
      * @brief Sets the flag indicating that a 180 Ringing response has been received for the call.
      */
     virtual void Set180Received() = 0;
+
+    /**
+     * @brief Checks if a 180 Ringing response has been received for the call.
+     * @return IMS_TRUE if 180 Ringing was received, otherwise IMS_FALSE.
+     */
+    virtual IMS_BOOL Is180Received() const = 0;
+
+    /**
+     * @brief Checks if the QoS acquisition is possible with the given session.
+     *
+     * @param piSession The #ISession instance to get media profile ID.
+     * @param eMediaType The media type for the QoS.
+     * @return IMS_TRUE if the QoS acquisition is possible, otherwise IMS_FALSE.
+     */
+    virtual IMS_BOOL IsQosAcquisitionPossible(
+            IN const ISession* piSession, IN IMS_UINT32 eMediaType) const = 0;
 };
 
 #endif

@@ -29,6 +29,7 @@ public:
             bBlockPcscfOnRegFailure(IMS_TRUE),
             bBlockRegOnCsCall(IMS_TRUE),
             bCallEndAndPdnReactivationByRegTerminated(IMS_FALSE),
+            bDeregRequiredWhenTtyEnabled(IMS_FALSE),
             bDestroyUnsecureTcpSocketOnAccomplishingReg(IMS_FALSE),
             bDisableN1ModeOnImsPduEstablishFailure(IMS_FALSE),
             bDelayEPdnReleaseWhenECallFailure(IMS_FALSE),
@@ -37,6 +38,7 @@ public:
             bERegWithOnlyTcpInRoaming(IMS_FALSE),
             bERegUsingFirstImpuInIsim(IMS_FALSE),
             bHoldRegWithIpcanChangedDuringImsCall(IMS_FALSE),
+            bIgnoreRetryTimerOnIpcanChange(IMS_FALSE),
             bIgnoreVopsForVolteEnable(IMS_FALSE),
             bImsDeregOn3gNetwork(IMS_FALSE),
             bImsiBasedUriPrioritized(IMS_FALSE),
@@ -45,6 +47,7 @@ public:
             bKeepEPdnUponPcscfUnavailable(IMS_FALSE),
             bKeepERegRetryOnWlan(IMS_FALSE),
             bKeepExistingPcscfOnPcscfChangeDuringTheCall(IMS_FALSE),
+            bKeepPdnUpOnNetworkInitiatedDeregistration(IMS_FALSE),
             bKeepRegRetryCntUponPdnReconnect(IMS_FALSE),
             bKeepRegRetryTimerOnAllEnablersDetached(IMS_FALSE),
             bRegTimerForECallTimeoutAsFailure(IMS_TRUE),
@@ -57,6 +60,7 @@ public:
             bReleaseEPdnOfUnavailableNetwork(IMS_TRUE),
             bReleaseEPdnUponECallEndIfEAttach(IMS_FALSE),
             bReleaseEPdnUponECallEndInFakeMode(IMS_TRUE),
+            bRemoveNetworkRequestOnVolteOff(IMS_FALSE),
             bRemoveOldSaOnEstablishingSa(IMS_FALSE),
             bRequiredCdmalessFeatureTag(IMS_FALSE),
             bRequiredInitRegAfterImsCallEndOnRegHeld(IMS_FALSE),
@@ -71,8 +75,12 @@ public:
             bSupportERegWhenEAttachWithValidSim(IMS_FALSE),
             bSupportEmergencyReregOnIpcanChange(IMS_FALSE),
             bSupportGibaForERegInRoaming(IMS_FALSE),
+            bSupportPcscfAddressOnRegistration(IMS_TRUE),
+            bSupportSipSecurityAgreementRequired(IMS_FALSE),
+            bSupportSmsBasedOnNetworkForReg(IMS_FALSE),
             bSupportVerstatBasedOnNetworkForReg(IMS_FALSE),
             bSupportVerstatForReg(IMS_FALSE),
+            bUpdateHomeDomainNameFromPAssociatedUri(IMS_FALSE),
             bSupportVideoForEmergencyReg(IMS_FALSE),
             bUpdateOngoingRegRetryTimerOnImsEstTimerExpiry(IMS_TRUE),
             bUseLastAvailablePcscfOnCall(IMS_FALSE),
@@ -90,15 +98,18 @@ public:
             nEmcPreferredIpType(CarrierConfig::Ims::IP_VERSION_6),
             nEmcRegRetryMaxCnt(0),
             nEmcRegRetryTimerMillis(0),
+            nERegRetryWithIpVerFallbackPolicy(CarrierConfig::ImsEmergency::IPV_FB_ROAM),
             nGeolocationPidfFormingPolicy(CarrierConfig::Ims::GEOLOCATION_POLICY_WITHOUT_POSITION),
             nImsEstablishmentTimeForLteSec(0),
             nImsEstablishmentTimeForNrSec(180),
+            nImsEstablishmentTimeForWlanSec(0),
             nImsPreferredIpType(CarrierConfig::Ims::IP_VERSION_6),
             nImsSignallingDscp(46),
             nMaxAllowedNetworkMtu(1500),
             nPdnReconnectDelayOnWfcSetupFailAllPcscfsWithCsRoam(0),
             nRegActualWaitTimePolicy(CarrierConfig::Ims::AWT_POLICY_RFC_RULE),
             nRegDefaultWaitTime(0),
+            nRegGeolocationRoutingHeaderMode(0),
             nRegOutOfServicePolicy(CarrierConfig::Ims::REG_OOS_POLICY_DEFAULT),
             nRegPcscfUpdatePolicy(CarrierConfig::Ims::REG_PCSCF_UPDATE_POLICY_DEFAULT),
             nRegRetry305Policy(CarrierConfig::Ims::SIP_305_CODE_POLICY_DEFAULT),
@@ -123,13 +134,17 @@ public:
             nVolteHysTimeSec(0),
             nSubConsecutiveRetryCntForRegForbiddenInWifi(0),
             objKeepRegWithMmtelFeatureTagPolicy(ImsVector<IMS_SINT32>()),
+            objKeepRegWithSmsFeatureTagPolicy(ImsVector<IMS_SINT32>()),
+            objLingerSupportedRats(ImsVector<IMS_SINT32>()),
             objRegErrCodeForPcscfDiscovery(ImsVector<IMS_SINT32>()),
+            objRegInitialOnPcscfUpdateRat(ImsVector<IMS_SINT32>()),
             objRegPermanentErrMaxCnt(ImsVector<IMS_SINT32>()),
             objRegRetryErrCodeWithoutIpsec(ImsVector<IMS_SINT32>()),
             objTempPlmnBlockRats(ImsVector<IMS_SINT32>()),
             objReregErrCodeForCallEnd(ImsVector<IMS_SINT32>()),
             objReregErrCodeForImsPdnReactivation(ImsVector<IMS_SINT32>()),
             objReregErrCodeForInitRegWithAvailablePcscf(ImsVector<IMS_SINT32>()),
+            objReregOnPlmnChangeRat(ImsVector<IMS_SINT32>()),
             objReregRetryErrCodeForInitRegWithSamePcscf(ImsVector<IMS_SINT32>()),
             objSubErrorCodeForInitRegWithNextPcscf(ImsVector<IMS_SINT32>()),
             objSubErrorCodeForStoppingByExpirationTime(ImsVector<IMS_SINT32>()),
@@ -152,6 +167,7 @@ public:
     IMS_BOOL bBlockPcscfOnRegFailure;
     IMS_BOOL bBlockRegOnCsCall;
     IMS_BOOL bCallEndAndPdnReactivationByRegTerminated;
+    IMS_BOOL bDeregRequiredWhenTtyEnabled;
     IMS_BOOL bDestroyUnsecureTcpSocketOnAccomplishingReg;
     IMS_BOOL bDisableN1ModeOnImsPduEstablishFailure;
     IMS_BOOL bDelayEPdnReleaseWhenECallFailure;
@@ -160,6 +176,7 @@ public:
     IMS_BOOL bERegWithOnlyTcpInRoaming;
     IMS_BOOL bERegUsingFirstImpuInIsim;
     IMS_BOOL bHoldRegWithIpcanChangedDuringImsCall;
+    IMS_BOOL bIgnoreRetryTimerOnIpcanChange;
     IMS_BOOL bIgnoreVopsForVolteEnable;
     IMS_BOOL bImsDeregOn3gNetwork;
     IMS_BOOL bImsiBasedUriPrioritized;
@@ -168,6 +185,7 @@ public:
     IMS_BOOL bKeepEPdnUponPcscfUnavailable;
     IMS_BOOL bKeepERegRetryOnWlan;
     IMS_BOOL bKeepExistingPcscfOnPcscfChangeDuringTheCall;
+    IMS_BOOL bKeepPdnUpOnNetworkInitiatedDeregistration;
     IMS_BOOL bKeepRegRetryCntUponPdnReconnect;
     IMS_BOOL bKeepRegRetryTimerOnAllEnablersDetached;
     IMS_BOOL bRegTimerForECallTimeoutAsFailure;
@@ -180,6 +198,7 @@ public:
     IMS_BOOL bReleaseEPdnOfUnavailableNetwork;
     IMS_BOOL bReleaseEPdnUponECallEndIfEAttach;
     IMS_BOOL bReleaseEPdnUponECallEndInFakeMode;
+    IMS_BOOL bRemoveNetworkRequestOnVolteOff;
     IMS_BOOL bRemoveOldSaOnEstablishingSa;
     IMS_BOOL bRequiredCdmalessFeatureTag;
     IMS_BOOL bRequiredInitRegAfterImsCallEndOnRegHeld;
@@ -194,8 +213,12 @@ public:
     IMS_BOOL bSupportERegWhenEAttachWithValidSim;
     IMS_BOOL bSupportEmergencyReregOnIpcanChange;
     IMS_BOOL bSupportGibaForERegInRoaming;
+    IMS_BOOL bSupportPcscfAddressOnRegistration;
+    IMS_BOOL bSupportSipSecurityAgreementRequired;
+    IMS_BOOL bSupportSmsBasedOnNetworkForReg;
     IMS_BOOL bSupportVerstatBasedOnNetworkForReg;
     IMS_BOOL bSupportVerstatForReg;
+    IMS_BOOL bUpdateHomeDomainNameFromPAssociatedUri;
     IMS_BOOL bSupportVideoForEmergencyReg;
     IMS_BOOL bUpdateOngoingRegRetryTimerOnImsEstTimerExpiry;
     IMS_BOOL bUseLastAvailablePcscfOnCall;
@@ -212,15 +235,18 @@ public:
     IMS_SINT32 nEmcPreferredIpType;
     IMS_SINT32 nEmcRegRetryMaxCnt;
     IMS_SINT32 nEmcRegRetryTimerMillis;
+    IMS_SINT32 nERegRetryWithIpVerFallbackPolicy;
     IMS_SINT32 nGeolocationPidfFormingPolicy;
     IMS_SINT32 nImsEstablishmentTimeForLteSec;
     IMS_SINT32 nImsEstablishmentTimeForNrSec;
+    IMS_SINT32 nImsEstablishmentTimeForWlanSec;
     IMS_SINT32 nImsPreferredIpType;
     IMS_SINT32 nImsSignallingDscp;
     IMS_SINT32 nMaxAllowedNetworkMtu;
     IMS_SINT32 nPdnReconnectDelayOnWfcSetupFailAllPcscfsWithCsRoam;
     IMS_SINT32 nRegActualWaitTimePolicy;
     IMS_SINT32 nRegDefaultWaitTime;
+    IMS_SINT32 nRegGeolocationRoutingHeaderMode;
     IMS_SINT32 nRegOutOfServicePolicy;
     IMS_SINT32 nRegPcscfUpdatePolicy;
     IMS_SINT32 nRegRetry305Policy;
@@ -244,13 +270,17 @@ public:
     IMS_SINT32 nVolteHysTimeSec;
     IMS_SINT32 nSubConsecutiveRetryCntForRegForbiddenInWifi;
     ImsVector<IMS_SINT32> objKeepRegWithMmtelFeatureTagPolicy;
+    ImsVector<IMS_SINT32> objKeepRegWithSmsFeatureTagPolicy;
+    ImsVector<IMS_SINT32> objLingerSupportedRats;
     ImsVector<IMS_SINT32> objRegErrCodeForPcscfDiscovery;
+    ImsVector<IMS_SINT32> objRegInitialOnPcscfUpdateRat;
     ImsVector<IMS_SINT32> objRegPermanentErrMaxCnt;
     ImsVector<IMS_SINT32> objRegRetryErrCodeWithoutIpsec;
     ImsVector<IMS_SINT32> objTempPlmnBlockRats;
     ImsVector<IMS_SINT32> objReregErrCodeForCallEnd;
     ImsVector<IMS_SINT32> objReregErrCodeForImsPdnReactivation;
     ImsVector<IMS_SINT32> objReregErrCodeForInitRegWithAvailablePcscf;
+    ImsVector<IMS_SINT32> objReregOnPlmnChangeRat;
     ImsVector<IMS_SINT32> objReregRetryErrCodeForInitRegWithSamePcscf;
     ImsVector<IMS_SINT32> objSubErrorCodeForInitRegWithNextPcscf;
     ImsVector<IMS_SINT32> objSubErrorCodeForStoppingByExpirationTime;
@@ -260,6 +290,7 @@ public:
     ImsVector<IMS_SINT32> objERegErrCodeNotSupportedCommonPolicy;
     ImsVector<IMS_SINT32> objNetworkAttachRejectCausesForCrossStackRedial;
     ImsVector<IMS_SINT32> objVowifiSubErrorCodeForInitReg;
+    ImsVector<AString> objCountriesSimlessEmergencyRttSupported;
     ImsVector<AString> objPlmnsReleaseEPdnUponECallEndInFakeMode;
 
     // Ims general

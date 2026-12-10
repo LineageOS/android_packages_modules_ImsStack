@@ -32,6 +32,7 @@
 #include "CarrierConfig.h"
 #include "ISipConfigV.h"
 
+#include "IConfigurable.h"
 #include "IConfiguration.h"
 #include "IRegContact.h"
 #include "IRegistration.h"
@@ -48,6 +49,8 @@
 #include "Sip.h"
 #include "SipConfigProxy.h"
 #include "SipFactory.h"
+#include "SipParsingHelper.h"
+#include "SipSecurityHeader.h"
 #include "SipProfile.h"
 #include "SipRtConfig.h"
 #include "SipStatusCode.h"
@@ -71,6 +74,7 @@
 #include "interface/IAosRegistrationListener.h"
 #include "interface/IAosRegStateManager.h"
 #include "interface/IAosSubscriber.h"
+#include "interface/IAosSubscriberManager.h"
 #include "handle/AosFeatureTag.h"
 #include "provider/AosLog.h"
 #include "provider/AosProvider.h"
@@ -134,6 +138,7 @@ AosRegistration::AosRegistration(IN IAosAppContext* piAppContext, IN AString& st
         m_nAuthChallengeCount(0),
         m_nAuthFailureCount(0),
         m_nAuthIpsecCount(0),
+        m_n494RetryCount(0),
         m_nErrorCountForServerSocket(0),
         m_nCreateRegFailureCount(0),
         m_bCallingNumberVerificationSupported(IMS_FALSE),
@@ -147,6 +152,9 @@ AosRegistration::AosRegistration(IN IAosAppContext* piAppContext, IN AString& st
         m_nPdnReactivateWaitTime(RETRY_DEFAULT_WAIT_TIME),
         m_nDataFailureReason(0),
         m_bRegByPcscfRestoration(IMS_FALSE),
+        m_bReinitiationRequested(IMS_FALSE),
+        m_bIsIpFallbackActive(IMS_FALSE),
+        m_bReregAuthChallenged(IMS_FALSE),
         m_nRegIpcanCategory(IIpcan::CATEGORY_MOBILE)
 {
     // Init Object
@@ -451,11 +459,35 @@ PUBLIC VIRTUAL IMS_UINT32 AosRegistration::GetProperty(
     switch (nType)
     {
         case PROPERTY_LOCAL_PORT:
-            nValue = m_pUtil->GetLocalPort(m_nSlotId);
+            if (m_pIpsecHelper != IMS_NULL && m_pIpsecHelper->IsEstablished())
+            {
+                nValue = m_pIpsecHelper->GetIpsecClientPort();
+
+                if (nValue == 0)
+                {
+                    nValue = m_pUtil->GetLocalPort(m_nSlotId);
+                }
+            }
+            else
+            {
+                nValue = m_pUtil->GetLocalPort(m_nSlotId);
+            }
             break;
 
         case PROPERTY_PCSCF_PORT:
-            nValue = m_nPcscfPort;
+            if (m_pIpsecHelper != IMS_NULL && m_pIpsecHelper->IsEstablished())
+            {
+                nValue = m_pIpsecHelper->GetIpsecServerPort();
+
+                if (nValue == 0)
+                {
+                    nValue = m_nPcscfPort;
+                }
+            }
+            else
+            {
+                nValue = m_nPcscfPort;
+            }
             break;
 
         case PROPERTY_LOCAL_ADDRESS:
@@ -814,6 +846,14 @@ IMS_BOOL AosRegistration::SetTrafficForDeregister(IN IMS_BOOL bStarted)
 }
 
 PROTECTED
+void AosRegistration::SetReinitiationRequested(IN IMS_BOOL bRequest)
+{
+    A_IMS_TRACE_I(REGID, "SetReinitiationRequested :: (%s)", (bRequest) ? "ON" : "OFF", 0, 0);
+
+    m_bReinitiationRequested = bRequest;
+}
+
+PROTECTED
 void AosRegistration::SetTrafficListener(IN IMS_BOOL bSet)
 {
     if (m_eRegType != AosRegistrationType::NORMAL && m_eRegType != AosRegistrationType::EMERGENCY)
@@ -1160,9 +1200,26 @@ void AosRegistration::NotifyFailureWithImsReason(IN IMS_SINT32 nReason, IN IMS_S
             m_eImsReasonCode = AosReasonCode::REG_RESP_NETWORK_TIMEOUT;
             break;
         case IRegistration::REASON_STATUS_CODE:
-            if (nStatusCode == SipStatusCode::SC_403)
+            if (nStatusCode >= SipStatusCode::SC_300 && nStatusCode < SipStatusCode::SC_MAX)
             {
-                m_eImsReasonCode = AosReasonCode::REG_RESP_403;
+                AosReasonCodeBase base = AosReasonCodeBase::BASE_RESP_6XX;
+
+                switch (nStatusCode / 100)
+                {
+                    case 3:
+                        base = AosReasonCodeBase::BASE_RESP_3XX;
+                        break;
+                    case 4:
+                        base = AosReasonCodeBase::BASE_RESP_4XX;
+                        break;
+                    case 5:
+                        base = AosReasonCodeBase::BASE_RESP_5XX;
+                        break;
+                    default:
+                        break;
+                }
+                m_eImsReasonCode = static_cast<AosReasonCode>(
+                        TO_UINT32(base) + nStatusCode);
             }
             break;
         default:
@@ -1245,6 +1302,55 @@ IMS_BOOL AosRegistration::UpdateNetworkFeatureRtt()
     }
 
     return bNetworkSupportsRtt;
+}
+
+PROTECTED
+IMS_BOOL AosRegistration::UpdateNetworkFeatureSms()
+{
+    if (!IsRegTypeEqual(AosRegistrationType::NORMAL))
+    {
+        return IMS_FALSE;
+    }
+
+    if (!GET_N_CONFIG(m_nSlotId)->IsRegSupportSmsBasedOnNetwork())
+    {
+        return IMS_FALSE;
+    }
+
+    if (m_piRegContact == IMS_NULL)
+    {
+        return IMS_FALSE;
+    }
+
+    IAosHandle* piAosHandleMts = m_piContext->GetHandle(ImsAosService::MTS);
+    if (piAosHandleMts == IMS_NULL)
+    {
+        return IMS_FALSE;
+    }
+
+    AosFeatureTagList& objBindedList = piAosHandleMts->GetBindedFeatureTagList();
+    if ((objBindedList.GetFeatures() & ImsAosFeature::SMSIP) == 0)
+    {
+        return IMS_FALSE;
+    }
+
+    IMS_UINT32 nOldUnavailableFeatures = objBindedList.GetUnavailableFeatures();
+    IMS_BOOL bNetworkSupportsSms = m_piRegContact->IsFeatureRegistered(AosString::STR_SMS_FEATURE);
+    if (bNetworkSupportsSms)
+    {
+        objBindedList.RemoveUnavailableFeature(ImsAosFeature::SMSIP);
+    }
+    else
+    {
+        objBindedList.AddUnavailableFeature(ImsAosFeature::SMSIP);
+    }
+
+    if (nOldUnavailableFeatures != objBindedList.GetUnavailableFeatures())
+    {
+        A_IMS_TRACE_D(REGID, "Network supports SMS (%s)", _TRACE_B_(bNetworkSupportsSms), 0, 0);
+    }
+
+    return bNetworkSupportsSms;
 }
 
 PROTECTED IMS_BOOL AosRegistration::IsPdnReconnectWithDelayRequiredOnWfcSetupFailure()
@@ -1393,17 +1499,23 @@ void AosRegistration::UpdateDetailState(IN IMS_UINT32 nState)
                     nImsRegType, m_eImsRegNetwork, eReason, m_nDataFailureReason);
             ClearReasonCode();
         }
-        else if (m_nImsRegState == IMS_REG_STATE_REGISTERING)
+        else
         {
             ImsList<AString> objFeatureTags = ImsList<AString>();
-            piService->NotifyRegistering(
-                    nImsRegType, m_eImsRegNetwork, m_nImsRegFeatures, objFeatureTags);
-        }
-        else if (m_nImsRegState == IMS_REG_STATE_REGISTERED)
-        {
-            ImsList<AString> objFeatureTags = ImsList<AString>();
-            piService->NotifyRegistered(
-                    nImsRegType, m_eImsRegNetwork, m_nImsRegFeatures, objFeatureTags);
+            AString strPcscfAddress =
+                    GET_N_CONFIG(m_nSlotId)->IsPcscfAddressOnRegistrationSupported() ? m_strPcscf
+                                                                                     : AString("");
+
+            if (m_nImsRegState == IMS_REG_STATE_REGISTERING)
+            {
+                piService->NotifyRegistering(nImsRegType, m_eImsRegNetwork, m_nImsRegFeatures,
+                        objFeatureTags, strPcscfAddress);
+            }
+            else if (m_nImsRegState == IMS_REG_STATE_REGISTERED)
+            {
+                piService->NotifyRegistered(nImsRegType, m_eImsRegNetwork, m_nImsRegFeatures,
+                        objFeatureTags, strPcscfAddress);
+            }
         }
     }
 }
@@ -1538,15 +1650,7 @@ PROTECTED VIRTUAL IMS_BOOL AosRegistration::OnMessage(IN IMSMSG& objMsg)
             break;
 
         case MSG_REG_REQUIRED_WITH_NEXT_PCSCF:
-            if (GET_N_CONFIG(m_nSlotId)->GetExtraRegErrPolicy() ==
-                    CarrierConfig::Ims::ERROR_POLICY_PDN_REACTIVATED)
-            {
-                ProcessDefaultFlowRecovery_Start();
-            }
-            else
-            {
-                ProcessRegRequiredWithNextPcscf();
-            }
+            ProcessRegRequiredWithNextPcscf();
             break;
 
         case MSG_REG_REQUIRED_WITH_SCSCF_RESTORATION:
@@ -1765,6 +1869,13 @@ PROTECTED VIRTUAL IMS_BOOL AosRegistration::IsHandlingServerSocketErrorRequired(
     return IMS_FALSE;
 }
 
+PROTECTED VIRTUAL IMS_BOOL AosRegistration::IsReinitiationRequested() const
+{
+    // It returns always false in base class.
+    // AosERegistration overrides this function for Emergency service.
+    return IMS_FALSE;
+}
+
 PROTECTED VIRTUAL void AosRegistration::ReportStateChanged(
         IN IMS_UINT32 nResult, IN IMS_UINT32 nReason /* = 0 */)
 {
@@ -1914,6 +2025,8 @@ PROTECTED VIRTUAL void AosRegistration::DestroyRegistration()
 {
     A_IMS_TRACE_I(REGID, "DestroyRegistration", 0, 0, 0);
 
+    RestoreHomeDomainName();
+
     if (GetState() == STATE_DEREGISTERING &&
             m_pUtil->IsFeatureOn(PENDING_PDN_RECONNECT_WITH_AWT, m_nTxnPending))
     {
@@ -1923,13 +2036,19 @@ PROTECTED VIRTUAL void AosRegistration::DestroyRegistration()
     ClearAuthChallengedCount();
     ClearPending();
     ClearNetworkBindingFeatures();
+    m_n494RetryCount = 0;
 
     SetRadioWaiting(IMS_FALSE);
     if (m_eRegType == AosRegistrationType::NORMAL)
     {
         UpdateTransactionStarted();
     }
-    SetTraffic(IMS_FALSE);
+
+    if (!IsReinitiationRequested())
+    {
+        SetTraffic(IMS_FALSE);
+    }
+
     SetReregFailureReportOnIpcanChangeRequired(IMS_FALSE);
 
     DestroyIpsecHelper();
@@ -2936,6 +3055,110 @@ PROTECTED VIRTUAL void AosRegistration::UpdateIpsecSupported(
     A_IMS_TRACE_I(REGID, "UpdateIpsecSupported :: (%x)", m_nIpsecBlockReason, 0, 0);
 }
 
+PROTECTED VIRTUAL void AosRegistration::UpdateHomeDomainName()
+{
+    if (m_piRegistration == IMS_NULL)
+    {
+        A_IMS_TRACE_E(0, REGID, "IRegistration is null", 0, 0, 0);
+        return;
+    }
+
+    IConfigurable* piConfigurable = GetConfigurableForHomeDomainNameUpdate();
+    if (piConfigurable == IMS_NULL)
+    {
+        return;
+    }
+
+    const AStringArray& objAssociatedUris = m_piRegistration->GetAssociatedUris();
+    for (IMS_SINT32 i = 0; i < objAssociatedUris.GetCount(); i++)
+    {
+        SipAddress objAor(objAssociatedUris.GetElementAt(i));
+        if (objAor.IsSchemeSip() || objAor.IsSchemeSips())
+        {
+            AString strDomain = objAor.GetHost();
+            if (strDomain.GetLength() > 0)
+            {
+                piConfigurable->Update(IConfigurable::CP_I_HOME_DOMAIN_NAME, strDomain);
+                A_IMS_TRACE_I(REGID,
+                        "UpdateHomeDomainName() - Update home domain name from P-Associated-URI "
+                        "[%s]",
+                        strDomain.GetStr(), 0, 0);
+                break;
+            }
+        }
+    }
+}
+
+PROTECTED VIRTUAL void AosRegistration::RestoreHomeDomainName()
+{
+    IConfigurable* piConfigurable = GetConfigurableForHomeDomainNameUpdate();
+    if (piConfigurable == IMS_NULL)
+    {
+        return;
+    }
+
+    const IAosSubscriberManager* piSubscriberManager =
+            AosProvider::GetInstance()->GetSubscriberManager(m_nSlotId);
+    if (piSubscriberManager == IMS_NULL)
+    {
+        A_IMS_TRACE_E(0, REGID, "RestoreHomeDomainName :: IAosSubscriberManager is null", 0, 0, 0);
+        return;
+    }
+
+    const AString& strDomain = piSubscriberManager->GetTemporaryHomeDomainName();
+    if (strDomain.GetLength() == 0)
+    {
+        return;
+    }
+
+    piConfigurable->Update(IConfigurable::CP_I_HOME_DOMAIN_NAME, strDomain);
+    A_IMS_TRACE_I(REGID, "RestoreHomeDomainName() - Restore home domain name [%s]",
+            strDomain.GetStr(), 0, 0);
+}
+
+PROTECTED VIRTUAL IConfigurable* AosRegistration::GetConfigurableForHomeDomainNameUpdate()
+{
+    if (m_eRegType != AosRegistrationType::NORMAL)
+    {
+        return IMS_NULL;
+    }
+
+    if (!GET_N_CONFIG(m_nSlotId)->IsUpdateHomeDomainNameFromPAssociatedUri())
+    {
+        return IMS_NULL;
+    }
+
+    const IAosSubscriber* piSubscriber =
+            (m_piContext != IMS_NULL) ? m_piContext->GetSubscriber() : IMS_NULL;
+    if (piSubscriber == IMS_NULL)
+    {
+        return IMS_NULL;
+    }
+
+    const ISubscriberConfig* piSubsConfig = piSubscriber->GetSubscriberConfig();
+    if (piSubsConfig == IMS_NULL)
+    {
+        A_IMS_TRACE_E(0, REGID,
+                "GetConfigurableForHomeDomainNameUpdate :: ISubscriberConfig is null", 0, 0, 0);
+        return IMS_NULL;
+    }
+
+    if (piSubsConfig->IsIsimSupported())
+    {
+        return IMS_NULL;
+    }
+
+    IConfigurable* piConfigurable = piSubsConfig->GetConfigurable();
+    if (piConfigurable == IMS_NULL)
+    {
+        A_IMS_TRACE_E(0, REGID, "GetConfigurableForHomeDomainNameUpdate :: IConfigurable is null",
+                0, 0, 0);
+        return IMS_NULL;
+    }
+
+    return piConfigurable;
+}
+
 PROTECTED VIRTUAL IMS_UINT32 AosRegistration::GetActualWaitTime()
 {
     IMS_SINT32 nDefaultWaitTime = GET_N_CONFIG(m_nSlotId)->GetRegDefaultWaitTime();
@@ -3164,6 +3387,7 @@ PROTECTED VIRTUAL void AosRegistration::ClearRegParameters(IN IMS_BOOL bClearPcs
     if (bClearPcscf)
     {
         ClearPcscf();
+        m_bIsIpFallbackActive = IMS_FALSE;
     }
 
     if (GET_N_CONFIG(m_nSlotId)->IsGibaSupportedForERegInRoaming())
@@ -3229,6 +3453,7 @@ PROTECTED VIRTUAL void AosRegistration::ClearRetryValues(IN IMS_BOOL bRegSuccess
     {
         m_nConsecutiveFailureForPdnReactivated = 0;
         m_nForbiddenCount = 0;
+        m_bIsIpFallbackActive = IMS_FALSE;
     }
 }
 
@@ -3449,7 +3674,7 @@ PROTECTED VIRTUAL void AosRegistration::ProcessIpcanChanged()
         SetReregFailureReportOnIpcanChangeRequired(IMS_TRUE);
     }
 
-    Update();
+    Update(GET_N_CONFIG(m_nSlotId)->IsIgnoreRetryTimerOnIpcanChange());
 }
 
 PROTECTED VIRTUAL void AosRegistration::ProcessUpdateIpcan()
@@ -3750,6 +3975,8 @@ PROTECTED VIRTUAL void AosRegistration::ProcessReinitiate(IN IMS_BOOL bClearPcsc
         DestroyEx();
     }
 
+    SetReinitiationRequested(IMS_FALSE);
+
     if (!CreateRegistration())
     {
         ProcessUnpredictableFailure();
@@ -3840,6 +4067,11 @@ PROTECTED VIRTUAL void AosRegistration::ProcessRegTerminated()
     {
         A_IMS_TRACE_D(REGID, "ProcessRegTerminated :: after call is release, retry reg", 0, 0, 0);
 
+        if (IsIpsecSupported() && (m_pIpsecHelper != IMS_NULL))
+        {
+            m_pIpsecHelper->IgnoreCurrentPolicyExpired();
+        }
+
         ClearTimers();
         SetState(STATE_OFFLINE);
 
@@ -3864,7 +4096,7 @@ PROTECTED VIRTUAL void AosRegistration::ProcessRegTerminated()
 PROTECTED VIRTUAL void AosRegistration::ProcessRegTerminatedByNotify()
 {
     Destroy();
-    ReportStateChanged(RESULT_FAILURE, REASON_FAILURE_FORBIDDEN);
+    ReportStateChanged(RESULT_FAILURE, REASON_FAILURE_NETWORK_TERMINATED);
 }
 
 PROTECTED VIRTUAL void AosRegistration::ProcessRegForbbidenInWifi()
@@ -3908,6 +4140,20 @@ PROTECTED VIRTUAL void AosRegistration::ProcessAuthenticationFailed()
 
 PROTECTED VIRTUAL void AosRegistration::ProcessRegRequiredWithWaitTime(IN IMS_SINT32 nWaitTime)
 {
+    IMS_UINT32 nRecoverTime =
+            (nWaitTime > 0) ? static_cast<IMS_UINT32>(nWaitTime) : RETRY_RECOVER_TIME;
+
+    if (IsImsCall())
+    {
+        A_IMS_TRACE_I(REGID, "ProcessRegRequiredWithWaitTime :: protect active IMS call.", 0, 0, 0);
+        ClearTimers();
+        ClearPending();
+        SetState(STATE_OFFLINE);
+
+        StartTimer(TIMER_OFFLINE_RECOVER, nRecoverTime * 1000);
+        return;
+    }
+
     if (nWaitTime <= 0)
     {
         ProcessReinitiate();
@@ -3921,19 +4167,10 @@ PROTECTED VIRTUAL void AosRegistration::ProcessRegRequiredWithWaitTime(IN IMS_SI
         return;
     }
 
-    if (!IsImsCall())
-    {
-        Destroy();
-        ReportStateChanged(RESULT_TRYING, REASON_TRYING_START);
-    }
-    else
-    {
-        ClearTimers();
-        ClearPending();
-        SetState(STATE_OFFLINE);
-    }
+    Destroy();
+    ReportStateChanged(RESULT_TRYING, REASON_TRYING_START);
 
-    StartTimer(TIMER_OFFLINE_RECOVER, nWaitTime * 1000);
+    StartTimer(TIMER_OFFLINE_RECOVER, nRecoverTime * 1000);
 }
 
 PROTECTED VIRTUAL void AosRegistration::ProcessRegRequiredWithSamePcscf()
@@ -3962,6 +4199,25 @@ PROTECTED VIRTUAL void AosRegistration::ProcessRegRequiredWithSamePcscf()
 
 PROTECTED VIRTUAL void AosRegistration::ProcessRegRequiredWithNextPcscf()
 {
+    if (IsImsCall())
+    {
+        A_IMS_TRACE_I(
+                REGID, "ProcessRegRequiredWithNextPcscf :: protect active IMS call.", 0, 0, 0);
+        ClearTimers();
+        ClearPending();
+        SetState(STATE_OFFLINE);
+
+        StartTimer(TIMER_OFFLINE_RECOVER, RETRY_RECOVER_TIME * 1000);
+        return;
+    }
+
+    if (GET_N_CONFIG(m_nSlotId)->GetExtraRegErrPolicy() ==
+            CarrierConfig::Ims::ERROR_POLICY_PDN_REACTIVATED)
+    {
+        ProcessDefaultFlowRecovery_Start();
+        return;
+    }
+
     DestroyEx();
 
     IMS_BOOL bPdnReconnectOnAllPcscfsUnavailable =
@@ -4067,6 +4323,20 @@ PROTECTED VIRTUAL void AosRegistration::ProcessRegRequiredWithAvailableNextPcscf
 
 PROTECTED VIRTUAL IMS_BOOL AosRegistration::ProcessRegRequiredWithIpVersionChange()
 {
+    if (!GET_N_CONFIG(m_nSlotId)->IsRegRetryWithIpVerFallback() || m_bIsIpFallbackActive ||
+            m_piContext->GetPcscf()->HasNextPcscf() ||
+            GET_N_CONFIG(m_nSlotId)->GetRegActualWaitTimePolicy() !=
+                    CarrierConfig::Ims::AWT_POLICY_RFC_RULE)
+    {
+        AString strLog;
+        strLog.Sprintf("fallbackEnabled(%d), active(%d), hasNextPcscf(%d), awtPolicy(%d)",
+                GET_N_CONFIG(m_nSlotId)->IsRegRetryWithIpVerFallback(), m_bIsIpFallbackActive,
+                m_piContext->GetPcscf()->HasNextPcscf(),
+                GET_N_CONFIG(m_nSlotId)->GetRegActualWaitTimePolicy());
+        A_IMS_TRACE_I(REGID, "Skipping IP fallback: %s", strLog.GetStr(), 0, 0);
+        return IMS_FALSE;
+    }
+
     if (ProcessIpVersionChange())
     {
         IMS_UINT32 nRetryTime = m_pUtil->GetRetryAfterValue(m_piRegistration);
@@ -4078,6 +4348,7 @@ PROTECTED VIRTUAL IMS_BOOL AosRegistration::ProcessRegRequiredWithIpVersionChang
         DestroyEx();
         StartTimer(TIMER_OFFLINE_RECOVER, nRetryTime * 1000);
         ReportStateChanged(RESULT_FAILURE, REASON_FAILURE_GENERAL);
+        m_bIsIpFallbackActive = IMS_TRUE;
 
         return IMS_TRUE;
     }
@@ -4504,15 +4775,21 @@ PROTECTED VIRTUAL void AosRegistration::ProcessDefaultFlowRecovery_StartWithOnly
 PROTECTED VIRTUAL void AosRegistration::ProcessDefaultFlowRecovery_StartWithRfcRule(
         IN IMS_UINT32 nRetryAfter)
 {
-    IMS_BOOL bBlockPcscf = GET_N_CONFIG(m_nSlotId)->IsBlockPcscfOnRegFailure();
+    IMS_UINT32 nAwt = (nRetryAfter > 0) ? nRetryAfter : GetActualWaitTime();
+    if (GET_N_CONFIG(m_nSlotId)->IsBlockPcscfOnRegFailure())
+    {
+        IMS_UINT32 nInvalidSec = (nRetryAfter > 0) ? nAwt : nAwt + 300;
+        m_piContext->GetPcscf()->SetCurrentPcscfInvalid(IMS_TRUE, nInvalidSec);
+    }
+
+    if (ProcessRegRequiredWithIpVersionChange())
+    {
+        A_IMS_TRACE_I(REGID, "Retry registration by changing the IP version.", 0, 0, 0);
+        return;
+    }
 
     if (nRetryAfter > 0)  // IR.92
     {
-        if (bBlockPcscf)
-        {
-            m_piContext->GetPcscf()->SetCurrentPcscfInvalid(IMS_TRUE, nRetryAfter);
-        }
-
         if (TryNextPcscf())
         {
             SetState(STATE_REGISTERING);
@@ -4525,13 +4802,6 @@ PROTECTED VIRTUAL void AosRegistration::ProcessDefaultFlowRecovery_StartWithRfcR
     }
     else  // 3GPP TS 24.229
     {
-        IMS_UINT32 nAwt = GetActualWaitTime();
-
-        if (bBlockPcscf)
-        {
-            m_piContext->GetPcscf()->SetCurrentPcscfInvalid(IMS_TRUE, nAwt + 300);
-        }
-
         if (SetNextPcscf())
         {
             StartTimer(TIMER_STOP_RETRY, nAwt * 1000);
@@ -4784,6 +5054,91 @@ PROTECTED VIRTUAL IMS_BOOL AosRegistration::ProcessStartFailed_423()
     return IMS_FALSE;
 }
 
+PROTECTED VIRTUAL IMS_BOOL AosRegistration::ProcessStartFailed_494()
+{
+    A_IMS_TRACE_I(REGID, "ProcessStartFailed_494", 0, 0, 0);
+    if (!IsIpsecSupported())
+    {
+        A_IMS_TRACE_I(REGID, "IP Sec is not supported", 0, 0, 0);
+        return IMS_FALSE;
+    }
+
+    if (m_n494RetryCount >= SECURITY_AGREEMENT_RETRY_MAX_COUNT)
+    {
+        A_IMS_TRACE_I(REGID, "retry limit exceeded (%d)", m_n494RetryCount, 0, 0);
+        return IMS_FALSE;
+    }
+
+    if (m_piRegistration == IMS_NULL)
+    {
+        return IMS_FALSE;
+    }
+
+    const ISipMessage* piResponse = m_piRegistration->GetPreviousResponse();
+    if (piResponse == IMS_NULL)
+    {
+        return IMS_FALSE;
+    }
+
+    IMS_BOOL bResponseHasSecAgree = m_pUtil->IsParameterIncluded(piResponse, ISipHeader::REQUIRE,
+                                            AosString::STR_SEC_AGREE) ||
+            m_pUtil->IsParameterIncluded(
+                    piResponse, ISipHeader::PROXY_REQUIRE, AosString::STR_SEC_AGREE);
+    if (!bResponseHasSecAgree)
+    {
+        A_IMS_TRACE_I(REGID, "494 response without sec-agree", 0, 0, 0);
+        return IMS_FALSE;
+    }
+
+    ImsList<AString> objHeaders = piResponse->GetHeaders(ISipHeader::SECURITY_SERVER);
+    if (objHeaders.IsEmpty())
+    {
+        A_IMS_TRACE_I(REGID, "494 response without Security-Server header", 0, 0, 0);
+        return IMS_FALSE;
+    }
+
+    ImsList<SipSecurityHeader> objSecurityVerifys;
+    for (IMS_UINT32 i = 0; i < objHeaders.GetSize(); ++i)
+    {
+        const AString& strHeader = objHeaders.GetAt(i);
+        ISipHeader* piHeader =
+                SipParsingHelper::CreateHeader(ISipHeader::SECURITY_SERVER, strHeader);
+        if (piHeader != IMS_NULL)
+        {
+            SipSecurityHeader* pSecurityHeader = SipSecurityHeader::FromSipHeader(piHeader);
+            if (pSecurityHeader != IMS_NULL)
+            {
+                objSecurityVerifys.Append(*pSecurityHeader);
+                delete pSecurityHeader;
+            }
+            piHeader->Destroy();
+        }
+    }
+
+    if (objSecurityVerifys.IsEmpty())
+    {
+        A_IMS_TRACE_I(REGID, "Failed to parse Security-Server headers", 0, 0, 0);
+        return IMS_FALSE;
+    }
+
+    if (m_piRegParameter != IMS_NULL)
+    {
+        m_piRegParameter->SetSecurityVerifys(objSecurityVerifys);
+    }
+
+    m_n494RetryCount++;
+
+    if (m_piRegistration->Register() != IMS_SUCCESS)
+    {
+        A_IMS_TRACE_I(REGID, "Sending REGISTER for 494 recovery failed", 0, 0, 0);
+        ProcessUnpredictableFailure();
+        return IMS_TRUE;
+    }
+
+    SetState(STATE_REGISTERING);
+    return IMS_TRUE;
+}
+
 PROTECTED VIRTUAL void AosRegistration::ProcessStartFailed_503()
 {
     IMS_UINT32 nRetryAfter = m_pUtil->GetRetryAfterValue(m_piRegistration);
@@ -4803,7 +5158,7 @@ PROTECTED VIRTUAL void AosRegistration::ProcessStartFailed_503()
         {
             IncreaseConsecutiveFailCount();
 
-            if (nRetryAfter > static_cast<IMS_UINT32>(nTimerF))
+            if (nRetryAfter * 1000 > static_cast<IMS_UINT32>(nTimerF))
             {
                 m_piContext->GetPcscf()->SetCurrentPcscfInvalid(IMS_TRUE, nRetryAfter);
                 ProcessStandardPcscfSelection(nRetryAfter);
@@ -4985,17 +5340,6 @@ PROTECTED VIRTUAL void AosRegistration::ProcessStartFailed_StatusCode(IN IMS_SIN
         return;
     }
 
-    if (GET_N_CONFIG(m_nSlotId)->IsRegRetryWithIpVerFallback() &&
-            nStatusCode >= SipStatusCode::SC_500 && nStatusCode < SipStatusCode::SC_600)
-    {
-        if (m_piContext->GetPcscf()->HasNextPcscf() || !ProcessRegRequiredWithIpVersionChange())
-        {
-            ProcessDefaultFlowRecovery_Start(nStatusCode);
-        }
-
-        return;
-    }
-
     if (GET_N_CONFIG(m_nSlotId)->GetRegRetrySip503CodePolicy() ==
                     CarrierConfig::Ims::SIP_503_CODE_POLICY_3GPP &&
             nStatusCode == SipStatusCode::SC_503)
@@ -5018,6 +5362,13 @@ PROTECTED VIRTUAL void AosRegistration::ProcessStartFailed_StatusCode(IN IMS_SIN
         // 423
         case SipStatusCode::SC_423:
             bIsStandardHandled = ProcessStartFailed_423();
+            break;
+        // 494
+        case SipStatusCode::SC_494:
+            if (GET_N_CONFIG(m_nSlotId)->IsSupportSipSecurityAgreementRequired())
+            {
+                bIsStandardHandled = ProcessStartFailed_494();
+            }
             break;
 
         default:
@@ -5120,6 +5471,12 @@ PROTECTED VIRTUAL void AosRegistration::ProcessStartFailed_TxnTimeout()
         return;
     }
 
+    if (ProcessRegRequiredWithIpVersionChange())
+    {
+        A_IMS_TRACE_I(REGID, "Retry registration by changing the IP version", 0, 0, 0);
+        return;
+    }
+
     m_nPdnReactivateWaitTime = nAwt;
 
     SetState(STATE_REGSTOP);
@@ -5150,10 +5507,10 @@ PROTECTED VIRTUAL void AosRegistration::ProcessStartFailed_Others(IN IMS_SINT32 
                     return;
                 }
             }
-
-            ProcessDefaultFlowRecovery_Start();
-            return;
         }
+
+        ProcessDefaultFlowRecovery_Start();
+        return;
     }
 
     ProcessAwtRecovery();
@@ -5323,15 +5680,7 @@ PROTECTED VIRTUAL void AosRegistration::ProcessUpdateFailed_Others(IN IMS_SINT32
         return;
     }
 
-    if (m_pUtil->IsErrorCodeExisted(
-                GET_N_CONFIG(m_nSlotId)->GetReregRetryErrCodeForInitRegWithSamePcscf(),
-                CarrierConfig::Ims::REG_ERROR_CODE_OTHER))
-    {
-        ProcessRegRequiredWithSamePcscf();
-        return;
-    }
-
-    ProcessAwtRecovery();
+    ProcessRegRequiredWithSamePcscf();
 }
 
 PROTECTED VIRTUAL void AosRegistration::ProcessStandardPcscfSelection(
@@ -5368,7 +5717,7 @@ PROTECTED VIRTUAL IMS_BOOL AosRegistration::ProcessIpVersionChange()
 
     IAosConnection* piConnection = m_piContext->GetConnection();
     IpAddress objIpa = piConnection->GetLocalAddress(nTargetIpVersion);
-    if (objIpa.GetVersion() != nTargetIpVersion)
+    if (objIpa.IsNoneAddress() || objIpa.GetVersion() != nTargetIpVersion)
     {
         return IMS_FALSE;
     }
@@ -5378,6 +5727,8 @@ PROTECTED VIRTUAL IMS_BOOL AosRegistration::ProcessIpVersionChange()
     {
         return IMS_FALSE;
     }
+
+    A_IMS_TRACE_D(REGID, "ProcessIpVersionChange :: TargetIpVersion[%d]", nTargetIpVersion, 0, 0);
 
     m_piContext->GetPcscf()->UpdatePcscfs(objNewPcscfs);
     m_piContext->GetPcscf()->SetFirstPcscfIndex();
@@ -5423,8 +5774,8 @@ PROTECTED VIRTUAL void AosRegistration::RecordImpu()
             PhoneInfoService::GetPhoneInfoService()->GetSubscriberInfo(m_nSlotId);
     const AStringArray& objAssociatedUris = m_piRegistration->GetAssociatedUris();
 
-    IMS_CHAR strSize[4];
-    IMS_Itoa(strSize, objAssociatedUris.GetCount(), 10);
+    IMS_CHAR strSize[12];
+    IMS_Sprintf(strSize, sizeof(strSize), "%d", objAssociatedUris.GetCount());
 
     piSubsInfo->SetPreference("impu_list", "size", AString(strSize));
     A_IMS_TRACE_I(REGID, "RecordImpu :: size (%d) m_nSlotId(%d)", objAssociatedUris.GetCount(),
@@ -5513,6 +5864,10 @@ PROTECTED VIRTUAL void AosRegistration::Registration_AuthenticationChallenged(
                 // For other states, UpdateFailed() or Registration_Removed() will be invoked.
                 // And then we will have an initial registration with IPSec disabled.
             }
+        }
+        else
+        {
+            m_bReregAuthChallenged = IsRefreshing() ? IMS_TRUE : IMS_FALSE;
         }
     }
 }
@@ -5673,6 +6028,8 @@ PROTECTED VIRTUAL void AosRegistration::Registration_Started()
     ClearRetryValues(IMS_TRUE);
     ClearAuthChallengedCount();
     ClearAuthIpsecCount();
+    m_n494RetryCount = 0;
+    m_bReregAuthChallenged = IMS_FALSE;
 
     StopTransactionTimerForPcscfRestoration();
 
@@ -5702,6 +6059,7 @@ PROTECTED VIRTUAL void AosRegistration::Registration_Started()
     }
 
     UpdateNetworkFeatureRtt();
+    UpdateNetworkFeatureSms();
 
     SetState(STATE_REGISTERED);
 
@@ -5716,6 +6074,8 @@ PROTECTED VIRTUAL void AosRegistration::Registration_Started()
     CheckPending();
 
     RecordImpu();
+
+    UpdateHomeDomainName();
 }
 
 PROTECTED VIRTUAL void AosRegistration::Registration_StartFailed(IN IMS_SINT32 nReason)
@@ -5776,6 +6136,7 @@ PROTECTED VIRTUAL void AosRegistration::Registration_Updated()
     ClearAuthChallengedCount();
     ClearAuthIpsecCount();
     SetReregFailureReportOnIpcanChangeRequired(IMS_FALSE);
+    m_bReregAuthChallenged = IMS_FALSE;
 
     if (m_eRegType != AosRegistrationType::NORMAL ||
             GET_N_CONFIG(m_nSlotId)->GetRegRetryCountResetPolicy() ==
@@ -5794,6 +6155,7 @@ PROTECTED VIRTUAL void AosRegistration::Registration_Updated()
     }
 
     UpdateNetworkFeatureRtt();
+    UpdateNetworkFeatureSms();
 
     SetState(STATE_REGISTERED);
 
@@ -5817,12 +6179,24 @@ PROTECTED VIRTUAL void AosRegistration::Registration_Updated()
     CheckPending();
 
     RecordImpu();
+
+    UpdateHomeDomainName();
 }
 
 PROTECTED VIRTUAL void AosRegistration::Registration_UpdateFailed(IN IMS_SINT32 nReason)
 {
     A_IMS_TRACE_I(REGID, "Registration_UpdateFailed :: (%s)",
             AosProvider::GetLog()->RegReasonToString(nReason), 0, 0);
+
+    if (m_bReregAuthChallenged)
+    {
+        A_IMS_TRACE_I(REGID, "Registration_UpdateFailed :: restore security headers", 0, 0, 0);
+        if (m_piRegistration != IMS_NULL)
+        {
+            m_piRegistration->RestoreSecurityHeaders();
+        }
+        m_bReregAuthChallenged = IMS_FALSE;
+    }
 
     if (!IsAuthChallengeMoreAllowed())
     {
@@ -6933,6 +7307,16 @@ PROTECTED VIRTUAL IMS_BOOL AosRegistration::AddLocationHeaderBody(
     strGeolocation.Sprintf("<cid:%s>", strNewContentId.GetStr());
     piSipMsg->SetHeader(ISipHeader::GEOLOCATION, strGeolocation);
 
+    // Set Geolocation routing header
+    if (GET_N_CONFIG(m_nSlotId)->GetRegGeolocationRoutingHeaderMode() ==
+            CarrierConfig::Ims::REG_GEOLOCATION_HEADER_MODE_INCLUDE_YES_ON_IWLAN)
+    {
+        if (GET_N_CONFIG(m_nSlotId)->IsWfcImsAvailable() &&
+                GetRegIpcanCategory() == IIpcan::CATEGORY_WLAN)
+        {
+            piSipMsg->SetHeader(ISipHeader::GEOLOCATION_ROUTING, "yes");
+        }
+    }
     return IMS_TRUE;
 }
 

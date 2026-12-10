@@ -18,6 +18,7 @@
 
 #include <map>
 #include <vector>
+#include <utility>
 
 #include "ISessionDescriptor.h"
 #include "ImsTypeDef.h"
@@ -105,8 +106,11 @@ PUBLIC VIRTUAL IMS_BOOL AudioNego::IsMediaCodecFromSdpSupported(
     // Make a negotiated profile from the local and peer profile
     objOaModel.pNegotiatedProfile = MediaProfileFactory::GetInstance()->CreateProfile(m_eType);
 
+    AudioProfile* pPrevPeerProfile =
+            GetPreviousPeerProfile((IMS_SINT32)m_listOaModel.GetSize() - 1);
+
     if (!m_pProfileNegotiator->Negotiate(GetLocalProfile(objOaModel), GetPeerProfile(objOaModel),
-                IMS_TRUE, GetNegotiatedProfile(objOaModel), m_pConfig))
+                IMS_TRUE, GetNegotiatedProfile(objOaModel), m_pConfig, pPrevPeerProfile))
     {
         IMS_TRACE_E(0, "IsMediaCodecFromSdpSupported(): failed to negotiate profile", 0, 0, 0);
         return MEDIA_TYPE_INVALID;
@@ -321,6 +325,11 @@ PUBLIC VIRTUAL void AudioNego::GetNegotiatedCodecBitrateRange(
                     pEvsFmtp->GetEvsModeSwitch(), nLargestMode);
         }
     }
+
+    if (nBitrateStart > nBitrateEnd)
+    {
+        std::swap(nBitrateStart, nBitrateEnd);
+    }
 }
 
 PUBLIC VIRTUAL void AudioNego::GetNegotiatedCodecBandwidthRange(
@@ -376,6 +385,12 @@ PUBLIC VIRTUAL void AudioNego::GetNegotiatedCodecBandwidthRange(
         nBandwidthStart = 4.0f;
         nBandwidthEnd = 4.0f;
     }
+
+    if (nBandwidthStart > nBandwidthEnd)
+    {
+        std::swap(nBandwidthStart, nBandwidthEnd);
+    }
+
     IMS_TRACE_D("GetNegotiatedCodecBandwidthRange(): start[%f] end[%f]", nBandwidthStart,
             nBandwidthEnd, 0);
 }
@@ -714,9 +729,12 @@ MEDIA_DIRECTION AudioNego::NegotiateOffer(
     // Make a negotiated profile from the local and peer profile
     pNewOaModel->pNegotiatedProfile = MediaProfileFactory::GetInstance()->CreateProfile(m_eType);
 
+    AudioProfile* pPrevPeerProfile =
+            GetPreviousPeerProfile((IMS_SINT32)m_listOaModel.GetSize() - 1);
+
     if (!m_pProfileNegotiator->Negotiate(GetLocalProfile(*pNewOaModel),
                 GetPeerProfile(*pNewOaModel), IMS_TRUE, GetNegotiatedProfile(*pNewOaModel),
-                m_pConfig))
+                m_pConfig, pPrevPeerProfile))
     {
         IMS_TRACE_E(0, "NegotiateOffer(): failed to negotiate SDP", 0, 0, 0);
         return MEDIA_DIRECTION_INVALID;
@@ -767,9 +785,12 @@ MEDIA_DIRECTION AudioNego::NegotiateAnswer(
     // Make a negotiated profile with the local, peer profile
     pNewOaModel->pNegotiatedProfile = MediaProfileFactory::GetInstance()->CreateProfile(m_eType);
 
+    AudioProfile* pPrevPeerProfile =
+            GetPreviousPeerProfile((IMS_SINT32)m_listOaModel.GetSize() - 2);
+
     if (!m_pProfileNegotiator->Negotiate(GetLocalProfile(*pNewOaModel),
                 GetPeerProfile(*pNewOaModel), IMS_FALSE, GetNegotiatedProfile(*pNewOaModel),
-                m_pConfig))
+                m_pConfig, pPrevPeerProfile))
     {
         IMS_TRACE_E(0, "NegotiateAnswer(): failed to negotiate SDP", 0, 0, 0);
         m_listOaModel.RemoveAt(m_listOaModel.GetSize() - 1);
@@ -777,4 +798,17 @@ MEDIA_DIRECTION AudioNego::NegotiateAnswer(
     }
 
     return pNewOaModel->pNegotiatedProfile->GetDirection();
+}
+
+PRIVATE AudioProfile* AudioNego::GetPreviousPeerProfile(IN IMS_SINT32 nStartIndex) const
+{
+    for (IMS_SINT32 i = nStartIndex; i >= 0; --i)
+    {
+        auto pPrevModel = m_listOaModel.GetAt(i);
+        if (pPrevModel != nullptr && pPrevModel->pPeerProfile != nullptr)
+        {
+            return static_cast<AudioProfile*>(pPrevModel->pPeerProfile.get());
+        }
+    }
+    return nullptr;
 }

@@ -17,12 +17,11 @@
 #ifndef EPS_FALLBACK_TRIGGER_H_
 #define EPS_FALLBACK_TRIGGER_H_
 
+#include "CallReasonInfo.h"
+#include "IMtcCallContext.h"
 #include "ITimer.h"
 #include "ImsTypeDef.h"
-
-class IMtcCallContext;
-class MtcConfigurationProxy;
-struct CallReasonInfo;
+#include "configuration/MtcConfigurationProxy.h"
 
 enum class EpsFallbackReason
 {
@@ -79,18 +78,24 @@ public:
     virtual void StartWatchdog();
     virtual void OnEpsFallbackCompleted();
     void Timer_TimerExpired(IN ITimer* piTimer) override;
-    virtual void TriggerEpsFallback(IN EpsFallbackReason eReason);
+    virtual void TriggerEpsFallback(
+            IN EpsFallbackReason eReason, IN const CallReasonInfo& objCallReason);
 
     inline virtual EpsFallbackReason GetTriggerReason() const { return m_eTriggerReason; }
     inline virtual IMS_BOOL IsWaitingEpsFallback() const
     {
         return m_eTriggerReason == EpsFallbackReason::NO_NETWORK_RESPONSE ||
-                m_eTriggerReason == EpsFallbackReason::FAILURE_RESPONSE;
+                m_eTriggerReason == EpsFallbackReason::FAILURE_RESPONSE ||
+                (m_eTriggerReason == EpsFallbackReason::RADIO_CHECK_BLOCK &&
+                        !m_objContext.GetConfigurationProxy().GetBoolean(ConfigVoice::
+                                KEY_EPS_FALLBACK_TRIGGER_BY_AC_BARRING_REQUIRES_REGISTRATION_BOOL));
     }
     inline virtual IMS_BOOL IsWaitingRegistration() const
     {
         return m_eTriggerReason == EpsFallbackReason::NO_NETWORK_RESPONSE_REQUIRING_REG ||
-                m_eTriggerReason == EpsFallbackReason::RADIO_CHECK_BLOCK;
+                (m_eTriggerReason == EpsFallbackReason::RADIO_CHECK_BLOCK &&
+                        m_objContext.GetConfigurationProxy().GetBoolean(ConfigVoice::
+                                KEY_EPS_FALLBACK_TRIGGER_BY_AC_BARRING_REQUIRES_REGISTRATION_BOOL));
     }
 
 private:
@@ -100,6 +105,7 @@ private:
     ITimer* m_piTimerWatchdogWait;
     ITimer* m_piTimerEpsFallbackWait;
     EpsFallbackReason m_eTriggerReason;
+    CallReasonInfo m_objCallReason;
     static const IMS_UINT32 EPS_FALLBACK_COMPLETE_TIMEOUT = 20000;
 };
 

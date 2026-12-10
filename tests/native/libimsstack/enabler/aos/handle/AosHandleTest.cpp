@@ -227,6 +227,11 @@ public:
 
     void ClearHoldingBlocksPolicyForWifi() { m_objHoldingBlocksPolicyForWifi.Clear(); }
 
+    void AppendHoldingBlocksPolicyForMobile(IMS_UINT32 nBlock)
+    {
+        m_objHoldingBlocksPolicyForMobile.Append(nBlock);
+    }
+
     inline void SetBlocked(IMS_BOOL bBlocked) { m_bBlocked = bBlocked; }
 
     IMS_UINT32 GetUnavailableFeatures() { return m_objFeatureTagList.GetUnavailableFeatures(); }
@@ -786,6 +791,38 @@ TEST_F(AosHandleTest, App_Notify_STATE_CONNECTED)
     EXPECT_CALL(m_objMockIImsAosListener, ImsAos_Connected(_, IIpcan::CATEGORY_MOBILE)).Times(1);
     EXPECT_CALL(m_objMockIImsAosListener, ImsAos_Connected(_, IIpcan::CATEGORY_WLAN)).Times(1);
     EXPECT_TRUE(m_pAosHandle->App_Notify());
+    EXPECT_TRUE(m_pAosHandle->App_Notify());
+}
+
+TEST_F(AosHandleTest, App_Notify_STATE_CONNECTED_MtsService_DisconnectedWhenFeaturesEmpty)
+{
+    m_pAosHandle->SetServiceType(ImsAosService::MTS);
+    m_pAosHandle->SetListener(&m_objMockIImsAosListener);
+    m_pAosHandle->SetNotify(IMS_TRUE);
+    m_pAosHandle->AddBindedFeature(ImsAosFeature::SMSIP);
+    m_pAosHandle->AddUnavailableFeature(ImsAosFeature::SMSIP);
+
+    m_pAosHandle->SetState(AosHandle::STATE_CONNECTED);
+    EXPECT_CALL(m_objMockIImsAosListener, ImsAos_Disconnected(_, _)).Times(1);
+    EXPECT_CALL(m_objMockIImsAosListener, ImsAos_Connected(_, _)).Times(0);
+
+    EXPECT_TRUE(m_pAosHandle->App_Notify());
+}
+
+TEST_F(AosHandleTest, App_Notify_STATE_CONNECTED_MtsService_ConnectedWhenFeaturesExist)
+{
+    m_pAosHandle->SetServiceType(ImsAosService::MTS);
+    m_pAosHandle->SetListener(&m_objMockIImsAosListener);
+    m_pAosHandle->SetNotify(IMS_TRUE);
+    m_pAosHandle->AddBindedFeature(ImsAosFeature::SMSIP);
+
+    EXPECT_CALL(m_objMockIAosConnection, GetIpcanCategory())
+            .WillOnce(Return(IIpcan::CATEGORY_MOBILE));
+
+    m_pAosHandle->SetState(AosHandle::STATE_CONNECTED);
+    EXPECT_CALL(m_objMockIImsAosListener, ImsAos_Connected(_, IIpcan::CATEGORY_MOBILE)).Times(1);
+    EXPECT_CALL(m_objMockIImsAosListener, ImsAos_Disconnected(_, _)).Times(0);
+
     EXPECT_TRUE(m_pAosHandle->App_Notify());
 }
 
@@ -1395,6 +1432,10 @@ TEST_F(AosHandleTest, NetTracker_StatusChanged_Test7)
             .Times(AnyNumber())
             .WillRepeatedly(Return(NW_REPORT_RADIO_LTE));
 
+    EXPECT_CALL(m_objMockIAosNetTracker, GetMobileNetworkType())
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(NW_REPORT_RADIO_LTE));
+
     EXPECT_FALSE(m_pAosHandle->IsHandleBlocked(AosHandle::BLOCK_3G));
     m_pAosHandle->NetTracker_StatusChanged();
     EXPECT_FALSE(m_pAosHandle->IsHandleBlocked(AosHandle::BLOCK_3G));
@@ -1402,6 +1443,12 @@ TEST_F(AosHandleTest, NetTracker_StatusChanged_Test7)
     m_pAosHandle->AddBlock(AosHandle::BLOCK_3G);
     EXPECT_TRUE(m_pAosHandle->IsHandleBlocked(AosHandle::BLOCK_3G));
     m_pAosHandle->NetTracker_StatusChanged();
+    EXPECT_FALSE(m_pAosHandle->IsHandleBlocked(AosHandle::BLOCK_3G));
+
+    m_pAosHandle->AddHoldingBlockForMobile(AosHandle::BLOCK_3G);
+    EXPECT_TRUE(m_pAosHandle->IsHoldingBlockForMobile(AosHandle::BLOCK_3G));
+    m_pAosHandle->NetTracker_StatusChanged();
+    EXPECT_FALSE(m_pAosHandle->IsHoldingBlockForMobile(AosHandle::BLOCK_3G));
     EXPECT_FALSE(m_pAosHandle->IsHandleBlocked(AosHandle::BLOCK_3G));
 }
 
@@ -1455,6 +1502,38 @@ TEST_F(AosHandleTest, NetTracker_StatusChanged_Test9)
     EXPECT_FALSE(pTestAosHandleEmergencyMtc->IsHandleBlocked(AosHandle::BLOCK_3G));
 
     delete pTestAosHandleEmergencyMtc;
+}
+
+TEST_F(AosHandleTest, NetTracker_StatusChanged_Test10)
+{
+    // Test10: BLOCK_3G test.
+    //         IsDeregOn3gNetwork() returns true.
+    //         Srv is In. Network type is WLAN but mobile network type is 3G.
+    // Expectation: BLOCK_3G is kept in the holding blocks for mobile.
+
+    EXPECT_CALL(m_objMockIAosNConfiguration, IsDeregOn3gNetwork())
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(IMS_TRUE));
+
+    EXPECT_CALL(m_objMockIAosNetTracker, IsSuspended())
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(IMS_FALSE));
+
+    EXPECT_CALL(m_objMockIAosNetTracker, GetNetworkType())
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(NW_REPORT_RADIO_WLAN));
+
+    EXPECT_CALL(m_objMockIAosNetTracker, GetMobileNetworkType())
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(NW_REPORT_RADIO_WCDMA));
+
+    m_pAosHandle->AddHoldingBlockForMobile(AosHandle::BLOCK_3G);
+    EXPECT_TRUE(m_pAosHandle->IsHoldingBlockForMobile(AosHandle::BLOCK_3G));
+
+    m_pAosHandle->NetTracker_StatusChanged();
+
+    EXPECT_TRUE(m_pAosHandle->IsHoldingBlockForMobile(AosHandle::BLOCK_3G));
+    EXPECT_FALSE(m_pAosHandle->IsHandleBlocked(AosHandle::BLOCK_3G));
 }
 
 TEST_F(AosHandleTest, ShouldNotifyImsResumedIfInGuardTimerStart)
@@ -1827,6 +1906,50 @@ TEST_F(AosHandleTest, IsCapabilityExistedForNetworkType_Test)
             NW_REPORT_RADIO_GSM, AosCapability::VIDEO));
 }
 
+TEST_F(AosHandleTest, IsCapabilityExistedForNetworkType_MissingLteKey_Test)
+{
+    // GIVEN: Capabilities map is empty (missing LTE key)
+    ImsMap<IMS_UINT32, IMS_UINT32> objCapabilities;
+    m_pAosHandle->SetCapabilities(objCapabilities);
+
+    // THEN: Querying LTE should safely return IMS_FALSE and not crash
+    EXPECT_FALSE(m_pAosHandle->IsCapabilityExistedForNetworkType(
+            NW_REPORT_RADIO_LTE, AosCapability::VOICE));
+}
+
+TEST_F(AosHandleTest, IsCapabilityExistedForNetworkType_MissingNrKey_Test)
+{
+    // GIVEN: Capabilities map is empty (missing NR key)
+    ImsMap<IMS_UINT32, IMS_UINT32> objCapabilities;
+    m_pAosHandle->SetCapabilities(objCapabilities);
+
+    // THEN: Querying NR should safely return IMS_FALSE and not crash
+    EXPECT_FALSE(m_pAosHandle->IsCapabilityExistedForNetworkType(
+            NW_REPORT_RADIO_NR, AosCapability::VOICE));
+}
+
+TEST_F(AosHandleTest, IsCapabilityExistedForNetworkType_MissingWlanKey_Test)
+{
+    // GIVEN: Capabilities map is empty (missing IWLAN key)
+    ImsMap<IMS_UINT32, IMS_UINT32> objCapabilities;
+    m_pAosHandle->SetCapabilities(objCapabilities);
+
+    // THEN: Querying WLAN should safely return IMS_FALSE and not crash
+    EXPECT_FALSE(m_pAosHandle->IsCapabilityExistedForNetworkType(
+            NW_REPORT_RADIO_WLAN, AosCapability::VIDEO));
+}
+
+TEST_F(AosHandleTest, IsCapabilityExistedForNetworkType_MissingUtranKey_Test)
+{
+    // GIVEN: Capabilities map is empty (missing UTRAN key)
+    ImsMap<IMS_UINT32, IMS_UINT32> objCapabilities;
+    m_pAosHandle->SetCapabilities(objCapabilities);
+
+    // THEN: Querying WCDMA (3G) should safely return IMS_FALSE and not crash
+    EXPECT_FALSE(m_pAosHandle->IsCapabilityExistedForNetworkType(
+            NW_REPORT_RADIO_WCDMA, AosCapability::VOICE));
+}
+
 TEST_F(AosHandleTest, IsNetworkTypeMatchedToRat_Test)
 {
     EXPECT_TRUE(m_pAosHandle->IsNetworkTypeMatchedToRat(0, NW_REPORT_RADIO_LTE));
@@ -2158,6 +2281,73 @@ TEST_F(AosHandleTest, RestoreBlocks_Test)
     EXPECT_TRUE(m_pAosHandle->IsHandleBlocked(AosHandle::BLOCK_VIWIFI_CAPABILITY));
     EXPECT_FALSE(m_pAosHandle->IsHoldingBlockForWifi(AosHandle::BLOCK_VOWIFI_CAPABILITY));
     EXPECT_FALSE(m_pAosHandle->IsHoldingBlockForWifi(AosHandle::BLOCK_VIWIFI_CAPABILITY));
+}
+
+TEST_F(AosHandleTest, RestoreBlocks_DropBlock3GOnSupportedCellularNetwork)
+{
+    // Test: Holding BLOCK_3G is restored while the mobile network type is LTE.
+    // Expectation: BLOCK_3G is dropped from holding blocks without being set again.
+
+    EXPECT_CALL(m_objMockIAosNetTracker, GetMobileNetworkType())
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(NW_REPORT_RADIO_LTE));
+
+    m_pAosHandle->ClearHoldingBlocksPolicyForMobile();
+    m_pAosHandle->AppendHoldingBlocksPolicyForMobile(AosHandle::BLOCK_3G);
+
+    m_pAosHandle->AddHoldingBlockForMobile(AosHandle::BLOCK_3G);
+    EXPECT_TRUE(m_pAosHandle->IsHoldingBlockForMobile(AosHandle::BLOCK_3G));
+
+    m_pAosHandle->RestoreBlocksForMobile();
+
+    EXPECT_FALSE(m_pAosHandle->IsHoldingBlockForMobile(AosHandle::BLOCK_3G));
+    EXPECT_FALSE(m_pAosHandle->IsHandleBlocked(AosHandle::BLOCK_3G));
+}
+
+TEST_F(AosHandleTest, RestoreBlocks_RestoreBlock3GOn3gNetwork)
+{
+    // Test: Holding BLOCK_3G is restored while the mobile network type is 3G(WCDMA).
+    // Expectation: BLOCK_3G is restored to the active blocks as before.
+
+    EXPECT_CALL(m_objMockIAosNetTracker, GetMobileNetworkType())
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(NW_REPORT_RADIO_WCDMA));
+
+    m_pAosHandle->ClearHoldingBlocksPolicyForMobile();
+    m_pAosHandle->AppendHoldingBlocksPolicyForMobile(AosHandle::BLOCK_3G);
+
+    m_pAosHandle->AddHoldingBlockForMobile(AosHandle::BLOCK_3G);
+    EXPECT_TRUE(m_pAosHandle->IsHoldingBlockForMobile(AosHandle::BLOCK_3G));
+
+    m_pAosHandle->RestoreBlocksForMobile();
+
+    EXPECT_FALSE(m_pAosHandle->IsHoldingBlockForMobile(AosHandle::BLOCK_3G));
+    EXPECT_TRUE(m_pAosHandle->IsHandleBlocked(AosHandle::BLOCK_3G));
+}
+
+TEST_F(AosHandleTest, RestoreBlocks_DropBlock3GOnlyAndKeepRestoringOtherBlocks)
+{
+    // Test: Holding blocks have BLOCK_3G and BLOCK_VOPS while the mobile network type is LTE.
+    // Expectation: Only BLOCK_3G is dropped and the remaining blocks are restored as before.
+
+    EXPECT_CALL(m_objMockIAosNetTracker, GetMobileNetworkType())
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(NW_REPORT_RADIO_LTE));
+
+    m_pAosHandle->ClearHoldingBlocksPolicyForMobile();
+    m_pAosHandle->AppendHoldingBlocksPolicyForMobile(AosHandle::BLOCK_3G);
+    m_pAosHandle->AppendHoldingBlocksPolicyForMobile(AosHandle::BLOCK_VOPS);
+
+    m_pAosHandle->AddHoldingBlockForMobile(AosHandle::BLOCK_3G);
+    m_pAosHandle->AddHoldingBlockForMobile(AosHandle::BLOCK_VOPS);
+
+    m_pAosHandle->RestoreBlocksForMobile();
+
+    EXPECT_FALSE(m_pAosHandle->IsHoldingBlockForMobile(AosHandle::BLOCK_3G));
+    EXPECT_FALSE(m_pAosHandle->IsHandleBlocked(AosHandle::BLOCK_3G));
+
+    EXPECT_FALSE(m_pAosHandle->IsHoldingBlockForMobile(AosHandle::BLOCK_VOPS));
+    EXPECT_TRUE(m_pAosHandle->IsHandleBlocked(AosHandle::BLOCK_VOPS));
 }
 
 TEST_F(AosHandleTest, HoldBlockForInvalidNetwork_Test1)
@@ -3625,6 +3815,49 @@ TEST_F(AosHandleTest, ProcessFeatureChangedWithoutReg_Test3)
             .WillRepeatedly(Return(IIpcan::CATEGORY_MOBILE));
 
     EXPECT_CALL(m_objMockIImsAosListener, ImsAos_Connected(_, _)).Times(1);
+
+    m_pAosHandle->ProcessFeatureChangedWithoutReg();
+
+    m_pAosHandle->SetListener(IMS_NULL);
+    m_pAosHandle->SetHandleState(AosHandle::STATE_DISCONNECTED);
+}
+
+TEST_F(AosHandleTest, ProcessFeatureChangedWithoutReg_MtsService_ConnectedWhenFeaturesExist)
+{
+    m_pAosHandle->SetServiceType(ImsAosService::MTS);
+    m_pAosHandle->SetHandleState(AosHandle::STATE_CONNECTED);
+    m_pAosHandle->SetListener(&m_objMockIImsAosListener);
+    m_pAosHandle->AddBindedFeature(ImsAosFeature::SMSIP);
+
+    EXPECT_CALL(m_objMockIAosRegistration,
+            RequestCmd(IAosRegistration::CMD_UPDATE_FEATURE_WITHOUT_REG, 0))
+            .Times(1);
+
+    EXPECT_CALL(m_objMockIAosConnection, GetIpcanCategory())
+            .Times(AnyNumber())
+            .WillRepeatedly(Return(IIpcan::CATEGORY_MOBILE));
+
+    EXPECT_CALL(m_objMockIImsAosListener, ImsAos_Connected(_, _)).Times(1);
+    EXPECT_CALL(m_objMockIImsAosListener, ImsAos_Disconnected(_, _)).Times(0);
+
+    m_pAosHandle->ProcessFeatureChangedWithoutReg();
+
+    m_pAosHandle->SetListener(IMS_NULL);
+    m_pAosHandle->SetHandleState(AosHandle::STATE_DISCONNECTED);
+}
+
+TEST_F(AosHandleTest, ProcessFeatureChangedWithoutReg_MtsService_DisconnectedWhenFeaturesEmpty)
+{
+    m_pAosHandle->SetServiceType(ImsAosService::MTS);
+    m_pAosHandle->SetHandleState(AosHandle::STATE_CONNECTED);
+    m_pAosHandle->SetListener(&m_objMockIImsAosListener);
+
+    EXPECT_CALL(m_objMockIAosRegistration,
+            RequestCmd(IAosRegistration::CMD_UPDATE_FEATURE_WITHOUT_REG, 0))
+            .Times(1);
+
+    EXPECT_CALL(m_objMockIImsAosListener, ImsAos_Connected(_, _)).Times(0);
+    EXPECT_CALL(m_objMockIImsAosListener, ImsAos_Disconnected(_, _)).Times(1);
 
     m_pAosHandle->ProcessFeatureChangedWithoutReg();
 

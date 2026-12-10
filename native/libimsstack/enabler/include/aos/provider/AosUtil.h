@@ -100,12 +100,14 @@ public:
 
     IMS_BOOL IsSupportedNetworkType(IN IMS_UINT32 nType) const;
     IMS_BOOL IsSupportedNetworkTypeForCellular(IN IMS_UINT32 nType) const;
+    IMS_BOOL IsRatMatched(IN const ImsVector<IMS_SINT32>& objConfigRats, IN IMS_UINT32 nRat) const;
 
     IMS_BOOL IsWifiTest() const;
 
     IMS_BOOL IsDifferentCountry(IN AString strSimCountry, IN IMS_SINT32 nSlotId) const;
 
     AosNetworkType GetAosNetworkType(IN IMS_UINT32 nNetworkType) const;
+    IMS_SINT32 GetAccessNetworkType(IN IMS_UINT32 nNetworkType) const;
 
     void GetUserInfo(IN const AString& strSipAddress, OUT AString& strUserInfo);
 

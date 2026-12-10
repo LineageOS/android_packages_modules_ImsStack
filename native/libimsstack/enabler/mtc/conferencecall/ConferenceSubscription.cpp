@@ -25,6 +25,7 @@
 #include "ISipHeader.h"
 #include "ISipMessage.h"
 #include "ISubscription.h"
+#include "ImsLib.h"
 #include "ImsTypeDef.h"
 #include "MtcDef.h"
 #include "ServiceMemory.h"
@@ -47,6 +48,7 @@
 #include "helper/sipinterfaceholder/IMtcSipInterfaceFactory.h"
 #include "helper/sipinterfaceholder/SubscriptionInterfaceHolder.h"
 #include "utility/IMessageUtils.h"
+#include <algorithm>
 
 __IMS_TRACE_TAG_COM_MTC__;
 
@@ -63,8 +65,7 @@ ConferenceSubscription::ConferenceSubscription(IN IMtcContext& objContext, IN Ca
         m_piSubscription(IMS_NULL),
         m_nState(SubscriptionState::IDLE),
         m_nDialogType(CONF_SUBSCRIPTION_DIALOG_TYPE_OUT),
-        m_nExpires(-1),
-        m_nReSubsCount(0)
+        m_nExpires(-1)
 {
     IMS_TRACE_I("+ConferenceSubscription", 0, 0, 0);
 
@@ -133,12 +134,6 @@ PUBLIC VIRTUAL void ConferenceSubscription::SubscriptionStartFailed(
 
     switch (piMessage->GetStatusCode())
     {
-        case SipStatusCode::SC_403:
-            if (OnReceiving403(piSubscription))
-            {
-                return;
-            }
-            break;
         case SipStatusCode::SC_423:
             if (OnReceiving423(piSubscription))
             {
@@ -146,6 +141,10 @@ PUBLIC VIRTUAL void ConferenceSubscription::SubscriptionStartFailed(
             }
             break;
         default:
+            if (MaybeFallbackToInDialog(piSubscription))
+            {
+                return;
+            }
             break;
     }
 
@@ -258,24 +257,6 @@ IMS_RESULT ConferenceSubscription::Subscribe()
 }
 
 PRIVATE
-void ConferenceSubscription::ReSubscribe()
-{
-    IMS_TRACE_I("ReSubscribe : [%d]th", ++m_nReSubsCount, 0, 0);
-
-    IMS_RESULT nResult = IMS_FAILURE;
-    if (m_nReSubsCount <= MAX_RESUBS_COUNT)
-    {
-        nResult = Subscribe();
-    }
-
-    if (nResult == IMS_FAILURE)
-    {
-        ReleaseISubscription();
-        m_objListener.OnSubscriptionUpdated(SubscriptionUpdateType::FAILED);
-    }
-}
-
-PRIVATE
 void ConferenceSubscription::Initialize()
 {
     IMS_TRACE_I("Initialize", 0, 0, 0);
@@ -372,8 +353,7 @@ void ConferenceSubscription::HandleUpdateResult(IN IMS_UINT32 nResult)
             Notify();
             break;
         case ConferenceInfoUpdater::RESULT_INVALID_VERSION:
-            // re-send Subscription
-            ReSubscribe();
+            // ignore
             break;
         case ConferenceInfoUpdater::RESULT_MALFORMED_XML:
             // stop subscription
@@ -393,10 +373,10 @@ void ConferenceSubscription::Notify()
 }
 
 PRIVATE
-IMS_BOOL ConferenceSubscription::OnReceiving403(IN ISubscription* piSubscription)
+IMS_BOOL ConferenceSubscription::MaybeFallbackToInDialog(IN ISubscription* piSubscription)
 {
     (void)piSubscription;
-    IMS_TRACE_I("OnReceiving403", 0, 0, 0);
+    IMS_TRACE_I("MaybeFallbackToInDialog", 0, 0, 0);
 
     if (m_nDialogType == CONF_SUBSCRIPTION_DIALOG_TYPE_FALLBACK ||
             m_nDialogType == CONF_SUBSCRIPTION_DIALOG_TYPE_IN)
@@ -430,7 +410,10 @@ IMS_BOOL ConferenceSubscription::OnReceiving423(IN const ISubscription* piSubscr
 
     ReleaseISubscription();
 
-    m_nExpires = (nExpires + nExpires / 2);  // where is this from?
+    IMS_SINT64 nCalculatedExpires =
+            static_cast<IMS_SINT64>(nExpires) + (nExpires / 2);  // where is this from?
+    m_nExpires =
+            static_cast<IMS_SINT32>(std::clamp<IMS_SINT64>(nCalculatedExpires, -1, IMS_INT_MAX));
     CreateSubscription();
     Subscribe();
 

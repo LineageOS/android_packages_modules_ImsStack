@@ -26,6 +26,8 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -33,6 +35,7 @@ import android.location.Location;
 import android.location.LocationManager;
 import android.location.LocationRequest;
 import android.os.CancellationSignal;
+import android.os.SystemClock;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 
@@ -42,6 +45,7 @@ import com.android.imsstack.base.SystemServiceProxy;
 import com.android.imsstack.base.SystemServiceProxy.LocationManagerProxy;
 import com.android.imsstack.base.TestAppContext;
 import com.android.imsstack.core.config.CarrierConfig;
+import com.android.imsstack.core.config.ServiceCaps;
 
 import org.junit.After;
 import org.junit.Before;
@@ -50,6 +54,7 @@ import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 
 import java.util.concurrent.Executor;
@@ -67,6 +72,7 @@ public class LocationAgentTest {
     @Captor private ArgumentCaptor<Consumer<Location>> mLocationConsumerCaptor;
     @Captor private ArgumentCaptor<LocationRequest> mLocationRequestCaptor;
 
+    private TestableLooper mTestableLooper;
     private TestAppContext mTestAppContext;
     private LocationAgent mLocationAgent;
 
@@ -76,17 +82,25 @@ public class LocationAgentTest {
     private static final double TEST_ALTITUDE = 50.0;
     private static final long TEST_TIME = System.currentTimeMillis();
     private static final float TEST_VERTICAL_ACCURACY = 5.0f;
+    private static final String TEST_METHOD_TOKEN_A_GPS = "A-GPS";
+    private static final String TEST_METHOD_TOKEN_CUSTOM = "CUSTOM";
 
     @Before
     public void setUp() throws Exception {
         MockitoAnnotations.initMocks(this);
+        ServiceCaps.clear();
 
+        mTestableLooper = TestableLooper.get(this);
         mTestAppContext = new TestAppContext();
-        mTestAppContext.setUp();
+        mTestAppContext.setUpWithLooper(mTestableLooper.getLooper());
 
         AgentFactory.getInstance().setAgent(ConfigInterface.class, mConfigInterface, SLOT0);
         AgentFactory.getInstance().setAgent(SubsInfoInterface.class, mSubsInfoInterface, SLOT0);
         when(mConfigInterface.getCarrierConfig()).thenReturn(mCarrierConfig);
+        when(mCarrierConfig.getString(
+                eq(CarrierConfig.Ims.KEY_LOCATION_METHOD_TOKEN_FOR_FUSED_PROVIDER),
+                eq(TEST_METHOD_TOKEN_A_GPS)))
+                .thenReturn(TEST_METHOD_TOKEN_A_GPS);
 
         mLocationAgent = new LocationAgent(SLOT0);
         mLocationAgent.init(mTestAppContext.getContext());
@@ -101,6 +115,7 @@ public class LocationAgentTest {
         when(mLocation.getVerticalAccuracyMeters()).thenReturn(TEST_VERTICAL_ACCURACY);
         when(mLocation.isMock()).thenReturn(false);
         when(mLocation.hasAltitude()).thenReturn(true);
+        when(mLocation.getElapsedRealtimeNanos()).thenReturn(1000000000L);
     }
 
     @After
@@ -113,9 +128,12 @@ public class LocationAgentTest {
 
         AgentFactory.getInstance().setAgent(SubsInfoInterface.class, null, SLOT0);
         AgentFactory.getInstance().setAgent(ConfigInterface.class, null, SLOT0);
+        AgentFactory.getInstance().setAgent(TelephonyInterface.class, null, SLOT0);
+        ServiceCaps.clear();
 
         mTestAppContext.tearDown();
         mTestAppContext = null;
+        mTestableLooper = null;
     }
 
     @Test
@@ -331,6 +349,318 @@ public class LocationAgentTest {
                 LocationRequest.QUALITY_BALANCED_POWER_ACCURACY);
     }
 
+    @Test
+    @SmallTest
+    public void testMethodTokenDefault() {
+        deliverMockLocation();
+        String[] locationInfo =
+                mLocationAgent.getLastKnownLocation(LocationInterface.LOCATION_CATEGORY_ALL);
+
+        assertNotNull(locationInfo);
+        assertEquals(TEST_METHOD_TOKEN_A_GPS, locationInfo[6]);
+    }
+
+    @Test
+    @SmallTest
+    public void testMethodTokenCustom() {
+        when(mCarrierConfig.getString(
+                eq(CarrierConfig.Ims.KEY_LOCATION_METHOD_TOKEN_FOR_FUSED_PROVIDER),
+                eq(TEST_METHOD_TOKEN_A_GPS)))
+                .thenReturn(TEST_METHOD_TOKEN_CUSTOM);
+        ArgumentCaptor<ConfigInterface.Listener> configListenerCaptor =
+                ArgumentCaptor.forClass(ConfigInterface.Listener.class);
+        verify(mConfigInterface).addListener(configListenerCaptor.capture());
+        ConfigInterface.Listener listener = configListenerCaptor.getValue();
+        listener.onCarrierConfigChanged(SLOT0, SUB_ID_1);
+
+        deliverMockLocation();
+        String[] locationInfo =
+                mLocationAgent.getLastKnownLocation(LocationInterface.LOCATION_CATEGORY_ALL);
+
+        assertNotNull(locationInfo);
+        assertEquals(TEST_METHOD_TOKEN_CUSTOM, locationInfo[6]);
+    }
+
+    @Test
+    @SmallTest
+    public void testMethodTokenCarrierConfigReturnsEmpty() {
+        when(mCarrierConfig.getString(
+                eq(CarrierConfig.Ims.KEY_LOCATION_METHOD_TOKEN_FOR_FUSED_PROVIDER),
+                eq(TEST_METHOD_TOKEN_A_GPS)))
+                .thenReturn("");
+        ArgumentCaptor<ConfigInterface.Listener> configListenerCaptor =
+                ArgumentCaptor.forClass(ConfigInterface.Listener.class);
+        verify(mConfigInterface).addListener(configListenerCaptor.capture());
+        ConfigInterface.Listener listener = configListenerCaptor.getValue();
+        listener.onCarrierConfigChanged(SLOT0, SUB_ID_1);
+
+        deliverMockLocation();
+        String[] locationInfo =
+                mLocationAgent.getLastKnownLocation(LocationInterface.LOCATION_CATEGORY_ALL);
+
+        assertNotNull(locationInfo);
+        assertEquals(TEST_METHOD_TOKEN_A_GPS, locationInfo[6]);
+    }
+
+    @Test
+    @SmallTest
+    public void testMethodTokenConfigInterfaceIsNull() {
+        AgentFactory.getInstance().setAgent(ConfigInterface.class, null, SLOT0);
+
+        ArgumentCaptor<ConfigInterface.Listener> configListenerCaptor =
+                ArgumentCaptor.forClass(ConfigInterface.Listener.class);
+        verify(mConfigInterface).addListener(configListenerCaptor.capture());
+        ConfigInterface.Listener listener = configListenerCaptor.getValue();
+        listener.onCarrierConfigChanged(SLOT0, SUB_ID_1);
+
+        deliverMockLocation();
+        String[] locationInfo =
+                mLocationAgent.getLastKnownLocation(LocationInterface.LOCATION_CATEGORY_ALL);
+
+        assertNotNull(locationInfo);
+        assertEquals(TEST_METHOD_TOKEN_A_GPS, locationInfo[6]);
+    }
+
+    @Test
+    @SmallTest
+    public void testRequestLocationUpdateIfNecessary_NullLocation() {
+        // Set up location policy with validity period
+        long validityPeriodSec = 600;
+        long validityPeriodNs = validityPeriodSec * 1000L * 1000000L;
+        LocationPolicy lp = new LocationPolicy();
+        lp.setPolicy(LocationPolicy.POLICY_USE_CACHED_LOCATION);
+        lp.setValidityPeriod(validityPeriodNs);
+        mLocationAgent.setLocationPolicy(lp);
+
+        LocationManagerProxy lmp =
+                mTestAppContext.getSystemServiceProxy(LocationManagerProxy.class);
+        when(lmp.isProviderEnabled(LocationManager.FUSED_PROVIDER)).thenReturn(true);
+
+        mLocationAgent.requestLocationUpdateIfNecessary(null);
+        processAllMessages();
+
+        verify(lmp).getCurrentLocation(
+                eq(LocationManager.FUSED_PROVIDER), any(), any(), any(), any());
+    }
+
+    @Test
+    @SmallTest
+    public void testRequestLocationUpdateIfNecessary_70PercentElapsed() {
+        // Set up location policy with validity period (e.g., 10 minutes = 600 seconds)
+        long validityPeriodSec = 600;
+        long validityPeriodNs = validityPeriodSec * 1000L * 1000000L;
+        LocationPolicy lp = new LocationPolicy();
+        lp.setPolicy(LocationPolicy.POLICY_USE_CACHED_LOCATION);
+        lp.setValidityPeriod(validityPeriodNs);
+        mLocationAgent.setLocationPolicy(lp);
+
+        // Enable FUSED provider so getLastKnownLocation tries to get it
+        LocationManagerProxy lmp =
+                mTestAppContext.getSystemServiceProxy(LocationManagerProxy.class);
+        when(lmp.isProviderEnabled(LocationManager.FUSED_PROVIDER)).thenReturn(true);
+
+        // Case 1: Less than 70% elapsed (e.g., 50% elapsed)
+        long nowNs = SystemClock.elapsedRealtimeNanos();
+        long locationTimeNs = nowNs - (long) (validityPeriodNs / 2);
+
+        Location mockLocation = mock(Location.class);
+        when(mockLocation.getProvider()).thenReturn(LocationManager.FUSED_PROVIDER);
+        when(mockLocation.getElapsedRealtimeNanos()).thenReturn(locationTimeNs);
+        when(mockLocation.getLatitude()).thenReturn(TEST_LATITUDE);
+        when(mockLocation.getLongitude()).thenReturn(TEST_LONGITUDE);
+        when(mockLocation.getAccuracy()).thenReturn(TEST_ACCURACY);
+        when(mockLocation.getTime()).thenReturn(TEST_TIME);
+
+        when(lmp.getLastKnownLocation(eq(LocationManager.FUSED_PROVIDER), any()))
+                .thenReturn(mockLocation);
+
+        // Call getLastKnownLocation to trigger the check
+        mLocationAgent.getLastKnownLocation(LocationInterface.LOCATION_CATEGORY_ALL);
+
+        // Verify that getCurrentLocation was NOT called
+        verify(lmp, never()).getCurrentLocation(any(), any(), any(), any(), any());
+
+        // Case 2: More than 70% elapsed (e.g., 75% elapsed)
+        long locationTimeNsExpired = nowNs - (long) (validityPeriodNs * 0.75);
+        Location mockLocationExpired = mock(Location.class);
+        when(mockLocationExpired.getProvider()).thenReturn(LocationManager.FUSED_PROVIDER);
+        when(mockLocationExpired.getElapsedRealtimeNanos()).thenReturn(locationTimeNsExpired);
+        when(mockLocationExpired.getLatitude()).thenReturn(TEST_LATITUDE);
+        when(mockLocationExpired.getLongitude()).thenReturn(TEST_LONGITUDE);
+        when(mockLocationExpired.getAccuracy()).thenReturn(TEST_ACCURACY);
+        when(mockLocationExpired.getTime()).thenReturn(TEST_TIME);
+
+        // Reset mock to verify new calls
+        Mockito.reset(lmp);
+        // Re-stub what is needed because we reset it
+        when(lmp.isProviderEnabled(LocationManager.FUSED_PROVIDER)).thenReturn(true);
+        when(lmp.getLastKnownLocation(eq(LocationManager.FUSED_PROVIDER), any()))
+                .thenReturn(mockLocationExpired);
+
+        mLocationAgent.getLastKnownLocation(LocationInterface.LOCATION_CATEGORY_ALL);
+
+        // Verify that getCurrentLocation WAS called
+        processAllMessages();
+
+        verify(lmp).getCurrentLocation(
+                eq(LocationManager.FUSED_PROVIDER), any(), any(), any(), any());
+    }
+
+    @Test
+    @SmallTest
+    public void testRequestLocationUpdateIfNecessary_RateLimiting() {
+        // Set up location policy with validity period (e.g., 10 minutes = 600 seconds)
+        long validityPeriodSec = 600;
+        long validityPeriodNs = validityPeriodSec * 1000L * 1000000L;
+        LocationPolicy lp = new LocationPolicy();
+        lp.setPolicy(LocationPolicy.POLICY_USE_CACHED_LOCATION);
+        lp.setValidityPeriod(validityPeriodNs);
+        mLocationAgent.setLocationPolicy(lp);
+
+        // Enable FUSED provider
+        LocationManagerProxy lmp =
+                mTestAppContext.getSystemServiceProxy(LocationManagerProxy.class);
+        when(lmp.isProviderEnabled(LocationManager.FUSED_PROVIDER)).thenReturn(true);
+
+        // Set up an expired location
+        long nowNs = SystemClock.elapsedRealtimeNanos();
+        long locationTimeNsExpired = nowNs - (long) (validityPeriodNs * 0.75);
+        Location mockLocationExpired = mock(Location.class);
+        when(mockLocationExpired.getProvider()).thenReturn(LocationManager.FUSED_PROVIDER);
+        when(mockLocationExpired.getElapsedRealtimeNanos()).thenReturn(locationTimeNsExpired);
+        when(mockLocationExpired.getLatitude()).thenReturn(TEST_LATITUDE);
+        when(mockLocationExpired.getLongitude()).thenReturn(TEST_LONGITUDE);
+        when(mockLocationExpired.getAccuracy()).thenReturn(TEST_ACCURACY);
+        when(mockLocationExpired.getTime()).thenReturn(TEST_TIME);
+
+        when(lmp.getLastKnownLocation(eq(LocationManager.FUSED_PROVIDER), any()))
+                .thenReturn(mockLocationExpired);
+
+        // Trigger first update
+        mLocationAgent.getLastKnownLocation(LocationInterface.LOCATION_CATEGORY_ALL);
+        processAllMessages();
+
+        // Verify first update was triggered
+        verify(lmp).getCurrentLocation(
+                eq(LocationManager.FUSED_PROVIDER), any(), any(), any(), any());
+
+        // Capture the consumer to simulate completion (failure/null)
+        verify(lmp).getCurrentLocation(eq(LocationManager.FUSED_PROVIDER),
+                any(), any(), any(), mLocationConsumerCaptor.capture());
+
+        // Simulate failure by passing null
+        mLocationConsumerCaptor.getValue().accept(null);
+        processAllMessages();
+
+        // Reset mock to verify new calls
+        Mockito.reset(lmp);
+        when(lmp.isProviderEnabled(LocationManager.FUSED_PROVIDER)).thenReturn(true);
+        when(lmp.getLastKnownLocation(eq(LocationManager.FUSED_PROVIDER), any()))
+                .thenReturn(mockLocationExpired);
+
+        // Call again immediately. It should be rate limited.
+        mLocationAgent.getLastKnownLocation(LocationInterface.LOCATION_CATEGORY_ALL);
+        processAllMessages();
+
+        // Verify getCurrentLocation was NOT called again
+        verify(lmp, never()).getCurrentLocation(any(), any(), any(), any(), any());
+
+        // Simulate time passing by modifying mLastLocationRequestTimeNs
+        mLocationAgent.mLastLocationRequestTimeNs =
+                nowNs - LocationAgent.MIN_LOCATION_REQUEST_RETRY_INTERVAL_NS - 1000L;
+
+        // Call again. It should NOT be rate limited now.
+        mLocationAgent.getLastKnownLocation(LocationInterface.LOCATION_CATEGORY_ALL);
+        processAllMessages();
+
+        // Verify getCurrentLocation WAS called again
+        verify(lmp).getCurrentLocation(
+                eq(LocationManager.FUSED_PROVIDER), any(), any(), any(), any());
+    }
+
+    @Test
+    @SmallTest
+    public void testRequestLocationUpdateIfNecessary_RateLimiting_BoundaryConditions() {
+        // Set up policy
+        long validityPeriodSec = 600;
+        long validityPeriodNs = validityPeriodSec * 1000L * 1000000L;
+        LocationPolicy lp = new LocationPolicy();
+        lp.setPolicy(LocationPolicy.POLICY_USE_CACHED_LOCATION);
+        lp.setValidityPeriod(validityPeriodNs);
+        mLocationAgent.setLocationPolicy(lp);
+
+        LocationManagerProxy lmp =
+                mTestAppContext.getSystemServiceProxy(LocationManagerProxy.class);
+        when(lmp.isProviderEnabled(LocationManager.FUSED_PROVIDER)).thenReturn(true);
+
+        // Set up expired location
+        long nowNs = SystemClock.elapsedRealtimeNanos();
+        long locationTimeNsExpired = nowNs - (long) (validityPeriodNs * 0.75);
+        Location mockLocationExpired = mock(Location.class);
+        when(mockLocationExpired.getProvider()).thenReturn(LocationManager.FUSED_PROVIDER);
+        when(mockLocationExpired.getElapsedRealtimeNanos()).thenReturn(locationTimeNsExpired);
+        when(mockLocationExpired.getLatitude()).thenReturn(TEST_LATITUDE);
+        when(mockLocationExpired.getLongitude()).thenReturn(TEST_LONGITUDE);
+        when(mockLocationExpired.getAccuracy()).thenReturn(TEST_ACCURACY);
+        when(mockLocationExpired.getTime()).thenReturn(TEST_TIME);
+        when(lmp.getLastKnownLocation(eq(LocationManager.FUSED_PROVIDER), any()))
+                .thenReturn(mockLocationExpired);
+
+        // Case 1: Exactly at boundary (now - mLastLocationRequestTimeNs == MIN_INTERVAL)
+        // Set mLastLocationRequestTimeNs to (now - MIN_INTERVAL)
+        mLocationAgent.mLastLocationRequestTimeNs =
+                nowNs - LocationAgent.MIN_LOCATION_REQUEST_RETRY_INTERVAL_NS;
+
+        mLocationAgent.getLastKnownLocation(LocationInterface.LOCATION_CATEGORY_ALL);
+        processAllMessages();
+
+        // Verify update WAS triggered
+        verify(lmp).getCurrentLocation(
+                eq(LocationManager.FUSED_PROVIDER), any(), any(), any(), any());
+
+        // Reset mock
+        Mockito.reset(lmp);
+        when(lmp.isProviderEnabled(LocationManager.FUSED_PROVIDER)).thenReturn(true);
+        when(lmp.getLastKnownLocation(eq(LocationManager.FUSED_PROVIDER), any()))
+                .thenReturn(mockLocationExpired);
+
+        // Case 2: Just below boundary (now - mLastLocationRequestTimeNs == MIN_INTERVAL - 1s)
+        // Set mLastLocationRequestTimeNs to (now - MIN_INTERVAL + 1s) to avoid flakiness
+        // due to execution time
+        mLocationAgent.mLastLocationRequestTimeNs =
+                nowNs - LocationAgent.MIN_LOCATION_REQUEST_RETRY_INTERVAL_NS + 1000000000L;
+
+        mLocationAgent.getLastKnownLocation(LocationInterface.LOCATION_CATEGORY_ALL);
+        processAllMessages();
+
+        // Verify update was NOT triggered (rate limited)
+        verify(lmp, never()).getCurrentLocation(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @SmallTest
+    public void testGetLastKnownLocation_deriveCountryCodeViaOtherScheme() {
+        LocationPolicy lp = new LocationPolicy();
+        lp.setPolicy(LocationPolicy.POLICY_UPDATE_COUNTRY_VIA_OTHER_SCHEME);
+        mLocationAgent.setLocationPolicy(lp);
+
+        TelephonyInterface telephony = mock(TelephonyInterface.class);
+        when(telephony.getNetworkCountryIso()).thenReturn("BE");
+        AgentFactory.getInstance().setAgent(TelephonyInterface.class, telephony, SLOT0);
+
+        LocationManagerProxy lmp = mTestAppContext.getSystemServiceProxy(
+                LocationManagerProxy.class);
+        when(lmp.isProviderEnabled(LocationManager.FUSED_PROVIDER)).thenReturn(true);
+        when(lmp.getLastKnownLocation(eq(LocationManager.FUSED_PROVIDER), any())).thenReturn(null);
+
+        String[] locationInfo =
+                mLocationAgent.getLastKnownLocation(LocationInterface.LOCATION_CATEGORY_ALL);
+
+        assertNotNull(locationInfo);
+        assertEquals("BE", locationInfo[7]);
+        assertNotNull(locationInfo[5]);
+    }
+
     private void setLocationPolicyShape(String shape) {
         LocationPolicy lp = mLocationAgent.getLocationPolicy();
         lp.setShape(shape);
@@ -362,5 +692,11 @@ public class LocationAgentTest {
         LocationRequest request = mLocationRequestCaptor.getValue();
         assertEquals(expectedQuality, request.getQuality());
         assertTrue(request.isLocationSettingsIgnored());
+    }
+
+    private void processAllMessages() {
+        while (!mTestableLooper.getLooper().getQueue().isIdle()) {
+            mTestableLooper.processAllMessages();
+        }
     }
 }

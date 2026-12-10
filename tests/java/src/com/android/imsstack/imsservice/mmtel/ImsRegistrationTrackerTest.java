@@ -21,9 +21,11 @@ import static com.android.imsstack.base.TestAppContext.SUB_ID_1;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -41,8 +43,11 @@ import android.os.Handler;
 import android.telephony.AccessNetworkConstants.AccessNetworkType;
 import android.telephony.CarrierConfigManager;
 import android.telephony.DataFailCause;
+import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsMmTelManager;
 import android.telephony.ims.ProvisioningManager;
+import android.telephony.ims.RegistrationManager;
+import android.telephony.ims.diagnostics.ImsRegistrationDiagnosticsInfo;
 import android.telephony.ims.feature.CapabilityChangeRequest.CapabilityPair;
 import android.telephony.ims.feature.ImsFeature;
 import android.telephony.ims.feature.MmTelFeature;
@@ -50,6 +55,11 @@ import android.util.ArraySet;
 import android.util.Pair;
 
 import androidx.test.filters.SmallTest;
+
+import com.android.imsstack.diagnostics.ImsDiagnosticService;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
+import java.lang.reflect.Field;
 
 import com.android.imsstack.ContextFixture;
 import com.android.imsstack.base.AppContext;
@@ -61,6 +71,7 @@ import com.android.imsstack.base.TelephonyManagerProxy;
 import com.android.imsstack.base.TestAppContext;
 import com.android.imsstack.core.agents.AgentFactory;
 import com.android.imsstack.core.agents.ConfigInterface;
+import com.android.imsstack.core.agents.NativeStateInterface;
 import com.android.imsstack.core.agents.SimInterface;
 import com.android.imsstack.core.agents.Usat;
 import com.android.imsstack.core.agents.UsatInterface;
@@ -68,12 +79,15 @@ import com.android.imsstack.core.agents.dcmif.IDcNetWatcher;
 import com.android.imsstack.core.config.CarrierConfig;
 import com.android.imsstack.enabler.IBaseContext;
 import com.android.imsstack.enabler.aos.AosFactory;
+import com.android.imsstack.enabler.aos.IAosInfo;
 import com.android.imsstack.enabler.aos.IAosRegistration;
 import com.android.imsstack.enabler.aos.IAosRegistration.CapabilityPairs;
 import com.android.imsstack.enabler.aos.IAosRegistrationListener;
 import com.android.imsstack.enabler.aos.IAosRegistrationListener.ReasonCode;
+import com.android.imsstack.enabler.aos.IAosRegistrationListener.RegistrationState;
 import com.android.imsstack.enabler.aos.service.AosService;
 import com.android.imsstack.imsservice.mmtel.base.IMmTelFeatureCapabilityListener;
+import com.android.imsstack.imsservice.mmtel.config.base.ConfigUtils;
 import com.android.imsstack.internal.ImsStackRegistry;
 import com.android.imsstack.internal.imsservice.MmTelFeatureRegistry;
 import com.android.imsstack.util.IndentingPrintWriter;
@@ -103,6 +117,8 @@ import java.util.function.Consumer;
 public class ImsRegistrationTrackerTest {
     private static final int SIP_STATUS_CODE_200_OK = 200;
     private static final Set<Uri> URI_SET = Set.of(Uri.parse("1111@test.ims.com"));
+    private static final String KEY_RTT_ENABLED =
+            ConfigUtils.getNameFromItem(ProvisioningManager.KEY_RTT_ENABLED);
     private TestAppContext mTestAppContext;
     private ImsRegistrationTracker mRegTracker;
     private MmTelFeature.MmTelCapabilities mMmTelCapabilities;
@@ -129,6 +145,8 @@ public class ImsRegistrationTrackerTest {
     @Mock SimInterface mMockSimInterface;
     @Mock UsatInterface mMockUsatInterface;
     @Mock MmTelFeatureRegistry mMockMmTelFeatureRegistry;
+    @Mock NativeStateInterface mMockNativeStateInterface;
+    @Mock IAosInfo mAosInfo;
 
     @Before
     public void setUp() {
@@ -138,6 +156,8 @@ public class ImsRegistrationTrackerTest {
         mTestAppContext.setUp();
 
         AgentFactory.getInstance().setAgent(SimInterface.class, mMockSimInterface, SLOT0);
+        AgentFactory.getInstance().setAgent(
+                NativeStateInterface.class, mMockNativeStateInterface, SLOT0);
         when(mMockSimInterface.getUsatInterface()).thenReturn(mMockUsatInterface);
 
         when(mTestAppContext.getContentProviderProxy().getGlobalSettings())
@@ -191,6 +211,7 @@ public class ImsRegistrationTrackerTest {
         mRegTracker.dispose();
         mSettingsProxy = null;
         mContextFixture = null;
+        AgentFactory.getInstance().setAgent(NativeStateInterface.class, null, SLOT0);
         AgentFactory.getInstance().setAgent(SimInterface.class, null, SLOT0);
         mTestAppContext.tearDown();
         mTestAppContext = null;
@@ -206,7 +227,7 @@ public class ImsRegistrationTrackerTest {
         tags.add("video");
 
         mAosRegListener.notifyRegistering(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.LTE, features, tags);
+                IAosRegistrationListener.NetworkType.LTE, features, tags, null);
 
         assertEquals(IAosRegistrationListener.NetworkType.LTE,
                 mRegTracker.getRegisteredNetworkType());
@@ -215,7 +236,7 @@ public class ImsRegistrationTrackerTest {
                 mRegTracker.getRegisteredFeatures());
 
         mAosRegListener.notifyRegistering(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.IWLAN, features, new ArraySet<String>());
+                IAosRegistrationListener.NetworkType.IWLAN, features, new ArraySet<String>(), null);
 
         assertEquals(IAosRegistrationListener.NetworkType.LTE,
                 mRegTracker.getRegisteredNetworkType());
@@ -225,13 +246,54 @@ public class ImsRegistrationTrackerTest {
     }
 
     @Test
+    public void testNotifyRegistering_Utran() {
+        ImsRegistrationImpl regImpl = Mockito.spy(new ImsRegistrationImpl());
+        mRegTracker = new FakeImsRegistrationTracker(mMockBaseContext, regImpl);
+
+        // Bypass DirectInvocationOnMock ErrorProne warning locally:
+        MockIAosRegistration aosReg =
+                (MockIAosRegistration) mRegTracker.getIAosRegistration(0);
+        mAosRegListener = aosReg.getListener();
+
+        mAosRegListener.notifyRegistering(IAosRegistrationListener.RegistrationType.NORMAL,
+                IAosRegistrationListener.NetworkType.UTRAN, 0, new ArraySet<String>(), null);
+
+        verify(regImpl).notifyRegistering(
+                eq(IAosRegistrationListener.RegistrationType.NORMAL),
+                eq(ImsRegistrationImpl.REGISTRATION_TECH_3G),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.isNull());
+    }
+
+    @Test
+    public void testNotifyRegistered_Utran() {
+        ImsRegistrationImpl regImpl = Mockito.spy(new ImsRegistrationImpl());
+        mRegTracker = new FakeImsRegistrationTracker(mMockBaseContext, regImpl);
+
+        // Bypass DirectInvocationOnMock ErrorProne warning locally:
+        MockIAosRegistration aosReg =
+                (MockIAosRegistration) mRegTracker.getIAosRegistration(0);
+        mAosRegListener = aosReg.getListener();
+
+        mAosRegListener.notifyRegistered(IAosRegistrationListener.RegistrationType.NORMAL,
+                IAosRegistrationListener.NetworkType.UTRAN, 0, new ArraySet<String>(), null);
+
+        verify(regImpl).notifyRegistered(
+                eq(IAosRegistrationListener.RegistrationType.NORMAL),
+                eq(ImsRegistrationImpl.REGISTRATION_TECH_3G),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.isNull());
+    }
+
+
+    @Test
     public void testnotifyRegistered_lte() {
         int features = (IAosRegistrationListener.FeatureTagMask.MMTEL
                 | IAosRegistrationListener.FeatureTagMask.VIDEO
                 | IAosRegistrationListener.FeatureTagMask.SMSIP);
 
         mAosRegListener.notifyRegistered(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>());
+                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>(), null);
 
         assertEquals(true, mRegTracker.isRegistered());
         assertEquals(IAosRegistrationListener.NetworkType.LTE,
@@ -262,7 +324,7 @@ public class ImsRegistrationTrackerTest {
         tags.add("+g.3gpp.smsip");
 
         mAosRegListener.notifyRegistered(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.IWLAN, features, tags);
+                IAosRegistrationListener.NetworkType.IWLAN, features, tags, null);
 
         assertEquals(true, mRegTracker.isRegistered());
         assertEquals(IAosRegistrationListener.NetworkType.IWLAN,
@@ -285,7 +347,7 @@ public class ImsRegistrationTrackerTest {
     }
 
     @Test
-    public void testnotifyDeRegistered() {
+    public void testNotifyDeregistered() {
         mAosRegListener.notifyDeregistered(IAosRegistrationListener.RegistrationType.NORMAL,
                 IAosRegistrationListener.NetworkType.LTE,
                 IAosRegistrationListener.ReasonCode.REGISTRATION_ERROR, null,
@@ -310,7 +372,30 @@ public class ImsRegistrationTrackerTest {
     }
 
     @Test
-    public void testnotifyDeRegistered_WithError() {
+    public void testNotifyDeregistered_Utran() {
+        ImsRegistrationImpl regImpl = Mockito.spy(new ImsRegistrationImpl());
+        mRegTracker = new FakeImsRegistrationTracker(mMockBaseContext, regImpl);
+
+        // Bypass DirectInvocationOnMock ErrorProne warning locally:
+        MockIAosRegistration aosReg =
+                (MockIAosRegistration) mRegTracker.getIAosRegistration(0);
+        mAosRegListener = aosReg.getListener();
+
+        mAosRegListener.notifyDeregistered(IAosRegistrationListener.RegistrationType.NORMAL,
+                IAosRegistrationListener.NetworkType.UTRAN,
+                IAosRegistrationListener.ReasonCode.REGISTRATION_ERROR, null,
+                DataFailCause.NONE);
+
+        verify(regImpl).notifyDeregistered(
+                eq(IAosRegistrationListener.RegistrationType.NORMAL),
+                eq(ImsRegistrationImpl.REGISTRATION_TECH_3G),
+                eq(IAosRegistrationListener.ReasonCode.REGISTRATION_ERROR),
+                org.mockito.ArgumentMatchers.isNull(),
+                eq(DataFailCause.NONE));
+    }
+
+    @Test
+    public void testNotifyDeregistered_WithError() {
         mAosRegListener.notifyDeregistered(IAosRegistrationListener.RegistrationType.NORMAL,
                 IAosRegistrationListener.NetworkType.LTE,
                 IAosRegistrationListener.ReasonCode
@@ -335,7 +420,7 @@ public class ImsRegistrationTrackerTest {
     }
 
     @Test
-    public void testnotifyDeRegistered_WithPLMNError() {
+    public void testNotifyDeregistered_WithPLMNError() {
         mAosRegListener.notifyDeregistered(IAosRegistrationListener.RegistrationType.NORMAL,
                 IAosRegistrationListener.NetworkType.LTE,
                 IAosRegistrationListener.ReasonCode.PLMN_BLOCK, null,
@@ -360,7 +445,7 @@ public class ImsRegistrationTrackerTest {
     }
 
     @Test
-    public void testnotifyDeRegistered_WithTimeoutError() {
+    public void testNotifyDeregistered_WithTimeoutError() {
         mAosRegListener.notifyDeregistered(IAosRegistrationListener.RegistrationType.NORMAL,
                 IAosRegistrationListener.NetworkType.LTE,
                 IAosRegistrationListener.ReasonCode.REG_RESP_NETWORK_TIMEOUT, null,
@@ -385,13 +470,13 @@ public class ImsRegistrationTrackerTest {
     }
 
     @Test
-    public void testNotifyDeRegistering_NotifyCapabilityChanges() {
+    public void testNotifyDeregistering_NotifyCapabilityChanges() {
         // update registered features
         int features = (IAosRegistrationListener.FeatureTagMask.MMTEL
                 | IAosRegistrationListener.FeatureTagMask.VIDEO
                 | IAosRegistrationListener.FeatureTagMask.SMSIP);
         mAosRegListener.notifyRegistered(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>());
+                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>(), null);
 
         // notify de-registering
         mAosRegListener.notifyDeregistering(IAosRegistrationListener.RegistrationType.NORMAL);
@@ -405,7 +490,7 @@ public class ImsRegistrationTrackerTest {
     }
 
     @Test
-    public void testNotifyDeRegistering_ShouldNotNotifyCapabilityChangesIfNotRegistered() {
+    public void testNotifyDeregistering_ShouldNotNotifyCapabilityChangesIfNotRegistered() {
         // notify de-registering
         mAosRegListener.notifyDeregistering(IAosRegistrationListener.RegistrationType.NORMAL);
 
@@ -508,7 +593,7 @@ public class ImsRegistrationTrackerTest {
         int features = (IAosRegistrationListener.FeatureTagMask.MMTEL
                 | IAosRegistrationListener.FeatureTagMask.SMSIP);
         mAosRegListener.notifyRegistered(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>());
+                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>(), null);
 
         // notify IMS feature changes
         int updatedFeatures = (IAosRegistrationListener.FeatureTagMask.MMTEL
@@ -529,7 +614,7 @@ public class ImsRegistrationTrackerTest {
                 | IAosRegistrationListener.FeatureTagMask.VIDEO
                 | IAosRegistrationListener.FeatureTagMask.SMSIP);
         mAosRegListener.notifyRegistered(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>());
+                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>(), null);
 
         // notify IMS feature changes
         int updatedFeatures = IAosRegistrationListener.FeatureTagMask.NONE;
@@ -550,7 +635,7 @@ public class ImsRegistrationTrackerTest {
                 | IAosRegistrationListener.FeatureTagMask.SMSIP
                 | IAosRegistrationListener.FeatureTagMask.USSI);
         mAosRegListener.notifyRegistered(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>());
+                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>(), null);
 
         // notify IMS feature changes
         int updatedFeatures = (IAosRegistrationListener.FeatureTagMask.MMTEL
@@ -575,7 +660,7 @@ public class ImsRegistrationTrackerTest {
                 | IAosRegistrationListener.FeatureTagMask.VIDEO
                 | IAosRegistrationListener.FeatureTagMask.SMSIP);
         mAosRegListener.notifyRegistered(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>());
+                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>(), null);
 
         // notify IMS feature changes
         int updatedFeatures = IAosRegistrationListener.FeatureTagMask.MMTEL;
@@ -595,7 +680,7 @@ public class ImsRegistrationTrackerTest {
                 | IAosRegistrationListener.FeatureTagMask.VIDEO
                 | IAosRegistrationListener.FeatureTagMask.SMSIP);
         mAosRegListener.notifyRegistered(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>());
+                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>(), null);
 
         // notify IMS feature changes
         int updatedFeatures = IAosRegistrationListener.FeatureTagMask.MMTEL;
@@ -615,7 +700,7 @@ public class ImsRegistrationTrackerTest {
                 | IAosRegistrationListener.FeatureTagMask.VIDEO
                 | IAosRegistrationListener.FeatureTagMask.SMSIP);
         mAosRegListener.notifyRegistered(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>());
+                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>(), null);
 
         // notify IMS feature changes
         mAosRegListener.notifyImsFeatureChanged(IAosRegistrationListener.RegistrationType.NORMAL,
@@ -635,7 +720,7 @@ public class ImsRegistrationTrackerTest {
         // update registered features
         int features = IAosRegistrationListener.FeatureTagMask.USSI;
         mAosRegListener.notifyRegistered(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>());
+                IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>(), null);
 
         // notify IMS feature changes
         int updatedFeatures = IAosRegistrationListener.FeatureTagMask.MMTEL
@@ -845,7 +930,7 @@ public class ImsRegistrationTrackerTest {
         listener.onCarrierConfigChanged(SLOT0, SUB_ID_1);
 
         ArgumentCaptor<Runnable> initCaptor = ArgumentCaptor.forClass(Runnable.class);
-        verify(mMockHandler, times(2)).post(initCaptor.capture());
+        verify(mMockHandler, times(3)).post(initCaptor.capture());
         initCaptor.getValue().run();
 
         ArgumentCaptor<Runnable> callbackCaptor = ArgumentCaptor.forClass(Runnable.class);
@@ -1211,7 +1296,7 @@ public class ImsRegistrationTrackerTest {
         tags.add("+g.3gpp.smsip");
 
         mAosRegListener.notifyRegistered(IAosRegistrationListener.RegistrationType.NORMAL,
-                IAosRegistrationListener.NetworkType.IWLAN, features, tags);
+                IAosRegistrationListener.NetworkType.IWLAN, features, tags, null);
         assertEquals(IAosRegistrationListener.NetworkType.IWLAN,
                 mRegTracker.getRegisteredNetworkType());
         mRegTracker.refreshCallRegistrationState();
@@ -1267,6 +1352,85 @@ public class ImsRegistrationTrackerTest {
     }
 
     @Test
+    public void testOnDeregistrationTriggered_simRemovedAndNotRegistered_notifiesDeregistered() {
+        mAosReg = Mockito.mock(MockIAosRegistration.class);
+        ImsRegistrationImpl regImpl = Mockito.spy(new ImsRegistrationImpl());
+        mRegTracker = new FakeImsRegistrationTracker(mMockBaseContext, regImpl);
+
+        assertFalse(mRegTracker.isRegistered());
+
+        mRegTracker.onDeregistrationTriggered(IAosRegistration.Cause.RADIO_SIM_REMOVED.getValue());
+
+        verify(regImpl).notifyDeregistered(
+                eq(IAosRegistrationListener.RegistrationType.NORMAL),
+                anyInt(),
+                eq(IAosRegistrationListener.ReasonCode.UNSPECIFIED),
+                org.mockito.ArgumentMatchers.isNull(),
+                eq(0));
+    }
+
+    @Test
+    public void testOnDeregistrationTriggered_simRefreshAndNotRegistered_notifiesDeregistered() {
+        mAosReg = Mockito.mock(MockIAosRegistration.class);
+        ImsRegistrationImpl regImpl = Mockito.spy(new ImsRegistrationImpl());
+        mRegTracker = new FakeImsRegistrationTracker(mMockBaseContext, regImpl);
+
+        assertFalse(mRegTracker.isRegistered());
+
+        mRegTracker.onDeregistrationTriggered(IAosRegistration.Cause.RADIO_SIM_REFRESH.getValue());
+
+        verify(regImpl).notifyDeregistered(
+                eq(IAosRegistrationListener.RegistrationType.NORMAL),
+                anyInt(),
+                eq(IAosRegistrationListener.ReasonCode.UNSPECIFIED),
+                org.mockito.ArgumentMatchers.isNull(),
+                eq(0));
+    }
+
+    @Test
+    public void testOnDeregistrationTriggered_normalReasonAndNotRegistered_doesNotForceNotify() {
+        mAosReg = Mockito.mock(MockIAosRegistration.class);
+        ImsRegistrationImpl regImpl = Mockito.spy(new ImsRegistrationImpl());
+        mRegTracker = new FakeImsRegistrationTracker(mMockBaseContext, regImpl);
+
+        assertFalse(mRegTracker.isRegistered());
+
+        mRegTracker.onDeregistrationTriggered(IAosRegistration.Cause.RADIO_POWER_OFF.getValue());
+
+        verify(regImpl, never()).notifyDeregistered(anyInt(), anyInt(), any(), any(), anyInt());
+    }
+
+    @Test
+    public void testOnDeregistrationTriggered_simRemovedAndRegistered_doesNotForceNotify() {
+        mAosReg = Mockito.mock(MockIAosRegistration.class);
+        ImsRegistrationImpl regImpl = Mockito.spy(new ImsRegistrationImpl());
+        mRegTracker = new FakeImsRegistrationTracker(mMockBaseContext, regImpl);
+
+        // Make isRegistered() return true
+        mRegTracker.updateFeatures(IAosRegistrationListener.FeatureTagMask.MMTEL);
+        assertTrue(mRegTracker.isRegistered());
+
+        mRegTracker.onDeregistrationTriggered(IAosRegistration.Cause.RADIO_SIM_REMOVED.getValue());
+
+        verify(regImpl, never()).notifyDeregistered(anyInt(), anyInt(), any(), any(), anyInt());
+    }
+
+    @Test
+    public void testOnDeregistrationTriggered_simRefreshAndRegistered_doesNotForceNotify() {
+        mAosReg = Mockito.mock(MockIAosRegistration.class);
+        ImsRegistrationImpl regImpl = Mockito.spy(new ImsRegistrationImpl());
+        mRegTracker = new FakeImsRegistrationTracker(mMockBaseContext, regImpl);
+
+        // Make isRegistered() return true
+        mRegTracker.updateFeatures(IAosRegistrationListener.FeatureTagMask.MMTEL);
+        assertTrue(mRegTracker.isRegistered());
+
+        mRegTracker.onDeregistrationTriggered(IAosRegistration.Cause.RADIO_SIM_REFRESH.getValue());
+
+        verify(regImpl, never()).notifyDeregistered(anyInt(), anyInt(), any(), any(), anyInt());
+    }
+
+    @Test
     public void testOnImsServiceStarted() {
         ImsStackRegistry.ImsServiceListener listener = mRegTracker.getImsServiceListener();
         assertNotNull(listener);
@@ -1317,6 +1481,43 @@ public class ImsRegistrationTrackerTest {
     }
 
     @Test
+    public void testOnImsServiceStopped_shouldNotifyDeregisteredWhileNotifyDeregistering() {
+        ImsRegistrationImpl regImpl = Mockito.spy(new ImsRegistrationImpl());
+
+        mRegTracker = new FakeImsRegistrationTracker(mMockBaseContext, regImpl);
+        ImsStackRegistry.ImsServiceListener listener = mRegTracker.getImsServiceListener();
+        mAosReg.getListener().notifyDeregistering(IAosRegistrationListener.RegistrationType.NORMAL);
+
+        assertFalse("Precondition: isRegistered() must be false", mRegTracker.isRegistered());
+        assertEquals(RegistrationState.REGISTERED, mAosReg.getRegistrationState());
+
+        listener.onImsServiceStopped(SLOT0);
+
+        verify(regImpl, times(1)).notifyDeregistered(
+                eq(IAosRegistrationListener.RegistrationType.NORMAL),
+                anyInt(), any(), any(), anyInt());
+    }
+
+    @Test
+    public void testOnImsServiceStopped_shouldNotifyDeregisteredWhileAosRegNull() {
+        mAosReg = null;
+        ImsRegistrationImpl regImpl = Mockito.spy(new ImsRegistrationImpl());
+
+        mRegTracker = new FakeImsRegistrationTracker(mMockBaseContext, regImpl);
+        mRegTracker.updateFeatures(IAosRegistrationListener.FeatureTagMask.MMTEL);
+
+        ImsStackRegistry.ImsServiceListener listener = mRegTracker.getImsServiceListener();
+
+        assertTrue("Precondition: isRegistered() must be true", mRegTracker.isRegistered());
+
+        listener.onImsServiceStopped(SLOT0);
+
+        verify(regImpl, times(1)).notifyDeregistered(
+                eq(IAosRegistrationListener.RegistrationType.NORMAL),
+                anyInt(), any(), any(), anyInt());
+    }
+
+    @Test
     public void testOnRoamingStateChanged() {
         ArgumentCaptor<IDcNetWatcher.Listener> listenerCaptor =
                 ArgumentCaptor.forClass(IDcNetWatcher.Listener.class);
@@ -1334,6 +1535,12 @@ public class ImsRegistrationTrackerTest {
         ImsServiceManager serviceManager =
                 new ImsServiceManager(mTestAppContext.getContext(), mExecutor);
         ImsServiceManager.setDefault(serviceManager);
+
+        Mockito.doAnswer(invocation -> {
+            Runnable r = invocation.getArgument(0);
+            r.run();
+            return true;
+        }).when(mMockHandler).post(Mockito.any(Runnable.class));
 
         try {
             when(mMockIDcNetWatcher.isVoiceRoaming()).thenReturn(true);
@@ -1386,6 +1593,12 @@ public class ImsRegistrationTrackerTest {
                 new ImsServiceManager(mTestAppContext.getContext(), mExecutor);
         ImsServiceManager.setDefault(serviceManager);
 
+        Mockito.doAnswer(invocation -> {
+            Runnable r = invocation.getArgument(0);
+            r.run();
+            return true;
+        }).when(mMockHandler).post(Mockito.any(Runnable.class));
+
         try {
             ImsServiceRecord isr = ImsServiceManager.getServiceRecord(SLOT0);
             ImsConfigImpl configImpl = isr.getConfig();
@@ -1394,7 +1607,7 @@ public class ImsRegistrationTrackerTest {
                     ProvisioningManager.KEY_RTT_ENABLED,
                     ProvisioningManager.PROVISIONING_VALUE_DISABLED);
 
-            when(mSp.getInt(eq("RTT_ENABLED"), anyInt()))
+            when(mSp.getInt(eq(KEY_RTT_ENABLED), anyInt()))
                     .thenReturn(ProvisioningManager.PROVISIONING_VALUE_DISABLED);
 
             // Enabled Capabilities from framework
@@ -1415,7 +1628,7 @@ public class ImsRegistrationTrackerTest {
                     ProvisioningManager.KEY_RTT_ENABLED,
                     ProvisioningManager.PROVISIONING_VALUE_ENABLED);
 
-            when(mSp.getInt(eq("RTT_ENABLED"), anyInt()))
+            when(mSp.getInt(eq(KEY_RTT_ENABLED), anyInt()))
                     .thenReturn(ProvisioningManager.PROVISIONING_VALUE_ENABLED);
 
             capabilityPairs.addCapability(IAosRegistrationListener.NetworkType.LTE,
@@ -1455,6 +1668,12 @@ public class ImsRegistrationTrackerTest {
                 new ImsServiceManager(mTestAppContext.getContext(), mExecutor);
         ImsServiceManager.setDefault(serviceManager);
 
+        Mockito.doAnswer(invocation -> {
+            Runnable r = invocation.getArgument(0);
+            r.run();
+            return true;
+        }).when(mMockHandler).post(Mockito.any(Runnable.class));
+
         try {
             ImsServiceRecord isr = ImsServiceManager.getServiceRecord(SLOT0);
             ImsConfigImpl configImpl = isr.getConfig();
@@ -1464,15 +1683,11 @@ public class ImsRegistrationTrackerTest {
                     ProvisioningManager.KEY_RTT_ENABLED,
                     ProvisioningManager.PROVISIONING_VALUE_ENABLED);
 
-            when(mSp.getInt(eq("RTT_ENABLED"), anyInt()))
+            when(mSp.getInt(eq(KEY_RTT_ENABLED), anyInt()))
                     .thenReturn(ProvisioningManager.PROVISIONING_VALUE_ENABLED);
 
             // In Roaming
             when(mMockIDcNetWatcher.isRoaming()).thenReturn(true);
-
-            // In Roaming rtt not enabled
-            when(mMockCarrierConfig.getBoolean(eq(CarrierConfigManager
-                .KEY_RTT_SUPPORTED_WHILE_ROAMING_BOOL))).thenReturn(false);
 
             // Enabled Capabilities from framework
             List<CapabilityPair> enableCapabilities = new ArrayList<>();
@@ -1481,19 +1696,25 @@ public class ImsRegistrationTrackerTest {
                     ImsRegistrationImpl.REGISTRATION_TECH_LTE));
             mRegTracker.changeCapabilities(enableCapabilities, null);
 
-            // Capability : LTE -> Voice no text as rtt enabled but not in roaming
+            // Capability : LTE -> Voice & LTE -> Text as rtt is decoupled from roaming config
             CapabilityPairs capabilityPairs = new CapabilityPairs();
             capabilityPairs.addCapability(IAosRegistrationListener.NetworkType.LTE,
-                    IAosRegistrationListener.Capability.VOICE);
+                    IAosRegistrationListener.Capability.VOICE
+                    | IAosRegistrationListener.Capability.TEXT);
             assertEquals(capabilityPairs, mRegTracker.createCapabilityPairsFromCapabilities());
 
-            // In Roaming rtt enabled
-            when(mMockCarrierConfig.getBoolean(eq(CarrierConfigManager
-                .KEY_RTT_SUPPORTED_WHILE_ROAMING_BOOL))).thenReturn(true);
+            // Rtt disabled generically
+            configImpl.setConfig(
+                    ProvisioningManager.KEY_RTT_ENABLED,
+                    ProvisioningManager.PROVISIONING_VALUE_DISABLED);
 
+            when(mSp.getInt(eq(KEY_RTT_ENABLED), anyInt()))
+                    .thenReturn(ProvisioningManager.PROVISIONING_VALUE_DISABLED);
+
+            // Capability : LTE -> Voice as generic rtt support is false
+            capabilityPairs = new CapabilityPairs();
             capabilityPairs.addCapability(IAosRegistrationListener.NetworkType.LTE,
-                    IAosRegistrationListener.Capability.TEXT);
-            // Capability : LTE -> Voice & LTE -> Text
+                    IAosRegistrationListener.Capability.VOICE);
             assertEquals(capabilityPairs, mRegTracker.createCapabilityPairsFromCapabilities());
         } finally {
             serviceManager.dispose();
@@ -1529,7 +1750,7 @@ public class ImsRegistrationTrackerTest {
 
         mAosRegListener.notifyRegistered(
                 IAosRegistrationListener.RegistrationType.NORMAL,
-                network, features, new ArraySet<>());
+                network, features, new ArraySet<>(), null);
 
         // GIVEN: An event occurs to populate the LocalLog
 
@@ -1592,6 +1813,426 @@ public class ImsRegistrationTrackerTest {
         assertEquals(pw, captor.getValue());
     }
 
+    @Test
+    public void testChangeCapabilities_ttyActive_voiceDisabled_notifiesTtySettingTrue() {
+        when(mMockMmTelFeatureRegistry.getTtyMode()).thenReturn(1); // TTY FULL
+
+        List<CapabilityPair> disabledCaps = new ArrayList<>();
+        disabledCaps.add(new CapabilityPair(
+                MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImpl.REGISTRATION_TECH_LTE));
+
+        mRegTracker.changeCapabilities(new ArrayList<>(), disabledCaps);
+
+        ArgumentCaptor<Runnable> runnableCaptor = ArgumentCaptor.forClass(Runnable.class);
+        verify(mMockHandler, atLeastOnce()).post(runnableCaptor.capture());
+
+        for (Runnable r : runnableCaptor.getAllValues()) {
+            r.run();
+        }
+
+        verify(mAosInfo).notifyTtySetting(true);
+    }
+
+    @Test
+    public void testChangeCapabilities_ttyActive_voiceEnabled_notifiesTtySettingFalse() {
+        when(mMockMmTelFeatureRegistry.getTtyMode()).thenReturn(1); // TTY FULL
+
+        List<CapabilityPair> enabledCaps = new ArrayList<>();
+        enabledCaps.add(new CapabilityPair(
+                MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImpl.REGISTRATION_TECH_LTE));
+
+        mRegTracker.changeCapabilities(enabledCaps, new ArrayList<>());
+
+        ArgumentCaptor<Runnable> runnableCaptor = ArgumentCaptor.forClass(Runnable.class);
+        verify(mMockHandler, atLeastOnce()).post(runnableCaptor.capture());
+
+        for (Runnable r : runnableCaptor.getAllValues()) {
+            r.run();
+        }
+
+        verify(mAosInfo, never()).notifyTtySetting(anyBoolean());
+    }
+
+    @Test
+    public void testChangeCapabilities_ttyInactive_doesNotNotifyTtySetting() {
+        when(mMockMmTelFeatureRegistry.getTtyMode()).thenReturn(0); // TTY OFF
+
+        List<CapabilityPair> disabledCaps = new ArrayList<>();
+        disabledCaps.add(new CapabilityPair(
+                MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImpl.REGISTRATION_TECH_LTE));
+
+        mRegTracker.changeCapabilities(new ArrayList<>(), disabledCaps);
+
+        ArgumentCaptor<Runnable> runnableCaptor = ArgumentCaptor.forClass(Runnable.class);
+        verify(mMockHandler, atLeastOnce()).post(runnableCaptor.capture());
+
+        for (Runnable r : runnableCaptor.getAllValues()) {
+            r.run();
+        }
+
+        // When TTY is off, early return prevents notifyTtySetting from being called,
+        // maintaining default false value.
+        verify(mAosInfo, never()).notifyTtySetting(anyBoolean());
+    }
+
+    @Test
+    public void testChangeCapabilities_ttyHcoVco_doesNotNotifyTtySetting() {
+        when(mMockMmTelFeatureRegistry.getTtyMode()).thenReturn(2); // TTY HCO
+
+        List<CapabilityPair> disabledCaps = new ArrayList<>();
+        disabledCaps.add(new CapabilityPair(
+                MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImpl.REGISTRATION_TECH_LTE));
+
+        mRegTracker.changeCapabilities(new ArrayList<>(), disabledCaps);
+
+        ArgumentCaptor<Runnable> runnableCaptor = ArgumentCaptor.forClass(Runnable.class);
+        verify(mMockHandler, atLeastOnce()).post(runnableCaptor.capture());
+
+        for (Runnable r : runnableCaptor.getAllValues()) {
+            r.run();
+        }
+
+        // When TTY is in HCO/VCO mode, early return prevents notifyTtySetting from being called,
+        // maintaining default false value.
+        verify(mAosInfo, never()).notifyTtySetting(anyBoolean());
+    }
+
+    @Test
+    public void testChangeCapabilities_ttyActive_onlyLteDisabled_notifiesTtySettingFalse() {
+        when(mMockMmTelFeatureRegistry.getTtyMode()).thenReturn(1); // TTY FULL
+
+        // 1. Initial State: Populate cache with both LTE and NR Voice capabilities
+        List<CapabilityPair> initialCaps = new ArrayList<>();
+        initialCaps.add(new CapabilityPair(MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImpl.REGISTRATION_TECH_LTE));
+        initialCaps.add(new CapabilityPair(MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImpl.REGISTRATION_TECH_NR));
+        mRegTracker.changeCapabilities(initialCaps, new ArrayList<>());
+
+        // 2. Framework Delta: Remove only LTE Voice capability
+        List<CapabilityPair> disabledCaps = new ArrayList<>();
+        disabledCaps.add(new CapabilityPair(MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImpl.REGISTRATION_TECH_LTE));
+        mRegTracker.changeCapabilities(new ArrayList<>(), disabledCaps);
+
+        ArgumentCaptor<Runnable> runnableCaptor = ArgumentCaptor.forClass(Runnable.class);
+        verify(mMockHandler, atLeastOnce()).post(runnableCaptor.capture());
+
+        for (Runnable r : runnableCaptor.getAllValues()) {
+            r.run();
+        }
+
+        // 3. Verification: Since NR Voice remains active in cache,
+        // isTtyVoiceDisabled evaluates to false (unblocked)
+        verify(mAosInfo, never()).notifyTtySetting(anyBoolean());
+    }
+
+    @Test
+    public void testChangeCapabilities_afterClear_resetsStateFilter() {
+        when(mMockMmTelFeatureRegistry.getTtyMode()).thenReturn(1); // TTY FULL
+
+        List<CapabilityPair> disabledCaps = new ArrayList<>();
+        disabledCaps.add(new CapabilityPair(MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImpl.REGISTRATION_TECH_LTE));
+
+        // 1. First transmission: notifyTtySetting(true) is called and mTtySettingSent becomes true
+        mRegTracker.changeCapabilities(new ArrayList<>(), disabledCaps);
+
+        ArgumentCaptor<Runnable> runnableCaptor1 = ArgumentCaptor.forClass(Runnable.class);
+        verify(mMockHandler, atLeastOnce()).post(runnableCaptor1.capture());
+        for (Runnable r : runnableCaptor1.getAllValues()) {
+            r.run();
+        }
+        verify(mAosInfo, times(1)).notifyTtySetting(true);
+
+        // 2. Lifecycle Reset simulation (calls clear() internally)
+        mRegTracker.refreshCallRegistrationState();
+
+        // 3. Second transmission: Since clear() resets mTtySettingSent to false,
+        // it should not be filtered
+        mRegTracker.changeCapabilities(new ArrayList<>(), disabledCaps);
+
+        ArgumentCaptor<Runnable> runnableCaptor2 = ArgumentCaptor.forClass(Runnable.class);
+        verify(mMockHandler, atLeastOnce()).post(runnableCaptor2.capture());
+        for (Runnable r : runnableCaptor2.getAllValues()) {
+            r.run();
+        }
+
+        verify(mAosInfo, times(2)).notifyTtySetting(true);
+    }
+
+    @Test
+    public void testChangeCapabilities_duplicateRequest_isFiltered() {
+        when(mMockMmTelFeatureRegistry.getTtyMode()).thenReturn(1);
+
+        List<CapabilityPair> disabledCaps = new ArrayList<>();
+        disabledCaps.add(new CapabilityPair(MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImpl.REGISTRATION_TECH_LTE));
+
+        // 1. First transmission: should successfully trigger notifyTtySetting(true)
+        mRegTracker.changeCapabilities(new ArrayList<>(), disabledCaps);
+
+        ArgumentCaptor<Runnable> runnableCaptor1 = ArgumentCaptor.forClass(Runnable.class);
+        verify(mMockHandler, atLeastOnce()).post(runnableCaptor1.capture());
+        for (Runnable r : runnableCaptor1.getAllValues()) {
+            r.run();
+        }
+
+        // 2. Second transmission: Send identical request. Should be filtered by mTtySettingSent!
+        mRegTracker.changeCapabilities(new ArrayList<>(), disabledCaps);
+
+        ArgumentCaptor<Runnable> runnableCaptor2 = ArgumentCaptor.forClass(Runnable.class);
+        verify(mMockHandler, atLeastOnce()).post(runnableCaptor2.capture());
+        for (Runnable r : runnableCaptor2.getAllValues()) {
+            r.run();
+        }
+
+        // 3. Verification: Since second call was filtered, notifyTtySetting(true) must be called
+        // exactly once!
+        verify(mAosInfo, times(1)).notifyTtySetting(true);
+        verify(mAosInfo, never()).notifyTtySetting(false);
+    }
+
+    @Test
+    public void testOnNativeServiceReady_syncsTtySettingTrue() {
+        when(mMockMmTelFeatureRegistry.getTtyMode()).thenReturn(1);
+
+        List<CapabilityPair> disabledCaps = new ArrayList<>();
+        disabledCaps.add(new CapabilityPair(
+                MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImpl.REGISTRATION_TECH_LTE));
+        mRegTracker.changeCapabilities(new ArrayList<>(), disabledCaps);
+
+        ArgumentCaptor<Runnable> runnableCaptor1 = ArgumentCaptor.forClass(Runnable.class);
+        verify(mMockHandler, atLeastOnce()).post(runnableCaptor1.capture());
+        for (Runnable r : runnableCaptor1.getAllValues()) {
+            r.run();
+        }
+        verify(mAosInfo, times(1)).notifyTtySetting(true);
+
+        ArgumentCaptor<NativeStateInterface.Listener> listenerCaptor =
+                ArgumentCaptor.forClass(NativeStateInterface.Listener.class);
+        verify(mMockNativeStateInterface, atLeastOnce()).addListener(listenerCaptor.capture());
+        NativeStateInterface.Listener listener = listenerCaptor.getValue();
+
+        listener.onNativeServiceReady();
+
+        ArgumentCaptor<Runnable> runnableCaptor2 = ArgumentCaptor.forClass(Runnable.class);
+        verify(mMockHandler, atLeastOnce()).post(runnableCaptor2.capture());
+        for (Runnable r : runnableCaptor2.getAllValues()) {
+            r.run();
+        }
+
+        verify(mAosInfo, times(2)).notifyTtySetting(true);
+    }
+
+    @Test
+    public void testOnNativeServiceReady_syncsTtySettingFalse() {
+        ArgumentCaptor<NativeStateInterface.Listener> listenerCaptor =
+                ArgumentCaptor.forClass(NativeStateInterface.Listener.class);
+        verify(mMockNativeStateInterface, atLeastOnce()).addListener(listenerCaptor.capture());
+        NativeStateInterface.Listener listener = listenerCaptor.getValue();
+
+        listener.onNativeServiceReady();
+
+        ArgumentCaptor<Runnable> runnableCaptor = ArgumentCaptor.forClass(Runnable.class);
+        verify(mMockHandler, atLeastOnce()).post(runnableCaptor.capture());
+        for (Runnable r : runnableCaptor.getAllValues()) {
+            r.run();
+        }
+
+        verify(mAosInfo, times(1)).notifyTtySetting(false);
+    }
+
+    @Test
+    public void testOnImsConfigurationChangedPostsToHandler() {
+        mAosReg = Mockito.spy(new MockIAosRegistration());
+
+        ImsServiceManager oldServiceManager = ImsServiceManager.getDefault();
+        ImsServiceManager serviceManager =
+                new ImsServiceManager(mTestAppContext.getContext(), mExecutor);
+        ImsServiceManager.setDefault(serviceManager);
+
+        try {
+            if (mRegTracker != null) {
+                mRegTracker.dispose();
+            }
+            mRegTracker = new FakeImsRegistrationTracker(mMockBaseContext,
+                        new ImsRegistrationImpl());
+            mRegTracker.setCapabilityUpdateListener(mMockCapabilityListener);
+            mFeatureManager.setRegistrationTracker(mRegTracker);
+            mAosRegListener = mAosReg.getListener();
+
+            ImsServiceRecord isr = ImsServiceManager.getServiceRecord(SLOT0);
+            ImsConfigImpl configImpl = isr.getConfig();
+
+            when(mSp.getInt(eq(KEY_RTT_ENABLED), anyInt()))
+                    .thenReturn(ProvisioningManager.PROVISIONING_VALUE_DISABLED);
+
+            List<CapabilityPair> enableCapabilities = List.of(new CapabilityPair(
+                    MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                    ImsRegistrationImpl.REGISTRATION_TECH_LTE));
+            mRegTracker.changeCapabilities(enableCapabilities, null);
+
+            CapabilityPairs capabilityPairsWithoutText = new CapabilityPairs(
+                    IAosRegistrationListener.NetworkType.LTE,
+                    IAosRegistrationListener.Capability.VOICE);
+            // Verify initial capabilities were sent synchronously
+            verify(mAosReg, times(1)).changeCapabilities(eq(capabilityPairsWithoutText));
+
+            configImpl.setConfig(
+                    ProvisioningManager.KEY_RTT_ENABLED,
+                    ProvisioningManager.PROVISIONING_VALUE_ENABLED);
+
+            // Verify config change was deferred (not sent to mAosReg yet)
+            verify(mAosReg, times(1)).changeCapabilities(any());
+
+            ArgumentCaptor<Runnable> runnableCaptor = ArgumentCaptor.forClass(Runnable.class);
+            verify(mMockHandler, Mockito.timeout(1000).times(4)).post(runnableCaptor.capture());
+
+            // Update stub to ENABLED before running runnable to simulate config change applied
+            when(mSp.getInt(eq(KEY_RTT_ENABLED), anyInt()))
+                    .thenReturn(ProvisioningManager.PROVISIONING_VALUE_ENABLED);
+
+            runnableCaptor.getAllValues().get(3).run();
+
+            // Verify config change was now applied to mAosReg
+            CapabilityPairs capabilityPairsWithText = new CapabilityPairs(
+                    IAosRegistrationListener.NetworkType.LTE,
+                    IAosRegistrationListener.Capability.VOICE
+                    | IAosRegistrationListener.Capability.TEXT);
+            verify(mAosReg, times(1)).changeCapabilities(eq(capabilityPairsWithText));
+            verify(mAosReg, times(2)).changeCapabilities(any());
+        } finally {
+            serviceManager.dispose();
+            ImsServiceManager.setDefault(oldServiceManager);
+            mAosReg = new MockIAosRegistration();
+        }
+    }
+
+    @Test
+    public void testChangeCapabilities_droppedAndRecoveredByNativeServiceReady() {
+        // Synchronize initial LTE voice and SMS registration capabilities
+        List<CapabilityPair> initialCaps = new ArrayList<>();
+        initialCaps.add(new CapabilityPair(MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImpl.REGISTRATION_TECH_LTE));
+        initialCaps.add(new CapabilityPair(MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_SMS,
+                ImsRegistrationImpl.REGISTRATION_TECH_LTE));
+
+        mRegTracker.changeCapabilities(initialCaps, new ArrayList<>());
+
+        MockIAosRegistration initialAosReg = (MockIAosRegistration) mAosReg;
+
+        // Verify that initial LTE registration capabilities are mapped in the JNI proxy
+        assertEquals(1, initialAosReg.getJniCapabilityRequestsSent());
+        assertNotNull(initialAosReg.getCapabilities());
+        assertTrue(initialAosReg.getCapabilities().getCapabilities().containsKey(
+                IAosRegistrationListener.NetworkType.LTE));
+
+        // Simulate framework service deactivation (wipes active JNI proxy reference)
+        mRegTracker.getImsServiceListener().onImsServiceStopped(SLOT0);
+        mAosReg = null;
+
+        // Receive roaming Wi-Fi Calling capability update during inactive native state
+        List<CapabilityPair> updateCaps = new ArrayList<>();
+        updateCaps.add(new CapabilityPair(MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImpl.REGISTRATION_TECH_IWLAN));
+        updateCaps.add(new CapabilityPair(MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_SMS,
+                ImsRegistrationImpl.REGISTRATION_TECH_IWLAN));
+
+        mRegTracker.changeCapabilities(updateCaps, new ArrayList<>());
+
+        // Verify that mid-restart roaming capabilities were discarded by detached proxy
+        assertEquals(1, initialAosReg.getJniCapabilityRequestsSent());
+        assertFalse(initialAosReg.getCapabilities().getCapabilities().containsKey(
+                IAosRegistrationListener.NetworkType.IWLAN));
+
+        // Simulate framework service re-initialization (rebinds new JNI proxy)
+        MockIAosRegistration newAosReg = new MockIAosRegistration();
+        mAosReg = newAosReg;
+
+        mRegTracker.getImsServiceListener().onImsServiceStarted(SLOT0);
+
+        // Verify existing capabilities were restored to new proxy during Java boot
+        assertEquals(1, newAosReg.getJniCapabilityRequestsSent());
+        assertNotNull(newAosReg.getCapabilities());
+        assertTrue(newAosReg.getCapabilities().getCapabilities().containsKey(
+                IAosRegistrationListener.NetworkType.IWLAN));
+
+        // Simulate underlying C++ enabler recreation (erases C++ capability state)
+        newAosReg.clearCapabilities();
+
+        // Verify that C++ native enabler recreation entirely erases active proxy state
+        assertEquals(0, newAosReg.getJniCapabilityRequestsSent());
+        assertNull(newAosReg.getCapabilities());
+
+        // Broadcast native readiness to trigger automated capability synchronization
+        ((NativeStateInterface.Listener) mRegTracker.getImsServiceListener())
+                .onNativeServiceReady();
+
+        // Verify that native readiness hook re-acquires and restores active state
+        assertEquals(1, newAosReg.getJniCapabilityRequestsSent());
+        assertNotNull(newAosReg.getCapabilities());
+        assertTrue(newAosReg.getCapabilities().getCapabilities().containsKey(
+                IAosRegistrationListener.NetworkType.IWLAN));
+    }
+
+    @Test
+    public void testRegistrationLogging() throws Exception {
+        ImsDiagnosticService mockService = Mockito.mock(ImsDiagnosticService.class);
+        Field instanceField = ImsDiagnosticService.class.getDeclaredField("sInstance");
+        instanceField.setAccessible(true);
+        instanceField.set(null, mockService);
+
+        try {
+            int features = (IAosRegistrationListener.FeatureTagMask.MMTEL
+                    | IAosRegistrationListener.FeatureTagMask.SMSIP);
+
+            // 1. notifyRegistering
+            mAosRegListener.notifyRegistering(
+                    IAosRegistrationListener.RegistrationType.NORMAL,
+                    IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>(),
+                    null);
+
+            ArgumentCaptor<ImsRegistrationDiagnosticsInfo> captor =
+                    ArgumentCaptor.forClass(ImsRegistrationDiagnosticsInfo.class);
+            verify(mockService).notifyRegistrationEvent(captor.capture());
+            assertEquals(RegistrationManager.REGISTRATION_STATE_REGISTERING,
+                    captor.getValue().registrationState);
+            assertEquals(TelephonyManager.NETWORK_TYPE_LTE, captor.getValue().networkType);
+
+            // 2. notifyRegistered
+            Mockito.reset(mockService);
+            mAosRegListener.notifyRegistered(
+                    IAosRegistrationListener.RegistrationType.NORMAL,
+                    IAosRegistrationListener.NetworkType.LTE, features, new ArraySet<String>(),
+                    null);
+
+            verify(mockService).notifyRegistrationEvent(captor.capture());
+            assertEquals(RegistrationManager.REGISTRATION_STATE_REGISTERED,
+                    captor.getValue().registrationState);
+            assertEquals(TelephonyManager.NETWORK_TYPE_LTE, captor.getValue().networkType);
+
+            // 3. notifyDeregistered
+            Mockito.reset(mockService);
+            mAosRegListener.notifyDeregistered(
+                    IAosRegistrationListener.RegistrationType.NORMAL,
+                    IAosRegistrationListener.NetworkType.LTE,
+                    IAosRegistrationListener.ReasonCode.NORMAL_DEREGISTRATION, "Deregistered", 0);
+
+            verify(mockService).notifyRegistrationEvent(captor.capture());
+            assertEquals(RegistrationManager.REGISTRATION_STATE_NOT_REGISTERED,
+                    captor.getValue().registrationState);
+            assertEquals("Deregistered", captor.getValue().reasonMessage);
+        } finally {
+            instanceField.set(null, null);
+        }
+    }
+
     private class FakeImsRegistrationTracker extends ImsRegistrationTracker {
         FakeImsRegistrationTracker(IBaseContext context, ImsRegistrationImpl regImpl) {
             super(context, regImpl);
@@ -1600,6 +2241,11 @@ public class ImsRegistrationTrackerTest {
         @Override
         protected IAosRegistration getIAosRegistration(int slotId) {
             return mAosReg;
+        }
+
+        @Override
+        protected IAosInfo getIAosInfo(int slotId) {
+            return mAosInfo;
         }
 
         @Override

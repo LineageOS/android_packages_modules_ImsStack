@@ -16,6 +16,7 @@
 package com.android.imsstack.enabler.aos;
 
 import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Notification;
@@ -59,6 +60,8 @@ import android.telephony.VopsSupportInfo;
 import android.telephony.data.ApnSetting;
 import android.widget.Toast;
 
+import androidx.annotation.VisibleForTesting;
+
 import com.android.imsstack.R;
 import com.android.imsstack.base.AppContext;
 import com.android.imsstack.base.ImsPrivateProperties;
@@ -79,7 +82,6 @@ import com.android.imsstack.core.carrier.SimCarrierId;
 import com.android.imsstack.enabler.aos.IAosRegistrationListener.NetworkType;
 import com.android.imsstack.test.DebugScreen;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.util.List;
 import java.util.Map;
@@ -167,6 +169,10 @@ public class AosDebug implements IAosDebug {
         mSimListener = new Sim.Listener() {
             @Override
             public void onSimStateChanged() {
+                Message.obtain(mHandler, DEBUG_SUBSCRIPTION_CHANGED).sendToTarget();
+            }
+            @Override
+            public void onSubscriptionChanged() {
                 Message.obtain(mHandler, DEBUG_SUBSCRIPTION_CHANGED).sendToTarget();
             }
         };
@@ -1130,10 +1136,11 @@ public class AosDebug implements IAosDebug {
         @Override
         public void notifyRegistered(@RegistrationType.RegistrationTypeDef int regType,
                 NetworkType networkType, @FeatureTagMask.FeatureTagMaskDef int featureTagBits,
-                java.util.Set<String> featureTags) {
+                java.util.Set<String> featureTags, @Nullable String pcscfAddress) {
             logi(mSlotId, "notifyRegistered - regType:" + regType
                     + ", networkType:" + networkType
-                    + ", featureTagBits:" + featureTagBits + ", featureTags:" + featureTags);
+                    + ", featureTagBits:" + featureTagBits + ", featureTags:" + featureTags
+                    + ", pcscfAddress:" + pcscfAddress);
             Message.obtain(mHandler,
                     DEBUG_NOTIFY_REGISTERED, networkType.getValue(), featureTagBits).sendToTarget();
         }
@@ -1153,7 +1160,7 @@ public class AosDebug implements IAosDebug {
         @Override
         public void notifyRegistering(@RegistrationType.RegistrationTypeDef int regType,
                 NetworkType networkType, @FeatureTagMask.FeatureTagMaskDef int featureTagBits,
-                java.util.Set<String> featureTags) {
+                java.util.Set<String> featureTags, @Nullable String pcscfAddress) {
             // Do nothing.
         }
 

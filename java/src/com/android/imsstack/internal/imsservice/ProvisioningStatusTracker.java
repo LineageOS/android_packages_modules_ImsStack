@@ -21,6 +21,7 @@ import android.util.SparseArray;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 
 import com.android.imsstack.base.AppContext;
 import com.android.imsstack.base.MSimUtils;
@@ -30,7 +31,6 @@ import com.android.imsstack.core.agents.AgentFactory;
 import com.android.imsstack.core.agents.Sim;
 import com.android.imsstack.core.agents.SimInterface;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.util.Objects;
 import java.util.Set;
@@ -52,7 +52,7 @@ public class ProvisioningStatusTracker {
     private final Executor mExecutor;
     private final Sim.Listener mSimListener = new Sim.Listener() {
         @Override
-        public void onSimStateChanged() {
+        public void onSubscriptionChanged() {
             updateCallback();
         }
     };

@@ -17,6 +17,7 @@
 #include "CallReasonInfo.h"
 #include "CarrierConfig.h"
 #include "IMessage.h"
+#include "IMtcService.h"
 #include "INetworkWatcher.h"
 #include "ISession.h"
 #include "MtcDef.h"
@@ -52,6 +53,7 @@ PUBLIC VIRTUAL TerminatingState::~TerminatingState()
 
 PUBLIC VIRTUAL void TerminatingState::OnEnter()
 {
+    m_objContext.SetRatAtTermination(m_objContext.GetService().GetRatType());
     m_objContext.GetMediaManager().DestroyMediaSession();
 
     const ISession* piSession = GetISession();
@@ -135,7 +137,8 @@ void TerminatingState::NotifyCallSessionReleased()
 {
     IMS_TRACE_D("NotifyCallSessionReleased", 0, 0, 0);
     m_objContext.GetCallStateProxy().NotifyCallSessionReleased(m_objContext.GetCallKey(),
-            m_objContext.GetCallInfo().IsEmergency(), m_objContext.IsEstablished());
+            m_objContext.GetCallInfo().IsEmergency(), m_objContext.IsEstablished(),
+            m_objContext.GetService().GetServiceType());
 }
 
 PRIVATE

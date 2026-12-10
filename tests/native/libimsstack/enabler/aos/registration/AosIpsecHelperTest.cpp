@@ -34,6 +34,27 @@
 #include "provider/AosProvider.h"
 #include "registration/AosIpsecHelper.h"
 
+#include "NativeCommands.h"
+#include "NativeCommandsHandler.h"
+#include "DeviceConfig.h"
+#include "PlatformContext.h"
+
+class AosTestEnvironment : public ::testing::Environment
+{
+public:
+    void SetUp() override
+    {
+        __DeviceConfig objConfig;
+        objConfig.nSupportedSimCount = 2;
+        objConfig.nActiveSimCount = 2;
+        NativeCommandsHandler handler;
+        handler.OnCommand(
+                NativeCommands::CMD_SET_DEVICE_CONFIG, 0, reinterpret_cast<IMS_UINTP>(&objConfig));
+    }
+};
+
+::testing::Environment* const aos_env = ::testing::AddGlobalTestEnvironment(new AosTestEnvironment);
+
 using ::testing::_;
 using ::testing::AnyNumber;
 using ::testing::Return;
@@ -106,11 +127,19 @@ public:
     FRIEND_TEST(AosIpsecHelperTest, SetPcscfPortnSpi);
     FRIEND_TEST(AosIpsecHelperTest, IPSecPolicyExpired);
     FRIEND_TEST(AosIpsecHelperTest, Destroy);
+    FRIEND_TEST(AosIpsecHelperTest, GetIpsecClientPortReturnsEstablishedSaUePort);
+    FRIEND_TEST(AosIpsecHelperTest, GetIpsecServerPortReturnsEstablishedSaPcscfPort);
 
     inline void SetRegContact(IN IRegContact* piRegContact) { m_piRegContact = piRegContact; }
     inline void SetRegParameter(IN IRegParameter* piRegParameter)
     {
         m_piRegParameter = piRegParameter;
+    }
+
+    static void ClearPortHistory()
+    {
+        m_objLastClientPort.Clear();
+        m_objLastServerPort.Clear();
     }
 
     void SetIpsec(IN IMS_SINT32 nType, IN TestAosIpsecEx* pAosIpsec)
@@ -274,7 +303,10 @@ public:
     const AString m_strIpAddr1 = AString("10.168.219.102");
     const AString m_strIpAddr2 = AString("10.168.219.104");
 
-    ImsVector<IMS_SINT32> m_objEmptyPort;
+    ImsVector<IMS_SINT32> m_objClientPort;
+    ImsVector<IMS_SINT32> m_objServerPort;
+    ImsVector<IMS_SINT32> m_objAuthenticationAlgs;
+    ImsVector<IMS_SINT32> m_objEncryptionAlgs;
 
 protected:
     void SetUp() override
@@ -289,10 +321,26 @@ protected:
 
         m_pOriginAosNConfiguration = AosProvider::GetInstance()->GetNConfiguration();
         AosProvider::GetInstance()->SetNConfiguration(&m_objMockAosConfig, SLOT_ID);
+        m_objClientPort.Add(38001);
+        m_objClientPort.Add(39000);
+        m_objServerPort.Add(39001);
+        m_objServerPort.Add(40000);
+
         ON_CALL(m_objMockAosConfig, GetIpsecUeClientPortRange())
-                .WillByDefault(ReturnRef(m_objEmptyPort));
+                .WillByDefault(ReturnRef(m_objClientPort));
         ON_CALL(m_objMockAosConfig, GetIpsecUeServerPortRange())
-                .WillByDefault(ReturnRef(m_objEmptyPort));
+                .WillByDefault(ReturnRef(m_objServerPort));
+        m_objAuthenticationAlgs.Add(0);
+        ON_CALL(m_objMockAosConfig, GetIpsecAuthenticationAlgorithms())
+                .WillByDefault(ReturnRef(m_objAuthenticationAlgs));
+        m_objEncryptionAlgs.Add(0);
+        ON_CALL(m_objMockAosConfig, GetIpsecEncryptionAlgorithms())
+                .WillByDefault(ReturnRef(m_objEncryptionAlgs));
+
+        ON_CALL(m_objMockAosConfig, IsSecurityServerPortInInitRegUsed())
+                .WillByDefault(Return(IMS_FALSE));
+        ON_CALL(m_objMockAosConfig, IsSecurityServerPortInRegContactOfInitRegUsed())
+                .WillByDefault(Return(IMS_FALSE));
 
         ON_CALL(m_objMockIRegContact, GetIpAddress()).WillByDefault(ReturnRef(IpAddress::LOOPBACK));
 
@@ -304,6 +352,7 @@ protected:
     void TearDown() override
     {
         AosProvider::GetInstance()->SetNConfiguration(m_pOriginAosNConfiguration, SLOT_ID);
+        TestAosIpsecHelper::ClearPortHistory();
 
         if (m_pAosIpsecHelper)
         {
@@ -502,6 +551,8 @@ TEST_F(AosIpsecHelperTest, CreateOnChallenging)
     m_pAosIpsecHelper->CreateOnChallenging();
 
     AosIpsec* pAosIpsec = m_pAosIpsecHelper->GetIpsec(NEW_IPSEC);
+    // Verify that the old m_pNewIpsec instance is destroyed and replaced with a newly instance
+    EXPECT_NE(pAosIpsec, pAosTestIpsec);
     EXPECT_EQ(pAosIpsec->GetUePort(AosIpsec::TYPE_CLIENT), 38002);
     EXPECT_EQ(pAosIpsec->GetUePort(AosIpsec::TYPE_SERVER), 39002);
     EXPECT_EQ(pAosIpsec->GetUeSpi(AosIpsec::TYPE_CLIENT), 12345678);
@@ -817,6 +868,62 @@ TEST_F(AosIpsecHelperTest, IsEstablished)
     EXPECT_TRUE(m_pAosIpsecHelper->IsEstablished());
 }
 
+TEST_F(AosIpsecHelperTest, GetIpsecClientPortReturnsEstablishedSaUePort)
+{
+    const IMS_UINT32 nExpectedCurrClientPort = 65001;
+    const IMS_UINT32 nExpectedNewClientPort = 65002;
+    const IMS_UINT32 nExpectedOldClientPort = 65003;
+
+    m_pAosCurrIpsec->SetUePortsAndSpis(nExpectedCurrClientPort, 0, 100, 101);
+    m_pAosNewIpsec->SetUePortsAndSpis(nExpectedNewClientPort, 0, 102, 103);
+    m_pAosOldIpsec->SetUePortsAndSpis(nExpectedOldClientPort, 0, 104, 105);
+
+    m_pAosIpsecHelper->SetIpsec(OLD_IPSEC, m_pAosOldIpsec);
+    m_pAosIpsecHelper->SetIpsec(CURR_IPSEC, m_pAosCurrIpsec);
+    m_pAosIpsecHelper->SetIpsec(NEW_IPSEC, m_pAosNewIpsec);
+    m_pAosIpsecHelper->SetIpsecSaEstablished(OLD_IPSEC, IMS_FALSE);
+    m_pAosIpsecHelper->SetIpsecSaEstablished(CURR_IPSEC, IMS_FALSE);
+    m_pAosIpsecHelper->SetIpsecSaEstablished(NEW_IPSEC, IMS_FALSE);
+    EXPECT_EQ(m_pAosIpsecHelper->GetIpsecClientPort(), 0);
+
+    m_pAosIpsecHelper->SetIpsecSaEstablished(OLD_IPSEC, IMS_TRUE);
+    EXPECT_EQ(m_pAosIpsecHelper->GetIpsecClientPort(), nExpectedOldClientPort);
+
+    m_pAosIpsecHelper->SetIpsecSaEstablished(NEW_IPSEC, IMS_TRUE);
+    EXPECT_EQ(m_pAosIpsecHelper->GetIpsecClientPort(), nExpectedOldClientPort);
+
+    m_pAosIpsecHelper->SetIpsecSaEstablished(CURR_IPSEC, IMS_TRUE);
+    EXPECT_EQ(m_pAosIpsecHelper->GetIpsecClientPort(), nExpectedCurrClientPort);
+}
+
+TEST_F(AosIpsecHelperTest, GetIpsecServerPortReturnsEstablishedSaPcscfPort)
+{
+    const IMS_UINT32 nExpectedCurrServerPort = 65011;
+    const IMS_UINT32 nExpectedNewServerPort = 65012;
+    const IMS_UINT32 nExpectedOldServerPort = 65013;
+
+    m_pAosCurrIpsec->SetPcscfPortsAndSpis(0, nExpectedCurrServerPort, 200, 201);
+    m_pAosNewIpsec->SetPcscfPortsAndSpis(0, nExpectedNewServerPort, 202, 203);
+    m_pAosOldIpsec->SetPcscfPortsAndSpis(0, nExpectedOldServerPort, 204, 205);
+
+    m_pAosIpsecHelper->SetIpsec(OLD_IPSEC, m_pAosOldIpsec);
+    m_pAosIpsecHelper->SetIpsec(CURR_IPSEC, m_pAosCurrIpsec);
+    m_pAosIpsecHelper->SetIpsec(NEW_IPSEC, m_pAosNewIpsec);
+    m_pAosIpsecHelper->SetIpsecSaEstablished(OLD_IPSEC, IMS_FALSE);
+    m_pAosIpsecHelper->SetIpsecSaEstablished(CURR_IPSEC, IMS_FALSE);
+    m_pAosIpsecHelper->SetIpsecSaEstablished(NEW_IPSEC, IMS_FALSE);
+    EXPECT_EQ(m_pAosIpsecHelper->GetIpsecServerPort(), 0);
+
+    m_pAosIpsecHelper->SetIpsecSaEstablished(OLD_IPSEC, IMS_TRUE);
+    EXPECT_EQ(m_pAosIpsecHelper->GetIpsecServerPort(), nExpectedOldServerPort);
+
+    m_pAosIpsecHelper->SetIpsecSaEstablished(NEW_IPSEC, IMS_TRUE);
+    EXPECT_EQ(m_pAosIpsecHelper->GetIpsecServerPort(), nExpectedOldServerPort);
+
+    m_pAosIpsecHelper->SetIpsecSaEstablished(CURR_IPSEC, IMS_TRUE);
+    EXPECT_EQ(m_pAosIpsecHelper->GetIpsecServerPort(), nExpectedCurrServerPort);
+}
+
 TEST_F(AosIpsecHelperTest, SetSecurityServerPortInRegContact)
 {
     EXPECT_CALL(m_objMockAosConfig, IsSecurityServerPortInRegContactOfInitRegUsed())
@@ -869,4 +976,135 @@ TEST_F(AosIpsecHelperTest, Destroy)
     m_pAosIpsecHelper->SetIpsec(NEW_IPSEC, pAosTestNewIpsec);
 
     m_pAosIpsecHelper->Destroy();
+}
+
+TEST_F(AosIpsecHelperTest, ShouldIncrementPortOnConsecutiveAllocationsOnSameSlot)
+{
+    // Enable some carrier's port range for Slot 0
+    m_objClientPort.Clear();
+    m_objClientPort.Add(65000);
+    m_objClientPort.Add(65005);
+    m_objServerPort.Clear();
+    m_objServerPort.Add(65005);
+    m_objServerPort.Add(65010);
+
+    // We use the default m_pAosIpsecHelper (Slot 0)
+    ON_CALL(m_objMockIAosAppContext, GetSlotId()).WillByDefault(Return(0));
+
+    EXPECT_CALL(m_objMockIRegParameter, RemoveSecurityClients()).Times(AnyNumber());
+    EXPECT_CALL(m_objMockIRegParameter, AddSecurityClient(_)).Times(AnyNumber());
+    EXPECT_CALL(m_objMockIRegContact, SetPort(_)).Times(AnyNumber());
+
+    // First allocation
+    EXPECT_TRUE(m_pAosIpsecHelper->Create(IMS_TRUE));
+    IMS_UINT32 portC0 = m_pAosIpsecHelper->GetIpsec(NEW_IPSEC)->GetUePort(AosIpsec::TYPE_CLIENT);
+    IMS_UINT32 portS0 = m_pAosIpsecHelper->GetIpsec(NEW_IPSEC)->GetUePort(AosIpsec::TYPE_SERVER);
+
+    EXPECT_EQ(portC0, 65000);
+    EXPECT_EQ(portS0, 65005);
+
+    // Destroy to allow reelection
+    m_pAosIpsecHelper->DestroyIpsec(NEW_IPSEC);
+
+    // Second allocation on same slot -> should rotate
+    EXPECT_TRUE(m_pAosIpsecHelper->Create(IMS_TRUE));
+    IMS_UINT32 portC1 = m_pAosIpsecHelper->GetIpsec(NEW_IPSEC)->GetUePort(AosIpsec::TYPE_CLIENT);
+    IMS_UINT32 portS1 = m_pAosIpsecHelper->GetIpsec(NEW_IPSEC)->GetUePort(AosIpsec::TYPE_SERVER);
+
+    EXPECT_EQ(portC1, 65001);
+    EXPECT_EQ(portS1, 65006);
+
+    m_pAosIpsecHelper->DestroyIpsec(NEW_IPSEC);
+}
+
+TEST_F(AosIpsecHelperTest, ShouldHaveIsolatedPortRotationPerSlotOnDifferentSlots)
+{
+    // Enable some carrier's port range for both slots (using different range to avoid leakage from
+    // other tests)
+    m_objClientPort.Clear();
+    m_objClientPort.Add(64000);
+    m_objClientPort.Add(64005);
+    m_objServerPort.Clear();
+    m_objServerPort.Add(64005);
+    m_objServerPort.Add(64010);
+
+    // m_objMockAosConfig is already set for Slot 0 in SetUp.
+    // We also set it for Slot 1.
+    IAosNConfiguration* pOriginConfig1 = AosProvider::GetInstance()->GetNConfiguration(1);
+    AosProvider::GetInstance()->SetNConfiguration(&m_objMockAosConfig, 1);
+
+    // Helper 1 for Slot 1 (created locally)
+    MockIAosAppContext objMockIAosAppContext1;
+    ON_CALL(objMockIAosAppContext1, GetSlotId()).WillByDefault(Return(1));
+    MockIRegContact objMockIRegContact1;
+    MockIRegParameter objMockIRegParameter1;
+    ON_CALL(objMockIRegContact1, GetIpAddress()).WillByDefault(ReturnRef(IpAddress::LOOPBACK));
+
+    TestAosIpsecHelper helper1(
+            &objMockIRegContact1, &objMockIRegParameter1, &objMockIAosAppContext1, m_strRegId);
+    helper1.InitIpsec();
+
+    EXPECT_CALL(m_objMockIRegParameter, RemoveSecurityClients()).Times(AnyNumber());
+    EXPECT_CALL(m_objMockIRegParameter, AddSecurityClient(_)).Times(AnyNumber());
+    EXPECT_CALL(objMockIRegParameter1, RemoveSecurityClients()).Times(AnyNumber());
+    EXPECT_CALL(objMockIRegParameter1, AddSecurityClient(_)).Times(AnyNumber());
+    EXPECT_CALL(m_objMockIRegContact, SetPort(_)).Times(AnyNumber());
+    EXPECT_CALL(objMockIRegContact1, SetPort(_)).Times(AnyNumber());
+
+    // Allocate for Slot 0 (using member helper)
+    EXPECT_TRUE(m_pAosIpsecHelper->Create(IMS_TRUE));
+    IMS_UINT32 portC0 = m_pAosIpsecHelper->GetIpsec(NEW_IPSEC)->GetUePort(AosIpsec::TYPE_CLIENT);
+    IMS_UINT32 portS0 = m_pAosIpsecHelper->GetIpsec(NEW_IPSEC)->GetUePort(AosIpsec::TYPE_SERVER);
+
+    EXPECT_EQ(portC0, 64000);
+    EXPECT_EQ(portS0, 64005);
+
+    // Allocate for Slot 1 (using local helper)
+    EXPECT_TRUE(helper1.Create(IMS_TRUE));
+    IMS_UINT32 portC1 = helper1.GetIpsec(NEW_IPSEC)->GetUePort(AosIpsec::TYPE_CLIENT);
+    IMS_UINT32 portS1 = helper1.GetIpsec(NEW_IPSEC)->GetUePort(AosIpsec::TYPE_SERVER);
+
+    // Both should get the same starting ports because they are independent
+    EXPECT_EQ(portC1, 64000);
+    EXPECT_EQ(portS1, 64005);
+
+    // Clean up Slot 1 config
+    AosProvider::GetInstance()->SetNConfiguration(pOriginConfig1, 1);
+    m_pAosIpsecHelper->DestroyIpsec(NEW_IPSEC);
+    helper1.DestroyIpsec(NEW_IPSEC);
+}
+
+TEST_F(AosIpsecHelperTest, ShouldWrapAroundToMinPortWhenMaxPortReached)
+{
+    // Enable small port range: 64000 ~ 64002 (only 2 ports: 64000, 64001)
+    m_objClientPort.Clear();
+    m_objClientPort.Add(64000);
+    m_objClientPort.Add(64002);
+    m_objServerPort.Clear();
+    m_objServerPort.Add(64002);
+    m_objServerPort.Add(64004);
+
+    ON_CALL(m_objMockIAosAppContext, GetSlotId()).WillByDefault(Return(0));
+
+    EXPECT_CALL(m_objMockIRegParameter, RemoveSecurityClients()).Times(AnyNumber());
+    EXPECT_CALL(m_objMockIRegParameter, AddSecurityClient(_)).Times(AnyNumber());
+    EXPECT_CALL(m_objMockIRegContact, SetPort(_)).Times(AnyNumber());
+
+    // 1st allocation -> 64000
+    EXPECT_TRUE(m_pAosIpsecHelper->Create(IMS_TRUE));
+    IMS_UINT32 port0 = m_pAosIpsecHelper->GetIpsec(NEW_IPSEC)->GetUePort(AosIpsec::TYPE_CLIENT);
+    EXPECT_EQ(port0, 64000);
+    m_pAosIpsecHelper->DestroyIpsec(NEW_IPSEC);
+
+    // 2nd allocation -> 64001
+    EXPECT_TRUE(m_pAosIpsecHelper->Create(IMS_TRUE));
+    IMS_UINT32 port1 = m_pAosIpsecHelper->GetIpsec(NEW_IPSEC)->GetUePort(AosIpsec::TYPE_CLIENT);
+    EXPECT_EQ(port1, 64001);
+    m_pAosIpsecHelper->DestroyIpsec(NEW_IPSEC);
+
+    // 3rd allocation -> should wrap around to 64000
+    EXPECT_TRUE(m_pAosIpsecHelper->Create(IMS_TRUE));
+    IMS_UINT32 port2 = m_pAosIpsecHelper->GetIpsec(NEW_IPSEC)->GetUePort(AosIpsec::TYPE_CLIENT);
+    EXPECT_EQ(port2, 64000);
+    m_pAosIpsecHelper->DestroyIpsec(NEW_IPSEC);
 }

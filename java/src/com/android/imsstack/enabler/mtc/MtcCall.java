@@ -26,6 +26,8 @@ import android.telephony.ims.RtpHeaderExtension;
 import android.telephony.imsmedia.ImsMediaSession;
 import android.text.TextUtils;
 
+import androidx.annotation.VisibleForTesting;
+
 import com.android.imsstack.enabler.IBaseContext;
 import com.android.imsstack.enabler.media.MediaConstants;
 import com.android.imsstack.enabler.mtc.conf.UsersInfo;
@@ -33,7 +35,6 @@ import com.android.imsstack.jni.JniImsListener;
 import com.android.imsstack.jni.JniObjectId;
 import com.android.imsstack.util.ImsArgs;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.util.Set;
 
@@ -441,9 +442,11 @@ public class MtcCall extends Call implements ConferenceTracker {
     private MtcCallInfo mCallInfo = null;
     private MediaInfo mMediaInfo = null;
     private CallReasonInfo mTerminationReason = null;
-    private int mOldCallTypeOnUpdateAccept = IUMtcCall.CALLTYPE_VOIP;
+    private CallReasonInfo mAutoRejectReason = null;
+    @VisibleForTesting int mOldCallTypeOnUpdateAccept = IUMtcCall.CALLTYPE_VOIP;
     /** It will be controlled when audio is in sendrecv & video direction is only changed */
     private int mVideoState = ONE_WAY_VIDEO_NONE;
+    private long mNativeCallKey = 0;
     private MtcJniProxy mMtcJniProxy;
     private boolean mUsingAlreadyOpenedEmergencyService = false;
 
@@ -815,6 +818,14 @@ public class MtcCall extends Call implements ConferenceTracker {
         return mTerminationReason;
     }
 
+    public CallReasonInfo getAutoRejectReason() {
+        return mAutoRejectReason;
+    }
+
+    public void setAutoRejectReason(CallReasonInfo reason) {
+        mAutoRejectReason = reason;
+    }
+
     public boolean is1WayVideo() {
         return (mVideoState & ONE_WAY_VIDEO_BY_LOCAL_END) != 0;
     }
@@ -834,6 +845,12 @@ public class MtcCall extends Call implements ConferenceTracker {
                 incomingCall.mediaInfo, incomingCall.suppInfo);
         updateCallExtraForEmergency(incomingCall.callInfo);
         updateAutoRejectedCall(incomingCall.isAutoRejectedCall());
+        if (incomingCall.isAutoRejectedCall()) {
+            mAutoRejectReason = new CallReasonInfo(
+                    incomingCall.rejectedReason,
+                    incomingCall.extraCode,
+                    incomingCall.extraMessage);
+        }
 
         // Boolean extra information
         setCallExtraBoolean(EXTRA_VMS, false);
@@ -970,13 +987,19 @@ public class MtcCall extends Call implements ConferenceTracker {
      * receiving pre-incoming event completed.
      */
     public void attach(long nativeCallKey) {
-        log("attach for incoming");
+        log("attach for incoming :: key=" + Long.toHexString(nativeCallKey));
+        mNativeCallKey = nativeCallKey;
 
         Parcel parcel = Parcel.obtain();
         parcel.writeInt(IUMtcCall.ATTACH);
         parcel.writeLong(nativeCallKey);
 
         sendRequest(parcel);
+    }
+
+    @Override
+    public long getNativeCallKey() {
+        return mNativeCallKey;
     }
 
     public void alertUser() {
@@ -1473,10 +1496,6 @@ public class MtcCall extends Call implements ConferenceTracker {
         int callType = getCallType();
 
         if (!MtcCallUtils.hasVideo(callType)) {
-            if (MtcCallUtils.isHoldMediaOnVoiceCall(mediaInfo)) {
-                setOnHold(true);
-            }
-
             if (MtcCallUtils.isHoldMediaOnVoiceCallByRemoteEnd(mediaInfo)) {
                 setOnHeld(true);
             }
@@ -1484,11 +1503,6 @@ public class MtcCall extends Call implements ConferenceTracker {
             boolean isVideoDirectionInactiveOnVideoCallHold
                     = CallFeature.isVideoDirectionInactiveOnVideoCallHold(
                         mContext.getSlotId());
-
-            if (MtcCallUtils.isHoldMediaOnVideoCall(mediaInfo,
-                    isVideoDirectionInactiveOnVideoCallHold)) {
-                setOnHold(true);
-            }
 
             if (MtcCallUtils.isHoldMediaOnVideoCallByRemoteEnd(mediaInfo,
                     isVideoDirectionInactiveOnVideoCallHold)) {
@@ -1508,6 +1522,22 @@ public class MtcCall extends Call implements ConferenceTracker {
             setHoldStateAsRemoteEnd(mediaInfo);
         } else if (updateState == UPDATE_STATE_SENT) {
             setHoldStateAsLocalEnd(mediaInfo);
+        }
+    }
+
+    private void setNonVideoHoldState(MediaInfo mediaInfo) {
+        if (MtcCallUtils.hasVideo(getCallType())) {
+            return;
+        }
+        if (!isOnHold()
+                && MtcCallUtils.isHoldMediaOnVoiceCall(mediaInfo)) {
+            log("Set Voice call on HOLD from mediaInfo");
+            setOnHold(true);
+        }
+        if (!isOnHeld()
+                && MtcCallUtils.isHoldMediaOnVoiceCallByRemoteEnd(mediaInfo)) {
+            log("Set Voice call on HELD from mediaInfo");
+            setOnHeld(true);
         }
     }
 
@@ -2256,25 +2286,16 @@ public class MtcCall extends Call implements ConferenceTracker {
 
             int callType = MtcCallInfo.getCallType(callInfo);
 
-            if (!checkAndSetCallType(callType)) {
+            if (checkAndSetCallType(callType)) {
+                if (getUpdateState() == UPDATE_STATE_SENT) {
+                    setNonVideoHoldState(mediaInfo);
+                }
+            } else {
                 if ((getUpdateState() == UPDATE_STATE_ACCEPTED)
                         && (mOldCallTypeOnUpdateAccept != callType)) {
                     // Call type is changed by the remote end.
-
                     // Recover HOLD and/or HELD state based on the current media info.
-                    if (!MtcCallUtils.hasVideo(callType)) {
-                        if (!isOnHold()
-                                && MtcCallUtils.isHoldMediaOnVoiceCall(mediaInfo)) {
-                            log("Voice call is on HOLD");
-                            setOnHold(true);
-                        }
-
-                        if (!isOnHeld()
-                                && MtcCallUtils.isHoldMediaOnVoiceCallByRemoteEnd(mediaInfo)) {
-                            log("Voice call is on HELD");
-                            setOnHeld(true);
-                        }
-                    }
+                    setNonVideoHoldState(mediaInfo);
                 } else {
                     setVideoHoldState(mediaInfo);
                 }

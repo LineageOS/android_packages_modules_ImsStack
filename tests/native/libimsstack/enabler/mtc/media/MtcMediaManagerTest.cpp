@@ -200,6 +200,7 @@ protected:
 
 TEST_F(MtcMediaManagerTest, CreateMediaSessionCreatesMediaSession)
 {
+    static_cast<TestMtcMediaManager*>(pMediaManager)->ReplaceMediaSession(IMS_NULL);
     MockICoreService objCoreService;
 
     ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(IMS_TRUE));
@@ -218,6 +219,8 @@ TEST_F(MtcMediaManagerTest, CreateMediaSessionCreatesMediaSession)
 TEST_F(MtcMediaManagerTest, CreateMediaSessionNotCrashesWhenInternalError)
 {
     MockICoreService objCoreService;
+
+    static_cast<TestMtcMediaManager*>(pMediaManager)->ReplaceMediaSession(IMS_NULL);
 
     ON_CALL(objService, IsWlanIpCanType).WillByDefault(Return(IMS_TRUE));
     ON_CALL(objService, GetServiceType).WillByDefault(Return(ServiceType::NORMAL));
@@ -424,6 +427,39 @@ TEST_F(MtcMediaManagerTest, MediaSessionNotifyFailuresNotifiesListenerMediaInitF
     {
         pMediaManager->MediaSession_NotifyFailures(nAnyReportType, eError);
     }
+}
+
+TEST_F(MtcMediaManagerTest, MediaSessionNotifyFailuresEnrichesReasonInfoIfConfigEnabled)
+{
+    EXPECT_CALL(*pConfigurationProxy,
+            GetBoolean(CarrierConfig::ImsVoice::KEY_ENRICH_CALLREASONINFO_WITH_RTP_ERROR_BOOL))
+            .WillRepeatedly(Return(IMS_TRUE));
+
+    IMS_UINT32 nAnyReportType = REPORT_FAILURE;
+    RtpError eError = RtpError::INVALID_PARAM;
+
+    CallReasonInfo objExpectedInfo(CODE_MEDIA_INIT_FAILED);
+    objExpectedInfo.nExtraCode = static_cast<IMS_SINT32>(eError);
+    objExpectedInfo.strExtraMessage = "rtp;invalid param";
+
+    EXPECT_CALL(*pListener, OnMediaFailed(objExpectedInfo)).Times(1);
+
+    pMediaManager->MediaSession_NotifyFailures(nAnyReportType, eError);
+}
+
+TEST_F(MtcMediaManagerTest, MediaSessionNotifyFailuresDoesNotEnrichReasonInfoIfConfigDisabled)
+{
+    EXPECT_CALL(*pConfigurationProxy,
+            GetBoolean(CarrierConfig::ImsVoice::KEY_ENRICH_CALLREASONINFO_WITH_RTP_ERROR_BOOL))
+            .WillRepeatedly(Return(IMS_FALSE));
+
+    IMS_UINT32 nAnyReportType = REPORT_FAILURE;
+    RtpError eError = RtpError::INVALID_PARAM;
+
+    CallReasonInfo objExpectedInfo(CODE_MEDIA_INIT_FAILED);
+
+    EXPECT_CALL(*pListener, OnMediaFailed(objExpectedInfo)).Times(1);
+    pMediaManager->MediaSession_NotifyFailures(nAnyReportType, eError);
 }
 
 TEST_F(MtcMediaManagerTest, MediaSessionNotifyDoesNothingForNotUsedReportType)
@@ -1673,4 +1709,23 @@ TEST_F(MtcMediaManagerTest, SetMediaInfoDoesNotUpdateAudioCodecAttributesWhenNeg
 
     const MediaInfo& objResultMediaInfo = pMediaManager->GetMediaInfo(objISession);
     EXPECT_EQ(objResultMediaInfo.objAudioCodecAttributes, AudioCodecAttributes());
+}
+
+TEST_F(MtcMediaManagerTest, IsQosAcquisitionPossibleReturnsFalseWhenMediaSessionIsNull)
+{
+    MtcMediaManager* pTestMediaManager = new MtcMediaManager(objContext, objMediaManager);
+    EXPECT_FALSE(pTestMediaManager->IsQosAcquisitionPossible(&objISession, MEDIATYPE_AUDIO));
+    delete pTestMediaManager;
+}
+
+TEST_F(MtcMediaManagerTest, IsQosAcquisitionPossibleReturnsValueFromMediaSession)
+{
+    ON_CALL(*pMediaProfileManager, GetNegoId(&objISession)).WillByDefault(Return(NEGO_ID));
+
+    EXPECT_CALL(objMediaSession, IsQosAcquisitionPossible(NEGO_ID, MEDIA_TYPE_AUDIO))
+            .WillOnce(Return(IMS_TRUE))
+            .WillOnce(Return(IMS_FALSE));
+
+    EXPECT_TRUE(pMediaManager->IsQosAcquisitionPossible(&objISession, MEDIATYPE_AUDIO));
+    EXPECT_FALSE(pMediaManager->IsQosAcquisitionPossible(&objISession, MEDIATYPE_AUDIO));
 }

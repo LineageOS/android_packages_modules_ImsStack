@@ -176,23 +176,24 @@ PUBLIC VIRTUAL IMS_BOOL MtcPreconditionManager::IsDedicatedBearerAllocated(
 PUBLIC VIRTUAL IMS_BOOL MtcPreconditionManager::IsCheckingResourcesRequiredToAlertUser(
         IN ISession* piSession) const
 {
+    if (IsPreconditionSupported(piSession))
+    {
+        return IMS_TRUE;
+    }
+
     if (IsDefaultBearerAllowed(MEDIATYPE_AUDIO))
     {
         return IMS_FALSE;
     }
 
-    const IMS_BOOL bPreconditionSupportedInLocal = IsPreconditionSupportedInLocal();
-    if ((bPreconditionSupportedInLocal && !IsPreconditionSupported(piSession)) &&
-            !m_objContext.GetConfigurationProxy().GetBoolean(
-                    ConfigVoice::KEY_WAIT_QOS_FOR_INCOMING_INVITE_WITHOUT_PRECONDITION_BOOL))
+    if (IsPreconditionSupportedInLocal())
     {
-        return IMS_FALSE;
+        return m_objContext.GetConfigurationProxy().GetBoolean(
+                ConfigVoice::KEY_WAIT_QOS_FOR_INCOMING_INVITE_WITHOUT_PRECONDITION_BOOL);
     }
 
-    return bPreconditionSupportedInLocal
-            ? IMS_TRUE
-            : m_objContext.GetConfigurationProxy().GetBoolean(
-                      ConfigVoice::KEY_WAIT_QOS_WHEN_LOCAL_PRECONDITION_NOT_SUPPORTED_BOOL);
+    return m_objContext.GetConfigurationProxy().GetBoolean(
+            ConfigVoice::KEY_WAIT_QOS_WHEN_LOCAL_PRECONDITION_NOT_SUPPORTED_BOOL);
 }
 
 PUBLIC VIRTUAL IMS_BOOL MtcPreconditionManager::IsAvailableToAlertUser(IN ISession* piSession) const
@@ -202,11 +203,21 @@ PUBLIC VIRTUAL IMS_BOOL MtcPreconditionManager::IsAvailableToAlertUser(IN ISessi
         return IMS_FALSE;
     }
 
+    QosTimer* pQosTimer = GetQosTimer(piSession);
     IMS_BOOL bLocalReserved = IsLocalResourceReserved(piSession, !IsConfirmedDialog(piSession)) ||
-            GetQosTimer(piSession)->IsQosTimerActivated(
-                    QosTimerType::WAIT_AVAILABLE_AFTER_W2L_HANDOVER);
+            (pQosTimer != IMS_NULL &&
+                    pQosTimer->IsQosTimerActivated(
+                            QosTimerType::WAIT_AVAILABLE_AFTER_W2L_HANDOVER));
     if (!IsPreconditionSupported(piSession))
     {
+        if (!bLocalReserved && IsFurtherQosBlocked(piSession))
+        {
+            IMS_TRACE_D(
+                    "IsAvailableToAlertUser forced returning true by blocked further QoS", 0, 0, 0);
+            StopAllQosTimer(piSession);
+            return IMS_TRUE;
+        }
+
         return bLocalReserved;
     }
     IMS_BOOL bAvailable = bLocalReserved && IsRemoteResourceReserved(piSession);
@@ -340,10 +351,17 @@ PUBLIC VIRTUAL void MtcPreconditionManager::OnSdpSent(
 }
 
 PUBLIC VIRTUAL void MtcPreconditionManager::OnMessageReceived(
-        IN ISession* piSession, IN IMessage* piMessage)
+        IN ISession* piSession, const IN IMessage* piMessage)
 {
     if (!IsPreconditionSupportedInLocal())
     {
+        return;
+    }
+
+    if (piMessage->GetMethod().Equals(SipMethod::PRACK) &&
+            piMessage->GetMessage()->GetType() == ISipMessage::TYPE_REQUEST)
+    {
+        HandlePrackReceived(piSession);
         return;
     }
 
@@ -379,6 +397,15 @@ PUBLIC VIRTUAL void MtcPreconditionManager::OnMessageReceived(
             _TRACE_B_(bHasSupportedHeader), _TRACE_B_(bHasRequireHeader), _TRACE_B_(bSdpIncluded));
 
     UpdateSupportingPrecondition(piSession, bRemoteSupported);
+}
+
+PRIVATE void MtcPreconditionManager::HandlePrackReceived(IN ISession* piSession)
+{
+    IMS_TRACE_D("HandlePrackReceived", 0, 0, 0);
+    if (IsNeedToStartWaitAudioDedicatedBearerTimer(piSession, IMS_FALSE))
+    {
+        StartQosTimer(piSession, QosTimerType::WAIT_AUDIO_DEDICATED_BEARER);
+    }
 }
 
 PUBLIC VIRTUAL void MtcPreconditionManager::OnCallEstablished(IN ISession* piSession)
@@ -453,7 +480,8 @@ PUBLIC VIRTUAL void MtcPreconditionManager::OnRatChanged(IN IMS_SINT32 eRatType)
                     {
                         StartQosTimer(piSession, QosTimerType::WAIT_AVAILABLE_AFTER_W2L_HANDOVER);
                     }
-                    else if (!IsConfirmedDialog(piSession))
+                    else if (!IsConfirmedDialog(piSession) &&
+                            IsNeedToStartWaitAudioDedicatedBearerTimer(piSession, IMS_FALSE))
                     {
                         IMS_TRACE_I("Start QoS wait timer - W2L in Early state", 0, 0, 0);
                         StartQosTimer(piSession, QosTimerType::WAIT_AUDIO_DEDICATED_BEARER);
@@ -496,7 +524,10 @@ PUBLIC VIRTUAL void MtcPreconditionManager::OnRatChanged(IN IMS_SINT32 eRatType)
                         QosTimerType::WAIT_AUDIO_DEDICATED_BEARER))
             {
                 StopQosTimer(piSession, QosTimerType::WAIT_AUDIO_DEDICATED_BEARER);
-                StartQosTimer(piSession, QosTimerType::WAIT_AUDIO_DEDICATED_BEARER);
+                if (IsAudioDedicatedBearerWaitTimerRequiredByRatCondition())
+                {
+                    StartQosTimer(piSession, QosTimerType::WAIT_AUDIO_DEDICATED_BEARER);
+                }
             }
         }
     }
@@ -564,7 +595,9 @@ PUBLIC VIRTUAL void MtcPreconditionManager::OnQosStatusChanged(IN ISession* piSe
     pStatusTable->UpdateLocalCurrentStatus(MtcMediaUtil::GetSdpMediaType(eMediaType),
             IsLocalResourceReservedByMediaType(piSession, eMediaType));
 
-    if (bNeedToNotify && (eCurrStatus == QosStatus::IDLE && eStatus == QosStatus::AVAILABLE) &&
+    if (bNeedToNotify &&
+            ((eCurrStatus == QosStatus::IDLE || eCurrStatus == QosStatus::LOST) &&
+                    eStatus == QosStatus::AVAILABLE) &&
             !GetQosTimer(piSession)->IsQosTimerActivated(QosTimerType::WAIT_VIDEO_TEXT_AVAILABLE))
     {
         NotifyQosStatusToListener(piSession, IMS_TRUE, eMediaType);
@@ -1344,6 +1377,27 @@ IMS_BOOL MtcPreconditionManager::IsNeedToStartWaitAudioDedicatedBearerTimer(
         return IMS_FALSE;
     }
 
+    if (m_objContext.GetCallInfo().ePeerType == PeerType::MT)
+    {
+        if (m_objContext.GetConfigurationProxy().GetBoolean(
+                    ConfigVoice::KEY_DELAY_DEDICATED_BEARER_WAIT_TIMER_UNTIL_PRACK_BOOL))
+        {
+            IMtcSession* pSession = m_objContext.GetSession();
+            if (pSession != IMS_NULL &&
+                    pSession->GetExtensionSet().IsAvailableOnBoth(MtcExtensionSet::OPTION_TAG_RPR))
+            {
+                if (piSession->GetPreviousRequest(IMessage::SESSION_PRACK) == IMS_NULL)
+                {
+                    IMS_TRACE_D(
+                            "IsNeedToStartWaitAudioDedicatedBearerTimer: PRACK not received yet "
+                            "for MT call with 100rel",
+                            0, 0, 0);
+                    return IMS_FALSE;
+                }
+            }
+        }
+    }
+
     return IMS_TRUE;
 }
 
@@ -1574,6 +1628,17 @@ IMS_BOOL MtcPreconditionManager::IsAudioDedicatedBearerWaitTimerRequiredByRatCon
         return IMS_FALSE;
     }
 
+    if (m_objContext.GetConfigurationProxy().Contains(
+                ConfigVoice::
+                        KEY_RAT_CONDITION_FOR_NOT_WAITING_DEDICATED_BEARER_BEFORE_ESTABLISHED_INT_ARRAY,
+                ConfigVoice::NO_WAIT_DEDICATED_BEARER_IN_EPS_COMBINED_ATTACH_WITH_SMS_ONLY) &&
+            m_objContext.GetService().IsEpsCombinedAttachWithSmsOnly())
+    {
+        IMS_TRACE_D("IsAudioDedicatedBearerWaitTimerRequiredByRatCondition - Combined SMS Only", 0,
+                0, 0);
+        return IMS_FALSE;
+    }
+
     return IMS_TRUE;
 }
 
@@ -1582,4 +1647,27 @@ IMS_BOOL MtcPreconditionManager::IsVideoOrTextIncluded(IN CallType eCallType) co
 {
     return (eCallType == CallType::VT || eCallType == CallType::RTT ||
             eCallType == CallType::VIDEO_RTT);
+}
+
+PRIVATE
+IMS_BOOL MtcPreconditionManager::IsFurtherQosBlocked(IN ISession* piSession) const
+{
+    std::vector<IMS_UINT32> objMediaTypeList =
+            MtcMediaUtil::GetMediaTypeListFromCallType(m_objContext.GetSession()->GetCallType());
+
+    IMS_BOOL bAllUnreservedMediaCannotAcquireQos = IMS_FALSE;
+    for (IMS_UINT32 eMediaType : objMediaTypeList)
+    {
+        if (!IsLocalResourceReservedByMediaType(piSession, eMediaType))
+        {
+            if (m_objContext.GetMediaManager().IsQosAcquisitionPossible(piSession, eMediaType))
+            {
+                return IMS_FALSE;
+            }
+
+            bAllUnreservedMediaCannotAcquireQos = IMS_TRUE;
+        }
+    }
+
+    return bAllUnreservedMediaCannotAcquireQos;
 }

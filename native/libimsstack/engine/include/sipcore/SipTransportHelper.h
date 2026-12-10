@@ -49,16 +49,16 @@ public:
     // EngineActivity class
     IMS_BOOL DispatchMessage(IN ImsMessage& objMsg) override;
 
-    SipSocket* Create(IN const SipSocketAddress& objSockAddr);
-    SipSocket* CreateStreamSocket(
-            IN const SipSocketAddress& objSockAddr, IN const SipSocketAddress& objFarEnd);
-    void Destroy(IN SipSocket*& pSocket, IN const ISipSocketListener* piListener);
+    virtual SipSocket* Create(IN const SipSocketAddress& objSockAddr);
+    virtual SipSocket* CreateStreamSocket(IN const SipSocketAddress& objSockAddr,
+            IN const SipSocketAddress& objFarEnd, IN IMS_BOOL bForceCreate = IMS_FALSE);
+    virtual void Destroy(IN SipSocket*& pSocket, IN const ISipSocketListener* piListener);
     void DestroyStreamSocket(
             IN const SipSocketAddress& objSockAddr, IN const SipSocketAddress& objFarEnd);
     IMS_BOOL IsSocketPresent(IN SipSocket* pSocket) const;
     SipSocket* Open(IN const SipSocketAddress& objSockAddr);
-    SipSocket* OpenStreamSocket(
-            IN const SipSocketAddress& objSockAddr, IN const SipSocketAddress& objFarEnd);
+    SipSocket* OpenStreamSocket(IN const SipSocketAddress& objSockAddr,
+            IN const SipSocketAddress& objFarEnd, IN IMS_BOOL bShouldCheckReusability = IMS_FALSE);
     inline void SetMessageListener(IN ISipTransportMessageListener* piListener)
     {
         m_piMessageListener = piListener;
@@ -72,8 +72,9 @@ public:
     // LOCAL_DNS_QUERY
     IMS_BOOL GetHostByName(IN const IpAddress& objLocalIp, IN const AString& strHostname,
             OUT IpAddress& objHostIp);
+    void RemoveIpSecFromClosingStreamSockets();
 
-private:
+protected:
     // ISipTransportHelper
     void ApplyIpSecForServerSockets() override;
     void DestroyAllSockets(
@@ -88,6 +89,7 @@ private:
     // LOCAL_DNS_QUERY
     void SetLocalDnsQueryListener(IN ISipLocalDnsQueryListener* piListener) override;
 
+private:
     // ISipDatagramSocketListener
     void DatagramSocket_DataReceived(IN SipSocket* pSocket, IN const ByteArray& objBuffer,
             IN const IpAddress& objIp, IN IMS_SINT32 nPort) override;

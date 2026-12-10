@@ -101,6 +101,8 @@ public:
     SdpNegotiationResult NegotiateSdp(IN IMS_UINTP nNegoId, IN ISession* pSession) override;
     IMS_BOOL IsQosAvailable(
             IN IMS_UINTP nNegoId, IN MEDIA_CONTENT_TYPE eMediaType = MEDIA_TYPE_AUDIO) override;
+    IMS_BOOL IsQosAcquisitionPossible(
+            IN IMS_UINTP nNegoId, IN MEDIA_CONTENT_TYPE eMediaType = MEDIA_TYPE_AUDIO) override;
     void FinalizeSdp(IN IMS_UINTP nNegoId, IN ISession* pSession) override;
     IMS_BOOL Run(IN IMS_UINTP nNegoID) override;
     IMS_BOOL Terminate() override;
@@ -164,7 +166,6 @@ private:
     void UpdateMediaSessions(IN IMS_UINTP nNegoId, IN std::shared_ptr<MediaNego> pMediaNego,
             MEDIA_CONTENT_TYPE eType);
     void CloseMediaSessions(MEDIA_CONTENT_TYPE eType, IN IMS_UINTP nNegoId);
-    void StopRtpReceptionStats(IN IMS_UINTP nNegoId);
     void ProcessNegotiationResult(IN IMS_UINTP nNegoId, IN std::shared_ptr<MediaNego> pMediaNego);
     /** Get the rtp fragment size from mtu */
     IMS_SINT32 GetRtpFragmentSize();

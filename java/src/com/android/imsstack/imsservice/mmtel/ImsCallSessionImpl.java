@@ -16,6 +16,7 @@
 
 package com.android.imsstack.imsservice.mmtel;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.location.Location;
 import android.os.Handler;
@@ -28,7 +29,6 @@ import android.telephony.CallQuality;
 import android.telephony.PreciseCallState;
 import android.telephony.TelephonyManager;
 import android.telephony.emergency.EmergencyNumber;
-import android.telephony.emergency.EmergencyNumber.EmergencyCallRouting;
 import android.telephony.ims.ImsCallProfile;
 import android.telephony.ims.ImsCallSessionListener;
 import android.telephony.ims.ImsConferenceState;
@@ -38,6 +38,8 @@ import android.telephony.ims.ImsVideoCallProvider;
 import android.telephony.ims.RtpHeaderExtension;
 import android.telephony.ims.stub.ImsCallSessionImplBase;
 import android.text.TextUtils;
+
+import androidx.annotation.VisibleForTesting;
 
 import com.android.imsstack.core.agents.Usat;
 import com.android.imsstack.core.agents.UsatInterface;
@@ -69,9 +71,9 @@ import com.android.imsstack.imsservice.mmtel.call.IVideoCallSession;
 import com.android.imsstack.imsservice.mmtel.internal.ConferenceProxy;
 import com.android.imsstack.imsservice.mmtel.videocall.ImsVideoCallProviderFactory;
 import com.android.imsstack.imsservice.mmtel.videocall.base.ImsVideoCallProviderBase;
+import com.android.imsstack.metrics.ImsMetricsLogger;
 import com.android.imsstack.util.ImsLog;
 import com.android.imsstack.util.ImsUtils;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -119,7 +121,7 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
     private ImsCallProfile mCallProfile = null;
     private ImsCallProfile mProposedCallProfile = new ImsCallProfile();
     protected ImsReasonInfo mImmediateCallEndReason = null;
-    private ImsReasonInfo mOperationFailReason = null;
+    private ImsReasonInfo mEctFailReason = null;
     private int mTerminationReason = ImsReasonInfo.CODE_UNSPECIFIED;
     private ConferenceProxy mConferenceProxy = null;
     private MoPendingCall mMoPendingCall = null;
@@ -136,6 +138,10 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
     protected ImsCallSessionImpl mTransferRequestedSession = null;
     protected ImsCallSessionImpl mTransferTargetSession = null;
     private Map<Integer, Boolean> mCallFeatureCache = new HashMap<Integer, Boolean>();
+    private int mEmergencyCallRouting = EmergencyNumber.EMERGENCY_CALL_ROUTING_UNKNOWN;
+
+    // A fixed index permanently maintained for Telephony status reporting.
+    private int mTelephonySessionId = -1;
     private ImsReasonInfo mCacheCallEndReason = null;
 
     public ImsCallSessionImpl(ICallContext callContext,
@@ -249,8 +255,8 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
                 mCall.terminate(CallReasonInfo.CODE_UNSPECIFIED);
             }
 
-            // CALL_CONNECTION_ID
-            if (isMultiparty()) {
+            // Clean up CALL_CONNECTION_ID (Host clears all, Participant clears own if not merged)
+            if (isMultiparty() && mConferenceListenerProxy.mIsConferenceHost) {
                 removeCallConnectionId();
             } else if (!mCallDetails.is(CallDetails.MERGED)) {
                 ImsCallConnectionIds.remove(mCallContext.getSlotId(), getCallConnectionId());
@@ -276,7 +282,8 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
             mCT.updateCallState(this, CallTracker.CALL_EVENT_DESTROY, null);
         }
 
-        log("close callId=" + getCallId() + " host=" + isMultiparty() +
+        log("close callId=" + getCallId() + " multiparty=" + isMultiparty() +
+                " host=" + mConferenceListenerProxy.mIsConferenceHost +
                 " participant=" + mCallDetails.is(CallDetails.MERGED));
 
         mCallback.setListener(null);
@@ -383,12 +390,10 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
         mCallDetails.set(CallDetails.TELEPHONY_LISTENING);
 
         if (mCall.isEmergencyCall()) {
-
-            @EmergencyCallRouting
-            int emergencyRouting = ImsCallUtils.maybeUpdateEmergencyRouting(
+            mEmergencyCallRouting = ImsCallUtils.maybeUpdateEmergencyRouting(
                     mCallContext, ImsCallUtils.getEmergencyRoutingFromCallProfile(profile), callee,
                     mtcApp.getMtcEmergencyServiceManager().getNetworkCountryIso());
-            mtcApp.openEmergencyService(mCall, emergencyRouting);
+            mtcApp.openEmergencyService(mCall, mEmergencyCallRouting);
         }
 
         // Handles an emergency call as a normal call
@@ -444,7 +449,8 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
                 profile.getCallType(), profile.getMediaProfile().isRttCall()),
                 MtcCallUtils.createUsersInfo(participants),
                 ImsCallMediaUtils.createMediaInfoFromMediaProfile(profile.getMediaProfile()),
-                ImsCallUtils.createSuppInfoFromCallProfile(mCallContext, profile, null, ""));
+                ImsCallUtils.createSuppInfoFromCallProfile(mCallContext, profile, null, "",
+                        EmergencyNumber.EMERGENCY_CALL_ROUTING_UNKNOWN));
 
         setState(ImsCallSessionImplBase.State.NEGOTIATING);
 
@@ -1112,8 +1118,8 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
      * @param bitsPerSecond This value is the bitrate received from the NW through the Recommended
      *        bitrate MAC Control Element message and ImsStack converts this value from MAC bitrate
      *        to audio/video codec bitrate (defined in TS26.114).
-     * @hide
      */
+    @Hide
     @Override
     public void callSessionNotifyAnbr(int mediaType, int direction, int bitsPerSecond) {
         if (mCall == null) {
@@ -1125,12 +1131,10 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
     }
 
     // @Override
-    // @QUALCOMM_API
     public void deflect(String deflectNumber) {
     }
 
     // @Override
-    // @QUALCOMM_API
     public int getCallSubstate() {
         return 0;
     }
@@ -1206,6 +1210,14 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
 
             mLocalCallProfile.setCallExtraInt(Call.EXTRA_CALL_CONNECTION_ID, ccId);
         }
+    }
+
+    public int getTelephonySessionId() {
+        return mTelephonySessionId;
+    }
+
+    public void setTelephonySessionId(int id) {
+        mTelephonySessionId = id;
     }
 
     public MtcCall getMtcCall() {
@@ -1325,19 +1337,11 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
 
         if (mCall.isTerminatedByAutoRejectedCall()) {
             log("alertUser for Auto Rejected Call");
-            int code = ImsReasonInfo.CODE_UNSPECIFIED;
-            String callDisconnectCause = mCallProfile.getCallExtra(
-                    ImsCallProfile.EXTRA_CALL_DISCONNECT_CAUSE, null);
-            if (callDisconnectCause != null) {
-                try {
-                    code = Integer.parseInt(callDisconnectCause);
-                } catch (NumberFormatException e) {
-                    loge("Call extra is invalid");
-                }
-            }
-
             setState(ImsCallSessionImplBase.State.TERMINATED);
-            notifyCallEnd(ImsCallUtils.createImsReasonInfo(code));
+            CallReasonInfo autoRejectReason = mCall.getAutoRejectReason();
+            notifyCallEnd(autoRejectReason != null
+                    ? ImsCallUtils.createImsReasonInfo(autoRejectReason)
+                    : ImsCallUtils.createImsReasonInfo(ImsReasonInfo.CODE_UNSPECIFIED));
             return;
         }
 
@@ -1589,11 +1593,6 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
         return usersInfo;
     }
 
-    private ImsCallSessionImpl createNewCallSession(MtcCall call, ImsCallProfile profile) {
-        String callId = mCT.createCallId();
-        return new ImsCallSessionImpl(mCallContext, mCT, call, callId, profile, true);
-    }
-
     private int getTerminationReason() {
         return mTerminationReason;
     }
@@ -1763,8 +1762,6 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
         if (mCallDetails.is(CallDetails.CALL_END_CALLBACK_NOTIFIED)) {
             return;
         }
-
-        setTerminationReason(reasonInfo.getCode());
 
         mCallDetails.set(CallDetails.CALL_END_CALLBACK_NOTIFIED);
 
@@ -2017,7 +2014,34 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
             logi("ImsCallSession :: " + mState + " >> " + state);
 
             mState = state;
+            updatePreciseCallState();
         }
+    }
+
+    @VisibleForTesting
+    protected void updatePreciseCallState() {
+        if (mCall == null) {
+            return;
+        }
+        logCallState(this.getPreciseState());
+    }
+
+    private void logCallState(int preciseState) {
+        int networkType = TelephonyManager.NETWORK_TYPE_UNKNOWN;
+        boolean isRtt = false;
+        boolean isVideo = false;
+
+        if (mCallProfile != null) {
+            networkType = mCallProfile.getCallExtraInt(ImsCallProfile.EXTRA_CALL_NETWORK_TYPE,
+                    TelephonyManager.NETWORK_TYPE_UNKNOWN);
+            isVideo = ImsCallUtils.isVideoCall(mCallProfile.getCallType());
+            if (mCallProfile.getMediaProfile() != null) {
+                isRtt = mCallProfile.getMediaProfile().isRttCall();
+            }
+        }
+
+        ImsMetricsLogger.logCallState(getCallId(), preciseState,
+                mCallContext.getSlotId(), isRtt, isVideo, networkType);
     }
 
     private void startInternal(String callee, ImsCallProfile profile) {
@@ -2045,7 +2069,7 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
                     callee, actualCallee, mi,
                     ImsCallUtils.createSuppInfoFromCallProfile(mCallContext, profile, callee,
                             callApp.getCallManager().getMtcApp().getMtcEmergencyServiceManager()
-                            .getNetworkCountryIso()));
+                            .getNetworkCountryIso(), mEmergencyCallRouting));
 
             notifyCallEventForVideoCallSession(IVideoCallSession.EVENT_CALL_INITIATING);
         } else if (state == ImsCallSessionImplBase.State.TERMINATED) {
@@ -3483,15 +3507,17 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
                 mCallDetails.clear(CallDetails.ON_ECT);
                 mCallDetails.clear(CallDetails.IMPLICIT_ON_HOLD);
 
-                if (mOperationFailReason != null) {
-                    if (!mTransferRequestedSession.mIsEctConfirmationRequired) {
-                        log("CallTransfer: Confirmation not required");
-                    } else {
-                        mTransferRequestedSession.mCallback.invokeCallSessionTransferFailed(
-                                mTransferRequestedSession, mOperationFailReason);
+                if (mEctFailReason != null) {
+                    if (mTransferRequestedSession != null) {
+                        if (!mTransferRequestedSession.mIsEctConfirmationRequired) {
+                            log("CallTransfer: Confirmation not required");
+                        } else {
+                            mTransferRequestedSession.mCallback.invokeCallSessionTransferFailed(
+                                    mTransferRequestedSession, mEctFailReason);
+                        }
                     }
 
-                    mOperationFailReason = null;
+                    mEctFailReason = null;
                 }
 
                 clearTransferRequestedSessionEctDetails();
@@ -3555,10 +3581,16 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
             if (mCallDetails.is(CallDetails.ON_ECT)
                     && mCallDetails.is(CallDetails.IMPLICIT_ON_HOLD)) {
                 getCallHandler().postDelayed(
-                        () -> mCall.resume(MtcCallUtils.createUnholdMedia(
-                            mCall.getCallInfo(), mCall.getMediaInfo(),
-                            isCallFeatureSupported(CF_VIDEO_HOLD_WITH_INACTIVE))),
-                            TRANSFER_RESUME_RECOVERY_DELAY_TIME);
+                        () -> {
+                            if (mCall == null || mCall.isTerminated()) {
+                                logi("mCall is null or terminated, return");
+                                return;
+                            }
+                            mCall.resume(MtcCallUtils.createUnholdMedia(
+                                    mCall.getCallInfo(), mCall.getMediaInfo(),
+                                    isCallFeatureSupported(CF_VIDEO_HOLD_WITH_INACTIVE)));
+                        },
+                        TRANSFER_RESUME_RECOVERY_DELAY_TIME);
                 return;
             }
 
@@ -3950,8 +3982,10 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
             }
             log("onCallTransferred callId=" + getCallId());
 
-            mTransferTargetSession.mCallDetails.clear(CallDetails.ON_ECT);
-            mTransferTargetSession.mCallDetails.clear(CallDetails.IMPLICIT_ON_HOLD);
+            if (mTransferTargetSession != null) {
+                mTransferTargetSession.mCallDetails.clear(CallDetails.ON_ECT);
+                mTransferTargetSession.mCallDetails.clear(CallDetails.IMPLICIT_ON_HOLD);
+            }
 
             if (!mIsEctConfirmationRequired) {
                 log("CallTransfer: Confirmation not required");
@@ -3989,7 +4023,7 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
                 MtcCall transferTargetCall = mTransferTargetSession.mCall;
                 if (transferTargetCall.isOnHold()
                         && mTransferTargetSession.mCallDetails.is(CallDetails.IMPLICIT_ON_HOLD)) {
-                    mOperationFailReason = reasonInfo;
+                    mEctFailReason = reasonInfo;
                     transferTargetCall.resume(MtcCallUtils.createUnholdMedia(
                             transferTargetCall.getCallInfo(), transferTargetCall.getMediaInfo(),
                             isCallFeatureSupported(CF_VIDEO_HOLD_WITH_INACTIVE)));
@@ -4000,6 +4034,7 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
                 log("CallTransfer: Confirmation not required");
             } else {
                 mCallback.invokeCallSessionTransferFailed(ImsCallSessionImpl.this, reasonInfo);
+                mEctFailReason = null;
             }
 
             clearTransferTargetSessionEctDetails();
@@ -4606,7 +4641,10 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
             // This indicates a call profile from the foreground call call
             ImsCallProfile profile = ImsCallUtils.createCallProfileFromCallInfo(
                     mCallContext, callInfo, mediaInfo);
-            ImsCallSessionImpl confCallSession = createNewCallSession(confCallL, profile);
+            ImsCallManager callManager = ((ImsCallApp) mCallContext.getApp()).getCallManager();
+            ImsCallSessionImpl confCallSession = callManager.createImsCallSession(
+                    mCallContext, mCT, confCallL, mCT.createCallId(), profile, true);
+
 
             confCallSession.setState(ImsCallSessionImplBase.State.ESTABLISHING);
             mCT.updateCallState(confCallSession, CallTracker.CALL_EVENT_CREATE, null);
@@ -5012,6 +5050,11 @@ public class ImsCallSessionImpl extends ImsCallSessionImplBase {
                                 transientConfSession.mCallProfile, mediaInfo);
 
                         transientConfSession.setCallConnectionId(getCallConnectionId());
+
+                        // Even if the gIMS Index (CallConnectionId) becomes 0,
+                        // the Telephony Index is seamlessly handed over to the new multiparty host.
+                        transientConfSession.setTelephonySessionId(getTelephonySessionId());
+
                         setCallConnectionId(0);
 
                         ConferenceInfoHelper.setListenerForConferenceUser(

@@ -18,7 +18,10 @@ package com.android.imsstack.imsservice.mmtel.sms;
 
 import android.net.Uri;
 import android.telephony.PhoneNumberUtils;
+import android.telephony.SmsManager;
 import android.telephony.ims.stub.ImsSmsImplBase;
+
+import androidx.annotation.VisibleForTesting;
 
 import com.android.imsstack.base.AppContext;
 import com.android.imsstack.base.SystemServiceProxy.SmsManagerProxy;
@@ -26,7 +29,6 @@ import com.android.imsstack.enabler.mts.MtsController;
 import com.android.imsstack.imsservice.mmtel.ImsCallContext;
 import com.android.imsstack.util.ImsLog;
 import com.android.imsstack.util.ImsUtils;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -351,12 +353,14 @@ public class SmsRelayLayer {
     class MtsControllerListenerProxy extends MtsController.Listener {
         @Override
         public void notifyStatusForOutgoingMessage(
-                int statusResult, int format, int messageReference) {
+                int statusResult, int errorCause, int format, int messageReference) {
             try {
                 log("notifyStatusForOutgoingMessage :: statusResult = " + statusResult
+                        + " errorCause = " + errorCause
                         + " format = " + format + " messageReference = " + messageReference);
                 int token = -1;
                 int result = SmsUtils.RESULT_SUCCESS;
+                int reason = SmsManager.RESULT_NETWORK_ERROR;
                 Listener listener = mListener;
                 int status = ImsSmsImplBase.SEND_STATUS_ERROR;
                 if (statusResult == MtsController.MO_SUCCESS) {
@@ -384,10 +388,13 @@ public class SmsRelayLayer {
                     } else if (statusResult == MtsController.MO_ERROR_FALLBACK) {
                         status = ImsSmsImplBase.SEND_STATUS_ERROR_FALLBACK;
                     }
+                    if (errorCause == MtsController.MO_ERROR_CAUSE_NO_SERVICE) {
+                        reason = SmsManager.RESULT_ERROR_NO_SERVICE;
+                    }
                     mTokenStateTrackerMap.remove(token);
-                    result = mSmsRLStateMachine.onSipResponseForRPMessage(false, status);
+                    result = mSmsRLStateMachine.handleMoMessageReport(false, status, reason);
                     if (result != SmsUtils.RESULT_SUCCESS) {
-                        loge("onSipResponseForRPMessage Failed");
+                        loge("handleMoMessageReport Failed");
                     }
                 }
             } catch (RuntimeException e) {

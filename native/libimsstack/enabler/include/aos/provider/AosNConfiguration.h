@@ -77,6 +77,7 @@ public:
     IMS_BOOL IsBlockPcscfOnRegFailure() const override;
     IMS_BOOL IsBlockRegOnCsCall() const override;
     IMS_BOOL IsCallEndAndPdnReactivationByRegTerminated() const override;
+    IMS_BOOL IsDeregRequiredWhenTtyEnabled() const override;
     IMS_BOOL IsUnsecureTcpSocketOnAccomplishingRegDestroyed() const override;
     IMS_BOOL IsSmsOverImsSupported() const override;
     IMS_BOOL IsImsOverNrEnabled() const override;
@@ -89,6 +90,7 @@ public:
     IMS_BOOL IsEmergencyReregSupportedOnIpcanChange() const override;
     IMS_BOOL IsGibaSupportedForERegInRoaming() const override;
     IMS_BOOL IsRegWithIpcanChangedDuringImsCallHeld() const override;
+    IMS_BOOL IsIgnoreRetryTimerOnIpcanChange() const override;
     IMS_BOOL IsDeregOn3gNetwork() const override;
     IMS_BOOL IsImsiBasedUriPrioritized() const override;
     IMS_BOOL IsIpsecInitializedWithNewPcscf() const override;
@@ -115,8 +117,12 @@ public:
     IMS_BOOL IsRegRetryWithIpVerFallback() const override;
     IMS_BOOL IsRegRequiredAfterImsCallEndOnRegHeld() const override;
     IMS_BOOL IsRegRequiredAfterImsECallEndOnRegHeld() const override;
+    IMS_BOOL IsPcscfAddressOnRegistrationSupported() const override;
+    IMS_BOOL IsSupportSipSecurityAgreementRequired() const override;
+    IMS_BOOL IsRegSupportSmsBasedOnNetwork() const override;
     IMS_BOOL IsVerstatForRegistrationSupported() const override;
     IMS_BOOL IsVerstatSupportedBasedOnNetworkForReg() const override;
+    IMS_BOOL IsUpdateHomeDomainNameFromPAssociatedUri() const override;
     IMS_BOOL IsPlmnBlockWithTimeoutOnVoiceCallUnavailable() const override;
     IMS_BOOL IsWfcErrorMessageSupported(IN IMS_SINT32 nError) const override;
     IMS_BOOL IsVideoSupportedForEmergencyReg() const override;
@@ -127,6 +133,8 @@ public:
     IMS_BOOL IsReleaseEPdnUponECallEndInFakeMode() const override;
     IMS_BOOL ShouldDisableN1ModeOnImsPduEstablishFailure() const override;
     IMS_BOOL ShouldKeepExistingPcscfOnPcscfChangeDuringTheCall() const override;
+    IMS_BOOL ShouldKeepPdnUpOnNetworkInitiatedDeregistration() const override;
+    IMS_BOOL ShouldRemoveNetworkRequestOnVolteOff() const override;
 
     IMS_SINT32 GetSipTimerT1() override;
     IMS_UINT32 GetRegistrationRetryBaseTime() override;
@@ -137,6 +145,7 @@ public:
     IMS_SINT32 GetGeolocationPidfFormingPolicy() const override;
     IMS_SINT32 GetImsEstablishmentTimeForLte() const override;
     IMS_SINT32 GetImsEstablishmentTimeForNr() const override;
+    IMS_SINT32 GetImsEstablishmentTimeForWlan() const override;
     IMS_SINT32 GetPreferredImsDscp() const override;
     IMS_SINT32 GetRegistrationPreferredAccessTypeFeatureTag() const override;
     IMS_SINT32 GetUssdMethod() const override;
@@ -145,6 +154,7 @@ public:
     IMS_SINT32 GetEmergencyPreferredIpType() const override;
     IMS_SINT32 GetEmcRegRetryMaxCnt() const override;
     IMS_SINT32 GetEmcRegRetryTimerMillis() const override;
+    IMS_SINT32 GetERegRetryWithIpVerFallbackPolicy() const override;
     IMS_SINT32 GetPcscfPort() const override;
     IMS_SINT32 GetSipPreferredTransport() const override;
     IMS_SINT32 GetIpv4MtuSize() const override;
@@ -158,6 +168,7 @@ public:
     IMS_SINT32 GetPdnReconnectDelayOnWfcSetupFailAllPcscfsWithCsRoam() const override;
     IMS_SINT32 GetRegActualWaitTimePolicy() const override;
     IMS_SINT32 GetRegDefaultWaitTime() const override;
+    IMS_SINT32 GetRegGeolocationRoutingHeaderMode() const override;
     IMS_SINT32 GetRegOutOfServicePolicy() const override;
     IMS_SINT32 GetRoamingPreferredEmcReg() const override;
     IMS_SINT32 GetWaitTimeMillisForReleaseEpdnAfterEmcModeExitInFakeModeWithUicc() const override;
@@ -218,8 +229,11 @@ public:
     ImsVector<IMS_SINT32>& GetExtraReregErrCode() override;
     ImsVector<IMS_SINT32>& GetExtraRegErrWaitTime() override;
     ImsVector<IMS_SINT32>& GetKeepRegWithMmtelFeatureTagPolicy() override;
+    ImsVector<IMS_SINT32>& GetKeepRegWithSmsFeatureTagPolicy() override;
+    ImsVector<IMS_SINT32>& GetLingerSupportedRats() override;
     ImsVector<IMS_SINT32>& GetReregRetryErrCodeForInitRegWithSamePcscf() override;
     ImsVector<IMS_SINT32>& GetRegPermanentErrCode() override;
+    ImsVector<IMS_SINT32>& GetRegInitialOnPcscfUpdateRat() override;
     ImsVector<IMS_SINT32>& GetRegPermanentErrMaxCount() override;
     ImsVector<IMS_SINT32>& GetRegErrCodeWithoutIpsec() override;
     ImsVector<IMS_SINT32>& GetRegTempPlmnBlockRatsOnAllPcscfsFail() override;
@@ -228,10 +242,12 @@ public:
     ImsVector<IMS_SINT32>& GetRegErrCodeForPcscfDiscovery() override;
     ImsVector<IMS_SINT32>& GetReregErrCodeForCallEnd() override;
     ImsVector<IMS_SINT32>& GetReregErrCodeForInitRegWithAvailablePcscf() override;
+    ImsVector<IMS_SINT32>& GetReregOnPlmnChangeRat() override;
     ImsVector<IMS_SINT32>& GetReregErrCodeForImsPdnReactivation() override;
     ImsVector<IMS_SINT32>& GetUnavailableFeaturesInLimitedReg() override;
     ImsVector<IMS_SINT32>& GetERegErrCodeNotSupportedCommonPolicy() override;
     ImsVector<IMS_SINT32>& GetNetworkAttachRejectCausesForCrossStackRedial() override;
+    ImsVector<AString>& GetCountriesSimlessEmergencyRttSupported() override;
     ImsVector<AString>& GetPlmnsReleaseEPdnUponECallEndInFakeMode() override;
 
     // For Ims General config

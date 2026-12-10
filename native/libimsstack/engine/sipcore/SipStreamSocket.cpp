@@ -258,8 +258,64 @@ PUBLIC VIRTUAL void SipStreamSocket::NotifyForceClosed()
     StopTxTimer();
     StopKeepAliveTimer();
 
-    SetForcinglyClosed(IMS_TRUE);
+    SetForciblyClosed(IMS_TRUE);
     SipSocket::Socket_OnClosed(m_piSocket);
+}
+
+PUBLIC VIRTUAL void SipStreamSocket::LogDebugInfo() const
+{
+    if (m_piSocket == IMS_NULL || m_piSocket->IsClosedOrBeingClosed())
+    {
+        return;
+    }
+
+    // Local IP/port.
+    IMS_UINT32 nPort;
+    IpAddress objIp;
+    m_piSocket->GetSockName(objIp, nPort);
+    // TCP info.
+    ISocket::TcpInfo objTcpInfo = m_piSocket->GetTcpInfo();
+
+    AString strLog;
+    // clang-format off
+    strLog.Sprintf("src=[%s|%d], dst=[%s|%d], "
+            "tcp-info=[retrans=%lld, retransmits=%d, rto=%dms, backoff=%d]",
+            _LOG_PII_A_(objIp.ToString()), nPort,
+            _LOG_PII_A_(m_objSockAddr.GetIpAddress().ToString()), m_objSockAddr.GetPort(),
+            objTcpInfo.nRetrans, objTcpInfo.nRetransmits, objTcpInfo.nRtoMillis,
+            objTcpInfo.nBackoff);
+    // clang-format on
+
+    IMS_TRACE_I("StreamSocket(%d): %s", m_piSocket->GetSocketId(), strLog.GetStr(), 0);
+}
+
+PUBLIC VIRTUAL IMS_BOOL SipStreamSocket::IsReusable() const
+{
+    if (IsClosedOrBeingClosed())
+    {
+        return IMS_FALSE;
+    }
+
+    if (GetType() != TYPE_TCP_CLIENT)
+    {
+        // Server sockets, or sockets that were not initiated by this UA, are always reusable.
+        return IMS_TRUE;
+    }
+
+    ISocket::TcpInfo objTcpInfo = m_piSocket->GetTcpInfo();
+
+    // If one of the following cases is met,
+    // it's considered as "severe network blockage or dead peer".
+    //    - when the same TCP packet is retransmitted MAX_RETRANSMITS or more times
+    //    - when the retransmission backoff count reached MAX_BACKOFF or more
+    //    - when the RTO (Retransmission Timeout) is MAX_RTO_MILLIS milliseconds or longer
+    if (objTcpInfo.nRetransmits >= MAX_RETRANSMITS || objTcpInfo.nBackoff >= MAX_BACKOFF ||
+            objTcpInfo.nRtoMillis >= MAX_RTO_MILLIS)
+    {
+        return IMS_FALSE;
+    }
+
+    return IMS_TRUE;
 }
 
 PUBLIC
@@ -434,7 +490,7 @@ PROTECTED VIRTUAL void SipStreamSocket::Timer_TimerExpired(IN ITimer* piTimer)
 PROTECTED VIRTUAL void SipStreamSocket::Socket_OnDataReceived(IN ISocket* piSocket)
 {
     IMS_SINT32 nReadBytes;
-    RcPtr<SipMessageBuffer> pMessageBuffer = SipMessageBuffer::GetInstance();
+    SipMessageBuffer* pMessageBuffer = SipMessageBuffer::GetInstance();
     IMS_BYTE* pRecvBuffer = pMessageBuffer->GetBuffer(GetSlotId());
 
     IMS_MEM_Memset(pRecvBuffer, 0x00, pMessageBuffer->GetLength());
@@ -454,7 +510,6 @@ PROTECTED VIRTUAL void SipStreamSocket::Socket_OnDataReceived(IN ISocket* piSock
         }
         else
         {
-            pRecvBuffer[nReadBytes] = '\0';
             m_objMsgFraming.AppendPacket(pRecvBuffer, nReadBytes);
 
             if (nReadBytes < pMessageBuffer->GetLength())

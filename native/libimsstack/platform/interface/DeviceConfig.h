@@ -16,6 +16,8 @@
 #ifndef DEVICE_CONFIG_H_
 #define DEVICE_CONFIG_H_
 
+#include <atomic>
+
 #include "AString.h"
 
 struct __DeviceConfig
@@ -24,13 +26,14 @@ struct __DeviceConfig
     // in terms of hardware capability.
     IMS_SINT32 nSupportedSimCount;
     // Number of logical SIMs currently configured to be activated.
-    IMS_SINT32 nActiveSimCount;
+    std::atomic<IMS_SINT32> nActiveSimCount;
 
     // 0: disabled, 1: enabled
     IMS_SINT32 nImsEmergencyEnabled;
     IMS_SINT32 nVoLteEnabled;
     IMS_SINT32 nVtEnabled;
     IMS_SINT32 nWfcEnabled;
+    IMS_SINT32 nUceEnabled;
 
     __DeviceConfig() :
             nSupportedSimCount(1),
@@ -39,27 +42,58 @@ struct __DeviceConfig
             nImsEmergencyEnabled(1),
             nVoLteEnabled(0),
             nVtEnabled(0),
-            nWfcEnabled(0)
+            nWfcEnabled(0),
+            nUceEnabled(0)
     {
     }
 
     __DeviceConfig(IN IMS_SINT32 nSupportedSimCount_, IN IMS_SINT32 nActiveSimCount_,
             IN IMS_SINT32 nImsEmergencyEnabled_, IN IMS_SINT32 nVoLteEnabled_,
-            IN IMS_SINT32 nVtEnabled_, IN IMS_SINT32 nWfcEnabled_) :
-            nSupportedSimCount(nSupportedSimCount_),
-            nActiveSimCount(nActiveSimCount_),
+            IN IMS_SINT32 nVtEnabled_, IN IMS_SINT32 nWfcEnabled_, IN IMS_SINT32 nUceEnabled_) :
+            nSupportedSimCount(ValidateConfig(nSupportedSimCount_)),
+            nActiveSimCount(ValidateConfig(nActiveSimCount_)),
             nImsEmergencyEnabled(nImsEmergencyEnabled_),
             nVoLteEnabled(nVoLteEnabled_),
             nVtEnabled(nVtEnabled_),
-            nWfcEnabled(nWfcEnabled_)
+            nWfcEnabled(nWfcEnabled_),
+            nUceEnabled(nUceEnabled_)
     {
     }
+
+    __DeviceConfig(IN const __DeviceConfig& other) :
+            nSupportedSimCount(ValidateConfig(other.nSupportedSimCount)),
+            nActiveSimCount(ValidateConfig(other.nActiveSimCount)),
+            nImsEmergencyEnabled(other.nImsEmergencyEnabled),
+            nVoLteEnabled(other.nVoLteEnabled),
+            nVtEnabled(other.nVtEnabled),
+            nWfcEnabled(other.nWfcEnabled),
+            nUceEnabled(other.nUceEnabled)
+    {
+    }
+
+    __DeviceConfig& operator=(IN const __DeviceConfig& other)
+    {
+        if (this != &other)
+        {
+            this->nSupportedSimCount = ValidateConfig(other.nSupportedSimCount);
+            this->nActiveSimCount = ValidateConfig(other.nActiveSimCount);
+            this->nImsEmergencyEnabled = other.nImsEmergencyEnabled;
+            this->nVoLteEnabled = other.nVoLteEnabled;
+            this->nVtEnabled = other.nVtEnabled;
+            this->nWfcEnabled = other.nWfcEnabled;
+            this->nUceEnabled = other.nUceEnabled;
+        }
+
+        return *this;
+    }
+
+    IMS_SINT32 ValidateConfig(IN IMS_SINT32 nValue) { return (nValue <= 0) ? 1 : nValue; }
 };
 
 class DeviceConfig
 {
-public:
-    DeviceConfig() = delete;
+protected:
+    DeviceConfig() = default;
 
 public:
     inline static IMS_SINT32 GetActiveSimCount() { return s_objConfig.nActiveSimCount; }
@@ -71,10 +105,12 @@ public:
     }
     inline static IMS_BOOL IsVtEnabled() { return s_objConfig.nVtEnabled == 1; }
     inline static IMS_BOOL IsWfcEnabled() { return s_objConfig.nWfcEnabled == 1; }
+    inline static IMS_BOOL IsUceEnabled() { return s_objConfig.nUceEnabled == 1; }
 
     static AString ToString();
 
-private:
+protected:
+    inline static __DeviceConfig GetConfig() { return s_objConfig; }
     static void SetConfig(IN const __DeviceConfig& objConfig);
 
 private:

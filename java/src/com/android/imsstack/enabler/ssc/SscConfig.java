@@ -19,12 +19,13 @@ package com.android.imsstack.enabler.ssc;
 import android.annotation.IntDef;
 import android.telephony.CarrierConfigManager;
 
+import androidx.annotation.VisibleForTesting;
+
 import com.android.imsstack.core.agents.AgentFactory;
 import com.android.imsstack.core.agents.ConfigInterface;
 import com.android.imsstack.core.config.CarrierConfig;
 import com.android.imsstack.enabler.ssc.SscConstant.AccessNetworkTypes;
 import com.android.imsstack.util.ImsLog;
-import com.android.internal.annotations.VisibleForTesting;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -73,12 +74,18 @@ public final class SscConfig {
             CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_IDENTIFICATION_OIR; // 10
     public static final int SERVICE_TYPE_TIR =
             CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_IDENTIFICATION_TIR; // 11
+    public static final int SERVICE_TYPE_CBA =
+            CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_ALL; // 12
+    public static final int SERVICE_TYPE_OBS =
+            CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_OBS; // 13
     public static final int SERVICE_TYPE_BAOC =
             CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAOC; // 14
     public static final int SERVICE_TYPE_BOIC =
             CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC; // 15
     public static final int SERVICE_TYPE_BOIC_EXHC =
             CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BOIC_EXHC; // 16
+    public static final int SERVICE_TYPE_IBS =
+            CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_IBS; // 17
     public static final int SERVICE_TYPE_BAIC =
             CarrierConfigManager.ImsSs.SUPPLEMENTARY_SERVICE_CB_BAIC; // 18
     public static final int SERVICE_TYPE_BIC_ROAM =
@@ -100,9 +107,12 @@ public final class SscConfig {
             SERVICE_TYPE_TIP,
             SERVICE_TYPE_OIR,
             SERVICE_TYPE_TIR,
+            SERVICE_TYPE_CBA,
+            SERVICE_TYPE_OBS,
             SERVICE_TYPE_BAOC,
             SERVICE_TYPE_BOIC,
             SERVICE_TYPE_BOIC_EXHC,
+            SERVICE_TYPE_IBS,
             SERVICE_TYPE_BAIC,
             SERVICE_TYPE_BIC_ROAM,
             SERVICE_TYPE_ACR
@@ -113,12 +123,12 @@ public final class SscConfig {
     public static final int URI_TYPE_TEL = 0;
     public static final int URI_TYPE_SIP = 1;
 
-    public static final int CFNR_TIMER_UPDATE_METHOD_NOT_SUPPORT = 0;
+    public static final int CFNR_TIMER_UPDATE_METHOD_NONE = 0;
     public static final int CFNR_TIMER_UPDATE_METHOD_CDIV_NODE = 1;
     public static final int CFNR_TIMER_UPDATE_METHOD_ACTIONS_NODE = 2;
 
     @IntDef(prefix = {"CFNR_TIMER_UPDATE_METHOD_"}, value = {
-            CFNR_TIMER_UPDATE_METHOD_NOT_SUPPORT,
+            CFNR_TIMER_UPDATE_METHOD_NONE,
             CFNR_TIMER_UPDATE_METHOD_CDIV_NODE,
             CFNR_TIMER_UPDATE_METHOD_ACTIONS_NODE
     })
@@ -340,6 +350,10 @@ public final class SscConfig {
         return getBoolean(slotId, CarrierConfig.ImsSs.KEY_UT_OMIT_NAMESPACE_CP_BOOL);
     }
 
+    static boolean isOmitUnusedNamespaceBinding(int slotId) {
+        return getBoolean(slotId, CarrierConfig.ImsSs.KEY_UT_OMIT_UNUSED_NAMESPACE_BINDING_BOOL);
+    }
+
     static int getXcapApnInactivityTimer(int slotId) {
         return getInt(slotId, CarrierConfig.ImsSs.KEY_UT_XCAP_APN_INACTIVITY_TIMER_SEC_INT) * 1000;
     }
@@ -379,8 +393,32 @@ public final class SscConfig {
                 CarrierConfig.ImsSs.KEY_UT_UPDATE_CB_WITH_CONDITIONS_ELEMENT_BOOL);
     }
 
+    static boolean isQueryByRuleId(int slotId) {
+        return getBoolean(slotId, CarrierConfig.ImsSs.KEY_UT_QUERY_BY_RULE_ID_BOOL);
+    }
+
     static boolean useRootElementWhenDocQuery(int slotId) {
         return getBoolean(slotId, CarrierConfig.ImsSs.KEY_UT_USE_ROOT_ELEMENT_WHEN_DOC_QUERY_BOOL);
+    }
+
+    static boolean shouldOmitUnrecognizedElementsInCbAction(int slotId) {
+        return getBoolean(slotId,
+                CarrierConfig.ImsSs.KEY_UT_OMIT_UNRECOGNIZED_ELEMENTS_IN_CB_ACTION_BOOL);
+    }
+
+    static boolean shouldRemoveNamespaceDeclarationsInXml(int slotId) {
+        return getBoolean(slotId,
+                CarrierConfig.ImsSs.KEY_UT_REMOVE_NAMESPACE_DECLARATIONS_IN_XML_BOOL);
+    }
+
+    static boolean shouldOmitNamespaceOfSimservsInUri(int slotId) {
+        return getBoolean(slotId,
+                CarrierConfig.ImsSs.KEY_UT_OMIT_NAMESPACE_OF_SIMSERVS_IN_URI_BOOL);
+    }
+
+    static int[] getRetryToAlternateServerOnErrorCodes(int slotId) {
+        return getIntArray(slotId,
+                CarrierConfig.ImsSs.KEY_UT_RETRY_TO_ALTERNATE_SERVER_ON_ERROR_CODES_INT_ARRAY);
     }
 
     // Specific APIs
@@ -473,6 +511,23 @@ public final class SscConfig {
         }
 
         return Arrays.stream(tempBlockCodes).anyMatch(value -> {
+            if (value % 100 == 99) { // N99 case
+                if ((value / 100) == (responseCode / 100)) {
+                    return true;
+                }
+            }
+
+            return value == responseCode;
+        });
+    }
+
+    static boolean shouldRetryToAlternateServer(int slotId, int responseCode) {
+        int[] errorCodes = getRetryToAlternateServerOnErrorCodes(slotId);
+        if (errorCodes == null) {
+            return false;
+        }
+
+        return Arrays.stream(errorCodes).anyMatch(value -> {
             if (value % 100 == 99) { // N99 case
                 if ((value / 100) == (responseCode / 100)) {
                     return true;

@@ -40,8 +40,11 @@ public final class ImsUtWrapper {
     @NonNull private final IImsUt mIImsUt;
     @NonNull private final IImsUtListenerProxy mImsUtListenerProxy;
     private volatile ImsCallForwardInfo[] mLastCfInfo = null;
-    private volatile ImsSsInfo[] mLastSsInfo = null;
+    private volatile ImsSsInfo[] mLastCwSsInfo = null;
+    private volatile ImsSsInfo[] mLastCbSsInfo = null;
+    private volatile ImsSsInfo mLastLineIdSsInfo = null;
     private final SingleLatch mQueryLatch = new SingleLatch("queryLatch");
+    private ImsUtListener mListener;
 
     /** Constructor. */
     public ImsUtWrapper(@NonNull IImsUt imsUt) {
@@ -67,10 +70,25 @@ public final class ImsUtWrapper {
         }
     }
 
+    public interface ImsUtListener {
+        /**
+         * Notifies UT query or update results
+         */
+        void onResult();
+    }
+
+    /**
+     * Sets the listener to be notified of UT query or update results.
+     */
+    public void setListener(ImsUtListener listener) {
+        mListener = listener;
+    }
+
     /**
      * Retrieves the configuration of the call barring.
      */
     public int queryCallBarring(int cbType) {
+        mQueryLatch.init();
         try {
             return mIImsUt.queryCallBarring(cbType);
         } catch (RemoteException e) {
@@ -83,6 +101,7 @@ public final class ImsUtWrapper {
      * Retrieves the configuration of the call forward.
      */
     public int queryCallForward(int condition, String number) {
+        mQueryLatch.init();
         try {
             return mIImsUt.queryCallForward(condition, number);
         } catch (RemoteException e) {
@@ -95,6 +114,7 @@ public final class ImsUtWrapper {
      * Retrieves the configuration of the call waiting.
      */
     public int queryCallWaiting() {
+        mQueryLatch.init();
         try {
             return mIImsUt.queryCallWaiting();
         } catch (RemoteException e) {
@@ -107,6 +127,7 @@ public final class ImsUtWrapper {
      * Retrieves the default CLIR setting.
      */
     public int queryCLIR() {
+        mQueryLatch.init();
         try {
             return mIImsUt.queryCLIR();
         } catch (RemoteException e) {
@@ -119,6 +140,7 @@ public final class ImsUtWrapper {
      * Retrieves the CLIP call setting.
      */
     public int queryCLIP() {
+        mQueryLatch.init();
         try {
             return mIImsUt.queryCLIP();
         } catch (RemoteException e) {
@@ -131,6 +153,7 @@ public final class ImsUtWrapper {
      * Retrieves the COLR call setting.
      */
     public int queryCOLR() {
+        mQueryLatch.init();
         try {
             return mIImsUt.queryCOLR();
         } catch (RemoteException e) {
@@ -143,6 +166,7 @@ public final class ImsUtWrapper {
      * Retrieves the COLP call setting.
      */
     public int queryCOLP() {
+        mQueryLatch.init();
         try {
             return mIImsUt.queryCOLP();
         } catch (RemoteException e) {
@@ -240,6 +264,7 @@ public final class ImsUtWrapper {
      * Retrieves the configuration of the call barring for specified service class.
      */
     public int queryCallBarringForServiceClass(int cbType, int serviceClass) {
+        mQueryLatch.init();
         try {
             return mIImsUt.queryCallBarringForServiceClass(cbType, serviceClass);
         } catch (RemoteException e) {
@@ -276,13 +301,30 @@ public final class ImsUtWrapper {
     }
 
     /**
-     * Retrieves query results for {@link ImsSsInfo}.
-     * The returned array contains information for call waiting and call barring.
+     * Retrieves query results for {@link ImsSsInfo} of Call Waiting.
      *
      * @return A list of {@link ImsSsInfo} for query result
      */
-    @Nullable public ImsSsInfo[] queryResult() {
-        return mLastSsInfo;
+    @Nullable public ImsSsInfo[] queryCwResult() {
+        return mLastCwSsInfo;
+    }
+
+    /**
+     * Retrieves query results for {@link ImsSsInfo} of Call Barring.
+     *
+     * @return A list of {@link ImsSsInfo} for query result
+     */
+    @Nullable public ImsSsInfo[] queryCbResult() {
+        return mLastCbSsInfo;
+    }
+
+    /**
+     * Retrieves query results for line identification supplementary service.
+     *
+     * @return The {@link ImsSsInfo} for query result
+     */
+    @Nullable public ImsSsInfo queryLineIdResult() {
+        return mLastLineIdSsInfo;
     }
 
     /**
@@ -311,14 +353,36 @@ public final class ImsUtWrapper {
         Log.e(TAG, s, tr);
     }
 
-    private void saveQueryResultAndNotify(ImsSsInfo[] info) {
-        mLastSsInfo = info;
-        mQueryLatch.countDownAndInit();
+    private void saveQueryCwResultAndNotify(ImsSsInfo[] info) {
+        mLastCwSsInfo = info;
+        mQueryLatch.countDown();
+        if (mListener != null) {
+            mListener.onResult();
+        }
+    }
+
+    private void saveQueryCbResultAndNotify(ImsSsInfo[] info) {
+        mLastCbSsInfo = info;
+        mQueryLatch.countDown();
+        if (mListener != null) {
+            mListener.onResult();
+        }
+    }
+
+    private void saveLineIdResultAndNotify(ImsSsInfo info) {
+        mLastLineIdSsInfo = info;
+        mQueryLatch.countDown();
+        if (mListener != null) {
+            mListener.onResult();
+        }
     }
 
     private void saveQueryCfResultAndNotify(ImsCallForwardInfo[] info) {
         mLastCfInfo = info;
-        mQueryLatch.countDownAndInit();
+        mQueryLatch.countDown();
+        if (mListener != null) {
+            mListener.onResult();
+        }
     }
 
     /**
@@ -338,11 +402,13 @@ public final class ImsUtWrapper {
         @Override
         public void utConfigurationQueryFailed(IImsUt ut, int id, ImsReasonInfo error) {}
         @Override
-        public void lineIdentificationSupplementaryServiceResponse(int id, ImsSsInfo config) {}
+        public void lineIdentificationSupplementaryServiceResponse(int id, ImsSsInfo lineIdInfo) {
+            saveLineIdResultAndNotify(lineIdInfo);
+        }
         @Override
         public void utConfigurationCallBarringQueried(IImsUt ut,
                 int id, ImsSsInfo[] cbInfo) {
-            saveQueryResultAndNotify(cbInfo);
+            saveQueryCbResultAndNotify(cbInfo);
         }
 
         @Override
@@ -354,7 +420,7 @@ public final class ImsUtWrapper {
         @Override
         public void utConfigurationCallWaitingQueried(IImsUt ut,
                 int id, ImsSsInfo[] cwInfo) {
-            saveQueryResultAndNotify(cwInfo);
+            saveQueryCwResultAndNotify(cwInfo);
         }
 
         @Override

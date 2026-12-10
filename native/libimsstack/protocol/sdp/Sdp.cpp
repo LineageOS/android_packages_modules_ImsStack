@@ -171,7 +171,7 @@ PUBLIC GLOBAL IMS_BOOL Sdp::SplitLine(
     if (nNumOfParts <= 1)
     {
         // No need to split the specified value and returns the original value.
-        objTokens.AddElement(strValue);
+        objTokens.AddElement(strValue.TrimRight());
         return IMS_TRUE;
     }
 
@@ -192,20 +192,21 @@ PUBLIC GLOBAL IMS_BOOL Sdp::SplitLine(
         nStartOffset = nEndOffset + 1;
     }
 
-    objTokens.AddElement(strValue.GetSubStr(nStartOffset));
+    // Add the last token, trimming any trailing whitespace for malformed SDP lines.
+    objTokens.AddElement(strValue.GetSubStr(nStartOffset).TrimRight());
 
     return IMS_TRUE;
 }
 
 PUBLIC GLOBAL IMS_UINT32 Sdp::ConvertTypedTimeToSeconds(IN const AString& strValue)
 {
-    IMS_UINT32 nMultiplier = 1;
-    AString strDigit;
-
     if (strValue.GetLength() == 0)
     {
         return 0;
     }
+
+    IMS_UINT32 nMultiplier;
+    AString strDigit;
 
     if (strValue.EndsWith('d'))
     {
@@ -233,7 +234,15 @@ PUBLIC GLOBAL IMS_UINT32 Sdp::ConvertTypedTimeToSeconds(IN const AString& strVal
         strDigit = strValue;
     }
 
-    return IMS_UINT32(strDigit.ToUInt32() * nMultiplier);
+    IMS_UINT32 nDigit = strDigit.ToUInt32();
+    IMS_UINT32 nSeconds = 0;
+
+    if (__builtin_mul_overflow(nDigit, nMultiplier, &nSeconds))
+    {
+        return IMS_UINT_MAX;
+    }
+
+    return nSeconds;
 }
 
 PUBLIC GLOBAL IMS_SINT32 Sdp::GetPayloadTypeFromAttribute(IN const AString& strValue)

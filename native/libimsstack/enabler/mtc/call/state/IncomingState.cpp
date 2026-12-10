@@ -68,6 +68,11 @@ PUBLIC VIRTUAL CallStateName IncomingState::SessionTerminated(IN ISession* piSes
 
 PUBLIC VIRTUAL CallStateName IncomingState::SessionEarlyMediaUpdated(IN ISession* piSession)
 {
+    if (IsWaitingForSessionTerminated(*piSession))
+    {
+        return GetStateName();
+    }
+
     const IMessage* piMessage = m_objContext.GetMessageUtils().GetPreviousResponse(
             piSession, IMessage::SESSION_EARLY_UPDATE);
     m_objContext.GetSession()->HandleResponse(ResponseType::EARLY_UPDATE_RESPONSE, *piMessage);
@@ -92,6 +97,11 @@ PUBLIC VIRTUAL CallStateName IncomingState::SessionEarlyMediaUpdated(IN ISession
 
 PUBLIC VIRTUAL CallStateName IncomingState::SessionEarlyMediaUpdateFailed(IN ISession* piSession)
 {
+    if (IsWaitingForSessionTerminated(*piSession))
+    {
+        return GetStateName();
+    }
+
     const IMessage* piResponse = m_objContext.GetMessageUtils().GetPreviousResponse(
             piSession, IMessage::SESSION_EARLY_UPDATE);
     CallReasonInfo objReason = EarlyUpdateErrorHandler(m_objContext).Handle(piResponse);
@@ -101,13 +111,17 @@ PUBLIC VIRTUAL CallStateName IncomingState::SessionEarlyMediaUpdateFailed(IN ISe
         m_objContext.GetTimer().Start(TIMER_RETRY_UPDATE, objReason.nExtraCode);
         return GetStateName();
     }
-    m_objContext.GetUiNotifier().SendIncomingCallRejected(
-            CallReasonInfo(CODE_REJECT_INTERNAL_ERROR));
+    m_objContext.GetUiNotifier().SendIncomingCallRejected(objReason.ConvertFromInternal());
     return CallStateName::TERMINATING;
 }
 
 PUBLIC VIRTUAL CallStateName IncomingState::SessionEarlyMediaUpdateReceived(IN ISession* piSession)
 {
+    if (IsWaitingForSessionTerminated(*piSession))
+    {
+        return GetStateName();
+    }
+
     const IMessage* piMessage = piSession->GetPreviousRequest(IMessage::SESSION_EARLY_UPDATE);
     IMtcSession* pSession = m_objContext.GetSession();
     pSession->HandleRequest(RequestType::EARLY_UPDATE, *piMessage);
@@ -142,6 +156,11 @@ PUBLIC VIRTUAL CallStateName IncomingState::SessionPrackReceived(IN ISession* pi
 {
     StopTimer(TIMER_MT_PRACK_WAIT);
 
+    if (IsWaitingForSessionTerminated(*piSession))
+    {
+        return GetStateName();
+    }
+
     const IMessage* piMessage = piSession->GetPreviousRequest(IMessage::SESSION_PRACK);
     IMtcSession* pSession = m_objContext.GetSession();
 
@@ -159,14 +178,15 @@ PUBLIC VIRTUAL CallStateName IncomingState::SessionPrackReceived(IN ISession* pi
         return RejectIncomingAndToTerminating(CallReasonInfo(CODE_REJECT_INTERNAL_ERROR));
     }
 
+    IMtcPreconditionManager& objPreconditionManager = m_objContext.GetPreconditionManager();
+    objPreconditionManager.OnMessageReceived(piSession, piMessage);
+
     if (m_objContext.GetMessageUtils().IsResponseExist(
                 &pSession->GetISession(), SipStatusCode::SC_180))
     {
         m_objContext.GetUiNotifier().SendIncomingCallReceived();
         return CallStateName::ALERTING;
     }
-
-    const IMtcPreconditionManager& objPreconditionManager = m_objContext.GetPreconditionManager();
     if (objPreconditionManager.IsCheckingResourcesRequiredToAlertUser(piSession))
     {
         if (!objPreconditionManager.IsAvailableToAlertUser(piSession))
@@ -222,6 +242,11 @@ PUBLIC VIRTUAL CallStateName IncomingState::QosReserved(
         IN ISession* piSession, IN [[maybe_unused]] IMS_UINT32 eMediaType)
 {
     if (piSession->GetPreviousRequest(IMessage::SESSION_PRACK) == IMS_NULL)
+    {
+        return GetStateName();
+    }
+
+    if (m_objContext.GetMessageUtils().IsResponseExist(piSession, SipStatusCode::SC_180))
     {
         return GetStateName();
     }

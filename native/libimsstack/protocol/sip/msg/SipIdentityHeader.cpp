@@ -66,18 +66,20 @@ SIP_BOOL SipIdentityHeader::Encode(AStringBuffer& objBuffer, SIP_BOOL bParams) c
 
     objBuffer += m_pSignedIdentityDigest;
 
-    objBuffer += SIP_SEMI;
-
-    objBuffer += "info";
-    objBuffer += EQUAL;
-    objBuffer += LEFT_ANGLE;
-    objBuffer += m_pInfo;
-    objBuffer += RIGHT_ANGLE;
+    if (m_pInfo != SIP_NULL)
+    {
+        objBuffer += SIP_SEMI;
+        objBuffer += "info";
+        objBuffer += EQUAL;
+        objBuffer += LEFT_ANGLE;
+        objBuffer += m_pInfo;
+        objBuffer += RIGHT_ANGLE;
+    }
 
     return (bParams == SIP_TRUE) ? EncodeParameters(objBuffer) : SIP_TRUE;
 }
 
-SIP_BOOL SipIdentityHeader::Encode(SIP_CHAR** ppCurrPos, SIP_BOOL bParams)
+SIP_BOOL SipIdentityHeader::Encode(SipBuffer& objBuffer, SIP_BOOL bParams)
 {
     if (IsValidHeader() == SIP_FALSE)
     {
@@ -85,15 +87,19 @@ SIP_BOOL SipIdentityHeader::Encode(SIP_CHAR** ppCurrPos, SIP_BOOL bParams)
         return SIP_FALSE;
     }
 
-    SipAbnfUtil::Append(*ppCurrPos, m_pSignedIdentityDigest);
-    SipMsgUtil::Encode(*ppCurrPos, SIP_SEMI);
-    SipAbnfUtil::Append(*ppCurrPos, "info");
-    SipMsgUtil::Encode(*ppCurrPos, EQUAL);
-    SipMsgUtil::Encode(*ppCurrPos, LEFT_ANGLE);
-    SipAbnfUtil::Append(*ppCurrPos, m_pInfo);
-    SipMsgUtil::Encode(*ppCurrPos, RIGHT_ANGLE);
+    objBuffer.Append(m_pSignedIdentityDigest);
 
-    return EncodeHeaderParameters(ppCurrPos, bParams);
+    if (m_pInfo != SIP_NULL)
+    {
+        objBuffer.Append(SIP_SEMI);
+        objBuffer.Append("info", SIP_FOUR);
+        objBuffer.Append(EQUAL);
+        objBuffer.Append(LEFT_ANGLE);
+        objBuffer.Append(m_pInfo);
+        objBuffer.Append(RIGHT_ANGLE);
+    }
+
+    return EncodeHeaderParameters(objBuffer, bParams);
 }
 
 SIP_BOOL SipIdentityHeader::Decode(const SIP_CHAR* pStartPt, SIP_UINT32 nDecLen)
@@ -112,7 +118,8 @@ SIP_BOOL SipIdentityHeader::Decode(const SIP_CHAR* pStartPt, SIP_UINT32 nDecLen)
     if (SipAbnfUtil::FindActualPosition(pStartPt, pEndPt, pTempPre, pTempNext, SIP_SEMI) ==
             SIP_FALSE)
     {
-        return SIP_FALSE;
+        m_pSignedIdentityDigest = SipAbnfUtil::CreateString(pStartPt, pEndPt);
+        return (m_pSignedIdentityDigest != SIP_NULL) ? SIP_TRUE : SIP_FALSE;
     }
 
     m_pSignedIdentityDigest = SipAbnfUtil::CreateString(pStartPt, pTempPre);

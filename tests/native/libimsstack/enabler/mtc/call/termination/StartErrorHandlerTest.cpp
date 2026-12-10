@@ -42,6 +42,7 @@
 #include "call/MockISilentRedialHelper.h"
 #include "call/radio/MockIMtcRadioChecker.h"
 #include "call/termination/StartErrorHandler.h"
+#include "com_android_imsstack_flags.h"
 #include "configuration/MockMtcConfigurationProxy.h"
 #include "configuration/MtcConfigurationProxy.h"
 #include "helper/MockIMtcAosConnector.h"
@@ -58,6 +59,8 @@ using ::testing::ReturnRef;
 
 static const IMS_UINT32 REGISTRATION_THROTTLING_TIME_MILLIS = 5000;
 static const IMS_UINT32 REGISTRATION_THROTTLING_TIME_SECONDS = 5;
+
+static const AString REASON_TEXT_VOLTE_BARRED = "VoLTE barred";
 
 namespace android
 {
@@ -264,7 +267,13 @@ TEST_F(StartErrorHandlerTest, HandleTransactionTimeoutInVoLte)
     EXPECT_TRUE(CheckHandleResult(
             CODE_LOCAL_CALL_CS_RETRY_REQUIRED, EXTRA_CODE_CALL_RETRY_SILENT_REDIAL));
 
-    SetTcallTimerConfig(ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_CSFB);
+    SetTcallTimerConfig(
+            ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_CSFB_OR_SILENT_REDIAL_WITH_PCSCF_DISCOVERY);
+    ON_CALL(objCallContext, IsCsfbAvailable).WillByDefault(Return(IMS_FALSE));
+    EXPECT_CALL(objAosConnector, Control(ImsAosControl::PCSCF_NEXT_WITH_DISCOVERY));
+    EXPECT_TRUE(CheckHandleResult(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_WITH_NEXT_PCSCF));
+
+    ON_CALL(objCallContext, IsCsfbAvailable).WillByDefault(Return(IMS_TRUE));
     EXPECT_CALL(objAosConnector, Control(_)).Times(0);
     EXPECT_TRUE(CheckHandleResult(
             CODE_LOCAL_CALL_CS_RETRY_REQUIRED, EXTRA_CODE_CALL_RETRY_SILENT_REDIAL));
@@ -287,10 +296,15 @@ TEST_F(StartErrorHandlerTest, HandleTransactionTimeoutInVoLte)
     EXPECT_CALL(objAosConnector, Control(_)).Times(0);
     EXPECT_TRUE(CheckHandleResult(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_BY_REQUEST_TIMEOUT));
 
-    SetTcallTimerConfig(ConfigVoice::
-                    MO_CALL_REQUEST_TIMEOUT_POLICY_SILENT_REDIAL_WITH_INITIAL_REGISTER_PCSCF_DISCOVERY);
+    SetTcallTimerConfig(
+            ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_SILENT_REDIAL_WITH_PCSCF_DISCOVERY);
     EXPECT_CALL(objAosConnector, Control(ImsAosControl::PCSCF_NEXT_WITH_DISCOVERY)).Times(1);
     EXPECT_TRUE(CheckHandleResult(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_WITH_NEXT_PCSCF));
+
+    SetTcallTimerConfig(ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_CSFB);
+    EXPECT_CALL(objAosConnector, Control(_)).Times(0);
+    EXPECT_TRUE(CheckHandleResult(
+            CODE_LOCAL_CALL_CS_RETRY_REQUIRED, EXTRA_CODE_CALL_RETRY_SILENT_REDIAL));
 }
 
 TEST_F(StartErrorHandlerTest, HandleTransactionTimeoutInVoWiFi)
@@ -334,8 +348,8 @@ TEST_F(StartErrorHandlerTest, HandleTransactionTimeoutInVoWiFi)
     EXPECT_CALL(objAosConnector, Control(_)).Times(0);
     EXPECT_TRUE(CheckHandleResult(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_BY_REQUEST_TIMEOUT));
 
-    SetTcallTimerConfig(ConfigVoice::
-                    MO_CALL_REQUEST_TIMEOUT_POLICY_SILENT_REDIAL_WITH_INITIAL_REGISTER_PCSCF_DISCOVERY);
+    SetTcallTimerConfig(
+            ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_SILENT_REDIAL_WITH_PCSCF_DISCOVERY);
     EXPECT_CALL(objAosConnector, Control(ImsAosControl::PCSCF_NEXT_WITH_DISCOVERY)).Times(1);
     EXPECT_TRUE(CheckHandleResult(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_WITH_NEXT_PCSCF));
 }
@@ -376,7 +390,8 @@ TEST_F(StartErrorHandlerTest, HandleTransactionTimeoutForEpsfbWithReg)
     ON_CALL(objMtcService, IsNr).WillByDefault(Return(IMS_TRUE));
 
     EXPECT_CALL(objEpsFbTrigger,
-            TriggerEpsFallback(EpsFallbackReason::NO_NETWORK_RESPONSE_REQUIRING_REG));
+            TriggerEpsFallback(EpsFallbackReason::NO_NETWORK_RESPONSE_REQUIRING_REG,
+                    CallReasonInfo(CODE_NETWORK_RESP_TIMEOUT, EXTRA_CODE_METHOD_INVITE)));
     EXPECT_TRUE(
             CheckHandleResult(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_BY_EPS_FALLBACK_WITH_REG));
 }
@@ -394,7 +409,9 @@ TEST_F(StartErrorHandlerTest, HandleTransactionTimeoutForEpsfbWithoutReg)
             .WillByDefault(Return(IMS_FALSE));
     ON_CALL(objMtcService, IsNr).WillByDefault(Return(IMS_TRUE));
 
-    EXPECT_CALL(objEpsFbTrigger, TriggerEpsFallback(EpsFallbackReason::NO_NETWORK_RESPONSE));
+    EXPECT_CALL(objEpsFbTrigger,
+            TriggerEpsFallback(EpsFallbackReason::NO_NETWORK_RESPONSE,
+                    CallReasonInfo(CODE_NETWORK_RESP_TIMEOUT, EXTRA_CODE_METHOD_INVITE)));
     EXPECT_TRUE(CheckHandleResult(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_BY_EPS_FALLBACK));
 }
 
@@ -415,7 +432,7 @@ TEST_F(StartErrorHandlerTest, HandleTransactionTimeoutDoesNotInvokeEpsfbIfEpsFbI
 
     SetTcallTimerConfig(ConfigVoice::MO_CALL_REQUEST_TIMEOUT_POLICY_CALL_END);
 
-    EXPECT_CALL(objEpsFbTrigger, TriggerEpsFallback(_)).Times(0);
+    EXPECT_CALL(objEpsFbTrigger, TriggerEpsFallback(_, _)).Times(0);
     EXPECT_TRUE(CheckHandleResult(CODE_NETWORK_RESP_TIMEOUT, EXTRA_CODE_METHOD_INVITE));
 }
 
@@ -1297,7 +1314,7 @@ TEST_F(StartErrorHandlerTest, HandleTriggerEpsfbInNonNr)
 
     ON_CALL(objMtcService, IsNr).WillByDefault(Return(IMS_FALSE));
 
-    EXPECT_CALL(objEpsFbTrigger, TriggerEpsFallback(_)).Times(0);
+    EXPECT_CALL(objEpsFbTrigger, TriggerEpsFallback(_, _)).Times(0);
     EXPECT_TRUE(CheckHandleResult(CODE_SIP_SERVER_ERROR, SipStatusCode::SC_500));
 }
 
@@ -1308,7 +1325,9 @@ TEST_F(StartErrorHandlerTest, HandleTriggerEpsfbInNr)
 
     ON_CALL(objMtcService, IsNr).WillByDefault(Return(IMS_TRUE));
 
-    EXPECT_CALL(objEpsFbTrigger, TriggerEpsFallback(EpsFallbackReason::FAILURE_RESPONSE));
+    EXPECT_CALL(objEpsFbTrigger,
+            TriggerEpsFallback(EpsFallbackReason::FAILURE_RESPONSE,
+                    CallReasonInfo(CODE_SIP_SERVER_ERROR, SipStatusCode::SC_500)));
     EXPECT_TRUE(CheckHandleResult(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_BY_EPS_FALLBACK));
 }
 
@@ -1325,7 +1344,8 @@ TEST_F(StartErrorHandlerTest, HandleTriggerEpsfbDoesNotInvokeEpsfbInNrIfEpsFbIsN
     objOtherCalls.Append(&objOtherCall);
     ON_CALL(objCallContext, GetOtherCalls).WillByDefault(Return(objOtherCalls));
 
-    EXPECT_CALL(objEpsFbTrigger, TriggerEpsFallback(EpsFallbackReason::FAILURE_RESPONSE)).Times(0);
+    EXPECT_CALL(objEpsFbTrigger, TriggerEpsFallback(EpsFallbackReason::FAILURE_RESPONSE, _))
+            .Times(0);
     EXPECT_TRUE(CheckHandleResult(CODE_SIP_SERVER_ERROR, SipStatusCode::SC_500));
 }
 
@@ -1390,7 +1410,7 @@ TEST_F(StartErrorHandlerTest, ExtraMessageIsSetBySipReasonHeader)
     objResult.nCause = -1;
     objResult.strText = "Call Declined";
     objResult.strProtocol = REASON_SIP_PROTOCOL;
-    ON_CALL(objMessageUtils, GetPrioritizedReasonHeader(pMessage, _))
+    ON_CALL(objMessageUtils, GetPrioritizedReasonHeader(pMessage, _, _))
             .WillByDefault(Return(objResult));
     AString strFormattedMessage = "Call Declined";
     SetMessageCode(SipStatusCode::SC_603);
@@ -1406,7 +1426,7 @@ TEST_F(StartErrorHandlerTest, ExtraMessageIsSetByQ850ReasonHeader)
     objResult.strProtocol = REASON_Q850_PROTOCOL;
     objResult.nCause = 18;
     objResult.strText = "No user responding";
-    ON_CALL(objMessageUtils, GetPrioritizedReasonHeader(pMessage, _))
+    ON_CALL(objMessageUtils, GetPrioritizedReasonHeader(pMessage, _, _))
             .WillByDefault(Return(objResult));
 
     AString strFormattedMessage = "q.850;No user responding";
@@ -1422,11 +1442,30 @@ TEST_F(StartErrorHandlerTest, ExtraMessageIsSetByQ850NoTextReasonHeader)
     ReasonHeaderValue objResult;
     objResult.strProtocol = REASON_Q850_PROTOCOL;
     objResult.nCause = 18;
-    ON_CALL(objMessageUtils, GetPrioritizedReasonHeader(pMessage, _))
+    ON_CALL(objMessageUtils, GetPrioritizedReasonHeader(pMessage, _, _))
             .WillByDefault(Return(objResult));
     AString strFormattedMessage = "q.850;null";
     SetMessageCode(SipStatusCode::SC_408);
     EXPECT_TRUE(CheckHandleResult(CODE_SIP_REQUEST_TIMEOUT, 18, strFormattedMessage));
+}
+
+TEST_F(StartErrorHandlerTest, ExtraMessageFallsBackToSecondaryReasonHeaderWhenPrimaryHasNoText)
+{
+    ON_CALL(*pConfigurationProxy,
+            GetBoolean(ConfigVoice::KEY_ENRICH_CALLREASONINFO_WITH_REASON_HEADER_BOOL))
+            .WillByDefault(Return(IMS_TRUE));
+
+    ReasonHeaderValue objSipReason;
+    objSipReason.strProtocol = REASON_SIP_PROTOCOL;
+    objSipReason.nCause = 480;
+    objSipReason.strText = "\"CC_Q850_031_NORMAL_UNSPECIFIED\"";
+
+    EXPECT_CALL(objMessageUtils, GetPrioritizedReasonHeader(pMessage, _, IMS_TRUE))
+            .WillOnce(Return(objSipReason));
+
+    SetMessageCode(SipStatusCode::SC_480);
+    EXPECT_TRUE(CheckHandleResult(
+            CODE_SIP_TEMPRARILY_UNAVAILABLE, 480, "CC_Q850_031_NORMAL_UNSPECIFIED"));
 }
 
 TEST_F(StartErrorHandlerTest, HandleSilentReinviteToAlternatePcscfOnceInitiatesSingleRetry)
@@ -1567,6 +1606,84 @@ TEST_F(StartErrorHandlerTest, HandleSilentReinviteWithAudioForVoipReturnsNone)
     // The handler should return CODE_NONE, and the call should fall back to default handling for
     // 488.
     EXPECT_TRUE(CheckHandleResult(CODE_SIP_NOT_ACCEPTABLE, ANY_REJECT_CODE));
+}
+
+TEST_F(StartErrorHandlerTest, HandleCsfbInRoaming)
+{
+    const IMS_SINT32 ANY_REJECT_CODE = SipStatusCode::SC_503;
+    SetMessageCode(ANY_REJECT_CODE);
+    SetActionConfig(ANY_REJECT_CODE, ConfigVoice::START_ERROR_ACTION_CSFB_IN_ROAMING);
+
+    if (com::android::imsstack::flags::mtc_tele2_se_full_csfb())
+    {
+        // Case 1: Roaming, CSFB available -> should trigger CSFB
+        ON_CALL(objMtcService, IsRoaming()).WillByDefault(Return(IMS_TRUE));
+        EXPECT_CALL(objCallContext, IsCsfbAvailable()).WillOnce(Return(IMS_TRUE));
+        EXPECT_TRUE(CheckHandleResult(
+                CODE_LOCAL_CALL_CS_RETRY_REQUIRED, EXTRA_CODE_CALL_RETRY_SILENT_REDIAL));
+
+        // Case 2: Home -> should NOT trigger (returns default for 503,
+        // which is CODE_SIP_SERVICE_UNAVAILABLE)
+        ON_CALL(objMtcService, IsRoaming()).WillByDefault(Return(IMS_FALSE));
+        EXPECT_TRUE(CheckHandleResult(CODE_SIP_SERVICE_UNAVAILABLE, ANY_REJECT_CODE));
+
+        // Case 3: Roaming, CSFB NOT available -> should NOT trigger
+        ON_CALL(objMtcService, IsRoaming()).WillByDefault(Return(IMS_TRUE));
+        EXPECT_CALL(objCallContext, IsCsfbAvailable()).WillOnce(Return(IMS_FALSE));
+        EXPECT_TRUE(CheckHandleResult(CODE_SIP_SERVICE_UNAVAILABLE, ANY_REJECT_CODE));
+    }
+    else
+    {
+        EXPECT_TRUE(CheckHandleResult(CODE_SIP_SERVICE_UNAVAILABLE, ANY_REJECT_CODE));
+    }
+}
+
+TEST_F(StartErrorHandlerTest, HandleCsfbInRoamingByReasonWithVolteBarred)
+{
+    const IMS_SINT32 ANY_REJECT_CODE = SipStatusCode::SC_403;
+    SetMessageCode(ANY_REJECT_CODE);
+    SetActionConfig(ANY_REJECT_CODE,
+            ConfigVoice::START_ERROR_ACTION_CSFB_IN_ROAMING_BY_REASON_WITH_VOLTE_BARRED);
+
+    ReasonHeaderValue objReason;
+    objReason.strText = REASON_TEXT_VOLTE_BARRED;
+    ReasonHeaderValue objReasonOther;
+    objReasonOther.strText = "Some other reason";
+
+    if (com::android::imsstack::flags::mtc_tele2_se_full_csfb())
+    {
+        // Case 1: Roaming, CSFB available, Reason matches -> should trigger CSFB
+        ON_CALL(objMtcService, IsRoaming()).WillByDefault(Return(IMS_TRUE));
+        EXPECT_CALL(objMessageUtils, GetCauseAndTextFromReasonHeader(pMessage, _))
+                .WillOnce(Return(objReason));
+        EXPECT_CALL(objCallContext, IsCsfbAvailable()).WillOnce(Return(IMS_TRUE));
+        EXPECT_TRUE(CheckHandleResult(
+                CODE_LOCAL_CALL_CS_RETRY_REQUIRED, EXTRA_CODE_CALL_RETRY_SILENT_REDIAL));
+
+        // Case 2: Home -> should NOT trigger (returns default for 403, which is CODE_SIP_FORBIDDEN)
+        ON_CALL(objMtcService, IsRoaming()).WillByDefault(Return(IMS_FALSE));
+        EXPECT_CALL(objMessageUtils, GetCauseAndTextFromReasonHeader(_, _)).Times(0);
+        EXPECT_CALL(objCallContext, IsCsfbAvailable()).Times(0);
+        EXPECT_TRUE(CheckHandleResult(CODE_SIP_FORBIDDEN, ANY_REJECT_CODE));
+
+        // Case 3: Roaming, but Reason does not contain "VoLTE barred" -> should NOT trigger
+        ON_CALL(objMtcService, IsRoaming()).WillByDefault(Return(IMS_TRUE));
+        EXPECT_CALL(objMessageUtils, GetCauseAndTextFromReasonHeader(pMessage, _))
+                .WillOnce(Return(objReasonOther));
+        EXPECT_CALL(objCallContext, IsCsfbAvailable()).Times(0);
+        EXPECT_TRUE(CheckHandleResult(CODE_SIP_FORBIDDEN, ANY_REJECT_CODE));
+
+        // Case 4: Roaming, Reason matches, CSFB NOT available -> should NOT trigger
+        ON_CALL(objMtcService, IsRoaming()).WillByDefault(Return(IMS_TRUE));
+        EXPECT_CALL(objMessageUtils, GetCauseAndTextFromReasonHeader(pMessage, _))
+                .WillOnce(Return(objReason));
+        EXPECT_CALL(objCallContext, IsCsfbAvailable()).WillOnce(Return(IMS_FALSE));
+        EXPECT_TRUE(CheckHandleResult(CODE_SIP_FORBIDDEN, ANY_REJECT_CODE));
+    }
+    else
+    {
+        EXPECT_TRUE(CheckHandleResult(CODE_SIP_FORBIDDEN, ANY_REJECT_CODE));
+    }
 }
 
 }  // namespace android

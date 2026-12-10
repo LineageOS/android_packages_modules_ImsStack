@@ -16,22 +16,24 @@
 
 #include "CallReasonInfo.h"
 #include "CarrierConfig.h"
+#include "IMtcService.h"
 #include "ImsAosParameter.h"
-#include "MockIMtcCallController.h"
 #include "MockIMessage.h"
+#include "MockIMtcCallController.h"
 #include "MockIMtcService.h"
 #include "MockISession.h"
 #include "MockITimer.h"
 #include "MtcDef.h"
 #include "PlatformContext.h"
-#include "TestTimerService.h"
 #include "SipStatusCode.h"
+#include "TestTimerService.h"
 #include "call/MockIMtcCall.h"
 #include "call/MockIMtcCallContext.h"
 #include "call/MockIMtcCallManager.h"
 #include "call/MockIMtcSession.h"
 #include "call/ParticipantInfo.h"
 #include "call/SilentRedialHelper.h"
+#include "call/state/MtcCallState.h"
 #include "configuration/MockMtcConfigurationProxy.h"
 #include "configuration/MtcConfigurationProxy.h"
 #include "helper/MockICallStateProxy.h"
@@ -179,6 +181,23 @@ TEST_F(SilentRedialHelperTest, CreateHelperWithErrorResponseType)
     EXPECT_EQ(pRedialHelper->GetType(), EXTRA_CODE_REDIAL_BY_ERROR_RESPONSE);
 }
 
+TEST_F(SilentRedialHelperTest, CreateHelperWithEmergencyErrorResponseType)
+{
+    EXPECT_CALL(
+            *pConfigurationProxy, GetInt(ConfigVoice::KEY_SILENT_REDIAL_MAX_DURATION_MILLIS_INT))
+            .WillOnce(Return(20000));
+    EXPECT_CALL(*pConfigurationProxy,
+            GetInt(ConfigEmergency::KEY_SILENT_REDIAL_INTERVAL_MILLIS_INT))
+            .WillOnce(Return(2000));
+    EXPECT_CALL(*pConfigurationProxy, GetInt(ConfigVoice::KEY_SILENT_REDIAL_MAX_RETRY_COUNT_INT))
+            .WillOnce(Return(3));
+
+    const CallReasonInfo objReason(
+            CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_EMERGENCY_BY_ERROR_RESPONSE);
+    pRedialHelper = new SilentRedialHelper(objContext, objReason);
+    EXPECT_EQ(pRedialHelper->GetType(), EXTRA_CODE_REDIAL_EMERGENCY_BY_ERROR_RESPONSE);
+}
+
 TEST_F(SilentRedialHelperTest, CreateHelperWithRedirectionType)
 {
     EXPECT_CALL(
@@ -319,8 +338,8 @@ TEST_F(SilentRedialHelperTest, CallStateChangedToTerminatingInvokesReleaseRedial
 
     EXPECT_CALL(objController, ReleaseRedialHelper);
 
-    pRedialHelper->OnCallStateChanged(
-            ANY_CALL_KEY, IMtcCall::State::ESTABLISHED, CallType::VOIP, IMS_FALSE, 0);
+    pRedialHelper->OnCallStateChanged(ANY_CALL_KEY, IMtcCall::State::ESTABLISHED, CallType::VOIP,
+            IMS_FALSE, 0, ServiceType::NORMAL);
 }
 
 TEST_F(SilentRedialHelperTest, CallStateChangedToEstablishedInvokesReleaseRedialHelper)
@@ -330,8 +349,8 @@ TEST_F(SilentRedialHelperTest, CallStateChangedToEstablishedInvokesReleaseRedial
 
     EXPECT_CALL(objController, ReleaseRedialHelper);
 
-    pRedialHelper->OnCallStateChanged(
-            ANY_CALL_KEY, IMtcCall::State::TERMINATING, CallType::VOIP, IMS_FALSE, 0);
+    pRedialHelper->OnCallStateChanged(ANY_CALL_KEY, IMtcCall::State::TERMINATING, CallType::VOIP,
+            IMS_FALSE, 0, ServiceType::NORMAL);
 }
 
 TEST_F(SilentRedialHelperTest, OnTotalCallStateChangedDoesNothing)
@@ -361,7 +380,9 @@ TEST_F(SilentRedialHelperTest, RedialReleasesSessionResources)
     EXPECT_CALL(objPreconditionManager, InitializeMobileRatInformation());
     EXPECT_CALL(objMediaManager, DestroyMediaSession());
     EXPECT_CALL(objContext, RemoveAllSessions());
-    EXPECT_CALL(objTimerWrapper, StopAll());
+    EXPECT_CALL(objTimerWrapper,
+            StopAllExcept(testing::ElementsAre(
+                    MtcCallState::TIMER_SILENT_REDIAL_WITH_NEXT_PCSCF_TO_200_FOR_PRACK)));
 
     const CallReasonInfo objAnyReason(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_FOR_REDIRECTION);
     pRedialHelper = new SilentRedialHelper(objContext, objAnyReason);
@@ -693,4 +714,21 @@ TEST_F(SilentRedialHelperTest, TimerExpiresInvokesReStartWithMediaInfo)
     EXPECT_CALL(objMtcCall, Start(CallType::VOIP, strEmptyNumber, objRefinedMediaInfo, _));
 
     pRedialHelper->Timer_TimerExpired(&objTimer);
+}
+
+TEST_F(SilentRedialHelperTest, RedialCumulativeOverflow)
+{
+    ON_CALL(*pConfigurationProxy, GetInt(ConfigVoice::KEY_SILENT_REDIAL_MAX_RETRY_COUNT_INT))
+            .WillByDefault(Return(2));
+    ON_CALL(*pConfigurationProxy, GetInt(ConfigVoice::KEY_SILENT_REDIAL_MAX_DURATION_MILLIS_INT))
+            .WillByDefault(Return(30000));
+
+    const CallReasonInfo objReason(CODE_INTERNAL_REDIAL, EXTRA_CODE_REDIAL_BY_RETRY_AFTER, "1000");
+    pRedialHelper = new SilentRedialHelper(objContext, objReason);
+
+    EXPECT_EQ(CallReasonInfo(CODE_NONE), pRedialHelper->Redial(1000));
+
+    ON_CALL(objPreviousResponse, GetStatusCode).WillByDefault(Return(SipStatusCode::SC_488));
+    EXPECT_EQ(CallReasonInfo(CODE_SIP_NOT_ACCEPTABLE, SipStatusCode::SC_488),
+            pRedialHelper->Redial(2147483000));
 }
